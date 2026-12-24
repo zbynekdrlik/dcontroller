@@ -228,3 +228,14 @@ pub(crate) fn need(word: &'static str, words: &str) -> crate::readiness::Need {
 pub(crate) fn says(svg: &str, words: &str) -> bool {
     texts(svg).iter().any(|t| t == words)
 }
+
+/// What machine `m`'s head says and the colour its frame is drawn in
+/// (`off`: every row off and none needed).
+pub(crate) fn summary(g: &super::Graph, m: usize) -> (String, &'static str) {
+    let words = super::machines::rows::summary(g, m);
+    let class = match super::node_state(g, m).0 {
+        super::State::Ok | super::State::Unknown if words == "off" => "off",
+        state => state.class(),
+    };
+    (words, class)
+}

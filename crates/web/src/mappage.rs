@@ -399,6 +399,11 @@ pub fn MapPage() -> impl IntoView {
                         .collect();
                 }
             });
+            m.places.with(|p| {
+                if let Some(p) = p {
+                    map::show::expected_off(&mut g, &p.shows);
+                }
+            });
             // The machines (#260), last, once every part is there.
             with_machines(m, &g, &d)
         }
@@ -414,14 +419,13 @@ pub fn MapPage() -> impl IntoView {
             return;
         };
         let now = m.layer.get_untracked();
-        // (Bright: a machine's row of another view stands here dimmed.)
         let other = all.with(|g| {
-            if map::bright(&map::only(g, now), &c) {
+            if map::has(&map::only(g, now), &c) {
                 return None;
             }
             map::Layer::ALL
                 .into_iter()
-                .find(|&l| l != now && map::bright(&map::only(g, l), &c))
+                .find(|&l| l != now && map::has(&map::only(g, l), &c))
         });
         if let Some(other) = other {
             m.layer.set(other);
@@ -744,7 +748,7 @@ pub fn MapPage() -> impl IntoView {
             let gone = m
                 .chosen
                 .get_untracked()
-                .is_some_and(|c| all.with_untracked(|g| !map::bright(&map::only(g, l), &c)));
+                .is_some_and(|c| all.with_untracked(|g| !map::has(&map::only(g, l), &c)));
             if gone {
                 m.chosen.set(None);
                 // The address of what shows (#221: `#map` is the drawing).
@@ -841,13 +845,14 @@ pub fn MapPage() -> impl IntoView {
             } else {
                 view! {
                     <div class="legend" title="Number on a line: its latency, none when not known. Click a box: only its connections stay bright. Drag a box or a place's name to move it.">
-                        <span title="No late packets in the window chosen on the right."><i class="ok"></i>"ok"</span>
-                        {move || (m.layer.get() == map::Layer::Video).then(|| view! {
-                            <span title="More than one frame a minute duplicated or skipped in the window: nothing lost. Or quality now: a JPEG XS link its node judges warn in its newest 5 s."><i class="warn"></i>"duplicated or skipped"</span>
-                        })}
-                        <span title="Late packets (underruns for a bridge): audio lost. On the Video view: frames damaged or lost in the window, or quality now: a JPEG XS link its node judges bad in its newest 5 s."><i class="bad"></i>{move || match m.layer.get() {
+                        <span title="At most one late packet a minute in the window chosen on the right. On the Video view: no frame damaged or lost."><i class="ok"></i>"ok"</span>
+                        <span title="Late packets: more than one a minute in the window. A channel that is not received, a source that left the network. On the Video view: more than one frame a minute duplicated or skipped, nothing lost; or a JPEG XS link its node judges warn in its newest 5 s."><i class="warn"></i>{move || match m.layer.get() {
+                            map::Layer::Video => "duplicated or skipped".to_owned(),
+                            _ => "over 1 late a minute".to_owned(),
+                        }}</span>
+                        <span title="Late packets: three a minute or more, or a bridge's underruns: audio lost. On the Video view: frames damaged or lost in the window, or a JPEG XS link its node judges bad in its newest 5 s."><i class="bad"></i>{move || match m.layer.get() {
                             map::Layer::Video => format!("frames damaged or lost in the last {}", m.span.get().words()),
-                            _ => format!("lost in the last {}", m.span.get().words()),
+                            _ => "3 or more".to_owned(),
                         }}</span>
                         <span><i class="unknown"></i>"not measured"</span>
                     </div>

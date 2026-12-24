@@ -321,8 +321,8 @@ pub fn leg_hash(
 }
 
 /// A camera's JPEG XS leg on the strih's line (#289): the line takes the
-/// leg's state when it is worse, with the leg's words, so the strip counts
-/// it as a video line's quality (#245, `map::health`); a sender's ok never
+/// leg's state when it is worse, with the leg's words, so the strip lists
+/// it as a video line's trouble (`map/problems.rs`); a sender's ok never
 /// makes a line its receiver does not measure clean. Its hover says what
 /// the sender says.
 /// `who`: `sender`, or `receiver` for the program that takes it (#329).
@@ -446,6 +446,7 @@ pub fn with_services(
             with_legs(g, services, video, s, from);
         }
     }
+    quiet_lines(g);
     // A device past its PC's mDNS hub (#307).
     for name in crate::mdnshub::past(d, services) {
         if let Some(i) = map::node_of(g, name) {
@@ -454,8 +455,19 @@ pub fn with_services(
     }
 }
 
-/// Nothing is said of a line whose end's PC is off.
-pub(crate) fn quiet_lines(_: &mut Graph) {}
+/// A picture from or to a PC that is off (#345) is not measured: how old
+/// its last read is, or that no frame came, is no trouble of the line. What
+/// the event needs of it is the event set's (#294).
+pub(crate) fn quiet_lines(g: &mut Graph) {
+    for e in &mut g.edges {
+        if matches!(e.sel, Sel::Video { .. }) && (g.nodes[e.from].gone || g.nodes[e.to].gone) {
+            (e.state, e.weight) = (State::Unknown, (0, 0));
+            (e.words, e.trouble, e.lost) = (None, None, None);
+            e.label.clear();
+            e.more.clear();
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

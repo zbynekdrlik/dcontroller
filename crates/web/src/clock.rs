@@ -3,7 +3,7 @@
 //! so it is tested on the host.
 
 pub use dcontroller_api::node_label;
-use dcontroller_api::{Clock, ClockNode, Clocks, Devices};
+use dcontroller_api::{Clock, ClockNode, Clocks, Devices, DsyncNode};
 
 /// One device's row in the clock view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,8 +217,10 @@ pub fn pc_name(d: &Devices, node: &str) -> String {
 
 /// What is wrong with the rig's clock (#345), for the Map's strip: no Dante
 /// clock leader or several, devices that do not follow it, PCs whose dsync
-/// is not locked for a minute (a device's own dsync clock is its box's
-/// word), each as `pc` names it. `None`: nothing.
+/// is not locked or does not answer for a minute (a device's own dsync
+/// clock is its box's word), each as `pc` names it. A clock on its backup
+/// (NTP only, a fallback) still gives time: the Clock page says it, the
+/// Map does not. `None`: nothing.
 pub fn trouble(
     rows: &[Row],
     dsync: Option<&Clocks>,
@@ -238,15 +240,25 @@ pub fn trouble(
         }
         many => Some(format!("several Dante clock leaders: {}", many.join(", "))),
     };
-    let mut pcs: Vec<String> = Vec::new();
-    for n in dsync.into_iter().flat_map(|c| &c.services) {
-        let name = pc(&n.node);
-        if n.lasting().0 == "bad" && !pcs.contains(&name) {
-            pcs.push(name);
+    // Each PC once; one that is off is no trouble (its boxes say so).
+    let pcs = |what: &str, which: &dyn Fn(&DsyncNode) -> bool| {
+        let mut names: Vec<String> = Vec::new();
+        for n in dsync.into_iter().flat_map(|c| &c.services) {
+            let name = pc(&n.node);
+            if n.lasting().0 == "bad" && !n.gone() && which(n) && !names.contains(&name) {
+                names.push(name);
+            }
         }
-    }
+        (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))
+    };
+    let pcs: Vec<String> = [
+        pcs("dsync not locked", &|n| n.error.is_none()),
+        pcs("dsync not answering", &|n| n.error.is_some()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let class = if pcs.is_empty() { "warn" } else { "bad" };
-    let pcs = (!pcs.is_empty()).then(|| format!("dsync not locked: {}", pcs.join(", ")));
     let words: Vec<String> = dante.into_iter().chain(pcs).collect();
     (!words.is_empty()).then(|| (words.join(" · "), class))
 }
@@ -334,7 +346,7 @@ mod tests {
         );
         assert_eq!(
             trouble(&[], Some(&c), &label),
-            Some(("dsync not answering: lost".to_owned(), "bad"))
+            Some(("dsync not locked: lost".to_owned(), "bad"))
         );
         assert_eq!(trouble(&[], Some(&Clocks::default()), &label), None);
         // The page names a node without dsync's own port; another port stays.

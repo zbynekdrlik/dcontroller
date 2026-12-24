@@ -99,6 +99,9 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
         Sel::Device { .. } | Sel::Service { .. } | Sel::Asio { .. } | Sel::Machine { .. } => false,
     };
     let own = |i: usize| match g.nodes[i].kind {
+        // A camera that is a Dante device too is one box: its picture's
+        // troubles are said in Video.
+        NodeKind::Device if picture(&g.nodes[i]) => layer != Layer::Intercom,
         NodeKind::Device | NodeKind::Missing | NodeKind::Asio => layer == Layer::Audio,
         NodeKind::Video => layer == Layer::Video,
         NodeKind::Service => {
@@ -121,20 +124,20 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
                     .any(|e| line(e) && (e.from == i || e.to == i))
         })
         .collect();
-    // What the PC says of itself (#345): of one of its services
-    // (`<app>: …`) in that service's view, else beside whichever part of it
-    // the view shows.
-    for i in 0..g.nodes.len() {
-        if app(i) == Some(MACHINE) {
-            let about = g.nodes[i].lines[1].split_once(": ").map(|(a, _)| a);
-            let here = match about {
-                Some(a) if is_intercom(Some(a)) || AUDIO_HELPERS.contains(&a) => {
-                    layer == service_layer(Some(a))
-                }
-                _ => machine_of(g, i).is_none_or(|m| rows_of(g, m).into_iter().any(&own)),
-            };
-            keep[i] = here && in_trouble(g, i);
-        }
+    // What the PC says of itself (#345), each thing where it belongs: of
+    // one of its services in that service's view, else beside whichever
+    // part of it the view shows.
+    let mut told: Vec<(&str, Vec<String>)> = Vec::new();
+    for i in (0..g.nodes.len()).filter(|&i| app(i) == Some(MACHINE)) {
+        let n = &g.nodes[i];
+        let beside = machine_of(g, i).is_none_or(|m| rows_of(g, m).into_iter().any(&own));
+        let here: Vec<String> = std::iter::once(&n.lines[1])
+            .chain(&n.problems)
+            .filter(|p| service_said(g, i, p).map_or(beside, |a| layer == service_layer(Some(a))))
+            .cloned()
+            .collect();
+        keep[i] = !here.is_empty() && in_trouble(g, i);
+        told.push((&n.name, here));
     }
     // A service's own leg boxes stand in its frame with it (#280).
     for i in 0..g.nodes.len() {
@@ -146,14 +149,50 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
         keep[m] = rows_of(g, m).into_iter().any(|r| keep[r]);
     }
     let mut out = sub(g, &keep, keep_edge);
-    // A camera standing here as a line's end only: its picture's troubles
-    // (its tally light, its capture) are the Video view's.
-    if layer != Layer::Video {
-        for n in out.nodes.iter_mut().filter(|n| n.kind == NodeKind::Video) {
+    for n in &mut out.nodes {
+        // A box that stands here as a line's end, or that two networks
+        // share: a picture's troubles are Video's, a Dante device's not
+        // (the intercom runs over Dante: there they stay).
+        if layer != Layer::Video {
             (n.lamp, n.capture, n.out) = (None, None, None);
+        }
+        if layer == Layer::Video && n.kind == NodeKind::Device {
+            (n.same_name, n.dsync, n.resend_missing) = (None, None, None);
+            (n.silent, n.leg_open, n.past_hub) = (false, false, false);
+            n.badge = n.badge.take().filter(|b| b.1);
+        }
+        let mine = told
+            .iter_mut()
+            .find(|t| n.kind == NodeKind::Service && t.0 == n.name && !t.1.is_empty());
+        if let Some((_, here)) = mine {
+            n.problems = here.split_off(1);
+            n.lines[1] = here.remove(0);
         }
     }
     out
+}
+
+/// A box says something of a picture: its capture, what it sends, its
+/// tally light.
+fn picture(n: &Node) -> bool {
+    n.capture.is_some() || n.out.is_some() || n.lamp.is_some()
+}
+
+/// The service of its PC that `problem` of machine service `i` is about
+/// (contract v2 §4: `<id>: <what is wrong>`): a word before the colon that
+/// names an app the views know, one the PC has a row of, or the unit in the
+/// words. `None`: the PC's own.
+fn service_said<'a>(g: &Graph, i: usize, problem: &'a str) -> Option<&'a str> {
+    let (a, what) = problem.split_once(": ")?;
+    let known = is_intercom(Some(a))
+        || AUDIO_HELPERS.contains(&a)
+        || what.contains(".service")
+        || machine_of(g, i).is_some_and(|m| {
+            rows_of(g, m)
+                .into_iter()
+                .any(|r| g.nodes[r].app.as_deref() == Some(a))
+        });
+    (!a.contains(' ') && known).then_some(a)
 }
 
 /// The machine box `i` is a row of (#260): the box it hangs from, when
@@ -351,11 +390,7 @@ pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) 
                 // Fine, with those of its parts that are off the network.
                 Some(State::Ok) => (
                     State::Ok,
-                    match rows
-                        .iter()
-                        .filter(|r| g.nodes[r.0].kind == NodeKind::Missing)
-                        .count()
-                    {
+                    match rows.iter().filter(|r| away(&g.nodes[r.0])).count() {
                         0 => "ok".to_owned(),
                         off => format!("ok · {off} of {} parts offline", rows.len()),
                     },
@@ -376,6 +411,12 @@ pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) 
     }
 }
 
+/// A box that is not on the network: an absent Dante device, a service or a
+/// video node whose PC is off.
+pub fn away(n: &Node) -> bool {
+    n.gone || n.kind == NodeKind::Missing
+}
+
 /// One thing wrong with a box: its state and its words.
 type Trouble = (State, String);
 
@@ -383,6 +424,10 @@ type Trouble = (State, String);
 /// its words and what its line on the box is called (`data-testid`).
 pub(super) fn named_troubles(n: &Node, firewall: bool) -> Vec<(&'static str, State, String)> {
     let mut trouble: Vec<(&'static str, State, String)> = Vec::new();
+    // Its PC is off (#345): what was read before says nothing of now.
+    if n.gone {
+        return trouble;
+    }
     if let Some(count) = n.same_name {
         let words = format!("same name: {count} devices");
         trouble.push(("map-node-same-name", State::Bad, words));

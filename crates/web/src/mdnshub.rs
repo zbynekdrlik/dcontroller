@@ -127,7 +127,7 @@ mod tests {
             .position(|n| n.kind == map::NodeKind::Machine && n.name == "daw")
             .unwrap();
         assert_eq!(
-            map::machines::rows::summary(&a, daw),
+            map::testkit::summary(&a, daw),
             ("1 problem".to_owned(), "warn")
         );
     }

@@ -31,8 +31,8 @@ pub(crate) mod testkit;
 mod views;
 
 pub use views::{
-    Layer, asio_node_of, chosen_box, drag_owner, in_trouble, machine_node_of, machine_of, node_sel,
-    node_state, only, pointed, rows_of,
+    Layer, asio_node_of, away, chosen_box, drag_owner, in_trouble, machine_node_of, machine_of,
+    node_sel, node_state, only, pointed, rows_of,
 };
 
 /// How a connection did in the chosen window ([`Span`]), and the rules for
@@ -1130,6 +1130,8 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             if out.is_some() {
                 b.out.clone_from(&out);
             }
+            // Its PC is off (#345): grey, as a service's.
+            b.gone = b.kind == NodeKind::Video && n.gone();
         }
     }
 }
@@ -1152,6 +1154,8 @@ pub fn video_trouble(v: &dcontroller_api::VideoReport) -> Option<String> {
         .nodes
         .iter()
         .filter(|n| n.error.as_deref().is_some_and(|e| e != "not asked yet"))
+        // Its PC is off: its box says so, and it is no trouble (#345).
+        .filter(|n| !n.gone())
         .filter(|n| !left_out(v, &n.name))
         .collect();
     let first = silent.first()?;
@@ -1192,6 +1196,30 @@ pub fn capture_badge(c: &dcontroller_api::VideoCapture, span: Span) -> (String, 
         0 => ("capture ok".to_owned(), State::Ok),
         n => (format!("capture {} lost", num(n)), capture_state(c, span)),
     }
+}
+
+/// How long a line says that its source left the network, s (#345): from
+/// where a restart is over to where it is plainly switched off, which the
+/// strip only counts.
+const LEFT_S: std::ops::RangeInclusive<u64> = 60..=600;
+/// What such a line says: whole, and on its label.
+pub const SOURCE_LEFT: [&str; 2] = ["source off the network", "source off"];
+
+/// `source` left the network a while ago ([`LEFT_S`]) and `ch` still takes
+/// from it.
+fn left(d: &Devices, ch: &dcontroller_api::Channels, source: &str) -> bool {
+    let takes = ch.rx.iter().any(|r| {
+        let from = r.source.as_ref();
+        r.state.is_some()
+            && !r.receiving()
+            && from.is_some_and(|s| s.device.eq_ignore_ascii_case(source))
+    });
+    let is = |x: &dcontroller_api::Device| x.name.eq_ignore_ascii_case(source);
+    takes
+        && !d.devices.iter().any(is)
+        && d.absent
+            .iter()
+            .any(|a| is(&a.device) && a.elsewhere.is_none() && LEFT_S.contains(&a.ago_s))
 }
 
 /// The channels of `ch` subscribed to `source` that do not receive while
@@ -1404,14 +1432,21 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             }
             // Subscribed channels that do not receive though their source
             // is on the network (#345): the line says which.
-            let deaf = deaf(d, ch, &source).filter(|_| !off && bad.is_empty());
+            // On the line's label their count, whole in the strip.
+            let deaf = if off || !bad.is_empty() {
+                None
+            } else if left(d, ch, &source) {
+                let [words, short] = SOURCE_LEFT.map(str::to_owned);
+                Some((short, words))
+            } else {
+                deaf(d, ch, &source).map(|(n, words)| (format!("{n} not received"), words))
+            };
             if let Some((_, words)) = &deaf {
                 title.push_str(&format!(" · {words}"));
             }
-            // Said on the line once they colour it (#345).
-            let late = sum
-                .filter(|s| link_state(s, span) >= State::Warn)
-                .map_or(0, |s| span.late(s));
+            // On its label once they colour it (#345).
+            let late = sum.map_or(0, |s| span.late(s));
+            let coloured = sum.is_some_and(|s| link_state(s, span) >= State::Warn);
             // Its resend link (#219), only while the receiver is listed.
             let rs = crate::resend::on_line(
                 crate::resend::line_of(links, &source, &dev.name).filter(|_| !off),
@@ -1420,8 +1455,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             if let Some(r) = &rs {
                 title.push_str(&r.title);
             }
-            let text =
-                crate::resend::dress(rs.as_ref(), label, late, sum.is_some(), bad.len(), span);
+            let text = crate::resend::dress(
+                rs.as_ref(),
+                label,
+                (late, coloured),
+                sum.is_some(),
+                bad.len(),
+                span,
+            );
             let state = if text.trouble {
                 State::Bad
             } else {
@@ -1432,15 +1473,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             } else {
                 state
             };
-            // On the line's label their count, whole in the strip.
-            let short = deaf.as_ref().map(|(n, _)| format!("{n} not received"));
+            let short = deaf.as_ref().map(|(short, _)| short.clone());
             let lost = match (text.lost, &short) {
                 (Some(lost), Some(short)) => Some(format!("{lost} · {short}")),
                 (lost, _) => lost,
             };
             let words = match (text.words, deaf) {
                 (Some(w), Some((_, d))) => Some(format!("{w} · {d}")),
-                (None, Some((_, d))) if late > 0 => Some(format!("{} late · {d}", num(late))),
+                (None, Some((_, d))) if coloured => Some(format!("{} late · {d}", num(late))),
                 (None, Some((_, d))) => Some(d),
                 (w, None) => w,
             };
@@ -1610,13 +1650,6 @@ pub fn has(g: &Graph, sel: &Sel) -> bool {
         }
         _ => edge_of(g, sel).is_some(),
     }
-}
-
-/// Whether the view `g` shows what `sel` names (#260). Since #280 every
-/// machine stands whole in every view, so a part is bright wherever it is
-/// drawn: the same as [`has`].
-pub fn bright(g: &Graph, sel: &Sel) -> bool {
-    has(g, sel)
 }
 
 /// A device's connections: into it, out of it, and inside it (a bridge's
@@ -1908,18 +1941,21 @@ fn sides_of(g: &Graph, e: &Edge, cols: &[usize], rects: &[Rect]) -> Option<(Side
 fn label_width(e: &Edge, chosen: bool) -> f64 {
     // " · " between the latency (and bpp) and what is wrong, when there
     // are both.
-    let shown = e.shown(chosen).chars().count();
-    let sep = if shown == 0 { 0 } else { 3 };
-    let chars = shown + e.wrong().map_or(0, |l| l.chars().count() + sep);
-    chars as f64 * text::SMALL_PX + 16.0
+    let shown = e.shown(chosen);
+    let words = match e.wrong() {
+        Some(wrong) if shown.is_empty() => wrong.to_owned(),
+        Some(wrong) => format!("{shown} · {wrong}"),
+        None => shown,
+    };
+    text::width(&words, text::SMALL_PX) + 16.0
 }
 
 /// How wide the label of a line in trouble is without its words (#345:
 /// where the whole one has no room, the strip says them); `None` for a line
 /// whose label says one thing only.
 fn short_width(e: &Edge) -> Option<f64> {
-    let shown = e.shown(false).chars().count();
-    (shown > 0 && e.wrong().is_some()).then_some(shown as f64 * text::SMALL_PX + 16.0)
+    let shown = e.shown(false);
+    (!shown.is_empty() && e.wrong().is_some()).then(|| text::width(&shown, text::SMALL_PX) + 16.0)
 }
 
 /// Which lines end in one arrow at a receiver (#345), per line the first
@@ -2100,24 +2136,41 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
         a.sort_by_key(|&k| g.nodes[k].kind != NodeKind::Asio);
         a
     };
-    // The room each box needs for the lines at its sides (#345): which side
-    // a line inside one column takes is not known yet, so both.
+    // The room each box needs for the lines at its sides (#345). Which side
+    // a line inside one column takes hangs on which of its ends is drawn
+    // lower, not known yet: the more of all at the left and all at the
+    // right.
     let least: Vec<f64> = {
         let flat = vec![Rect::default(); g.nodes.len()];
-        let sides: Vec<_> = g
-            .edges
-            .iter()
-            .map(|e| sides_of(g, e, lcols, &flat))
-            .collect();
-        let bundle = bundles(g, &sides);
-        let need = |node: usize, side: Side| -> f64 {
-            ports(g, &sides, &bundle, (node, side), &|_| 0.0)
+        let room = |arcs: Side| -> Vec<f64> {
+            let sides: Vec<_> = g
+                .edges
                 .iter()
-                .map(|p| p.1)
-                .sum()
+                .map(|e| {
+                    let s = sides_of(g, e, lcols, &flat)?;
+                    let inside = matches!(e.sel, Sel::Bridge { .. });
+                    Some(if !inside && lcols[e.from] == lcols[e.to] {
+                        (arcs, arcs)
+                    } else {
+                        s
+                    })
+                })
+                .collect();
+            let bundle = bundles(g, &sides);
+            let need = |node: usize, side: Side| -> f64 {
+                ports(g, &sides, &bundle, (node, side), &|_| 0.0)
+                    .iter()
+                    .map(|p| p.1)
+                    .sum()
+            };
+            (0..g.nodes.len())
+                .map(|i| need(i, Side::Left).max(need(i, Side::Right)))
+                .collect()
         };
-        (0..g.nodes.len())
-            .map(|i| need(i, Side::Left).max(need(i, Side::Right)))
+        room(Side::Left)
+            .into_iter()
+            .zip(room(Side::Right))
+            .map(|(a, b)| a.max(b))
             .collect()
     };
     // The boxes and each gap's height, column by column from the top.

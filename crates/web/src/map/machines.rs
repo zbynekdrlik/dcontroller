@@ -17,7 +17,7 @@ use dcontroller_api::machines::{Machine, goes_by, went_by};
 use dcontroller_api::service::{MACHINE_APP, Service};
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
-use super::text::{NAME_H, NAME_PX, SMALL_H, SMALL_PX, wrap};
+use super::text::{NAME_H, NAME_PX, ROW_PX, SMALL_H, SMALL_PX, width, wrap};
 use super::views::{machine_of, rows_of};
 use super::{Edge, Graph, Node, NodeKind, Rect, State, esc, show};
 
@@ -124,23 +124,21 @@ fn face(g: &Graph, m: usize, e: &rows::Entry, w: f64) -> Face {
         .collect();
     let gone = n.unreachable || n.off || n.gone || n.kind == NodeKind::Missing;
     let said = under.iter().any(|u| u.0 >= State::Warn);
-    let right = if gone || (state >= State::Warn && !said) {
+    // A service whose status names no health it knows: said so.
+    let unknown = n.kind == NodeKind::Service && state == State::Unknown;
+    let right = if gone || unknown || (state >= State::Warn && !said) {
         word
     } else if n.badge.as_ref().is_some_and(|b| b.0 == "PTP GM") {
         "clock".to_owned()
     } else {
         String::new()
     };
-    let taken = match right.chars().count() {
-        0 => 0.0,
-        c => c as f64 * SMALL_PX + 8.0,
+    let taken = match right.as_str() {
+        "" => 0.0,
+        word => width(word, SMALL_PX) + 8.0,
     };
     Face {
-        names: wrap(
-            &label(g, m, e.node),
-            w - ROW_X - ROW_END - taken,
-            ROW_NAME_PX,
-        ),
+        names: wrap(&label(g, m, e.node), w - ROW_X - ROW_END - taken, ROW_PX),
         right,
         under,
         hidden: n.hidden_sources.len(),
@@ -578,9 +576,6 @@ fn row_hover(g: &Graph, i: usize, entry: &rows::Entry) -> String {
     crate::lamps::with_hover(n, crate::resend::with_hover(n, hover.join(" · ")))
 }
 
-/// A letter's width in a row's name (14 px).
-const ROW_NAME_PX: f64 = 7.8;
-
 /// Row `i`'s name in machine `m`'s frame: a rig service by its app, a
 /// video node and a Dante device by their name (what it is, where the
 /// machine has the same one). Its version is its hover's and its panel's
@@ -614,7 +609,7 @@ fn label(g: &Graph, m: usize, i: usize) -> String {
 fn head(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> String {
     let n = &g.nodes[i];
     let unnamed = unnamed(n);
-    let (sum, _) = rows::summary(g, i);
+    let sum = rows::summary(g, i);
     let notes = rows::notes(g, i);
     let mut foot = String::new();
     let mut y = r.y + r.h - PAD_H - notes.iter().map(|x| note_height(x, r.w)).sum::<f64>();

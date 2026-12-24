@@ -1,6 +1,6 @@
 //! A PC's Dante-leg filter on the Map (#272, dstack v0.6.298
-//! `dstack_leg_filter`, dstack#609): an open leg is its box's trouble (red,
-//! and so its machine's) and the Network tile's; a check that could not be
+//! `dstack_leg_filter`, dstack#609): an open leg is its box's trouble (red;
+//! in a PC's frame the PC's own amber note); a check that could not be
 //! made is said in its panel only. Pure.
 
 /// A box's words for an open leg (≤ 20 characters, `machines::said`).

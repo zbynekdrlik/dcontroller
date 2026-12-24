@@ -61,18 +61,20 @@ impl Service {
         self.error.is_some() && self.state().0 == "bad"
     }
 
-    /// Nothing answers at its address (#345): its PC is off or not on the
-    /// network (`EHOSTUNREACH`, `ENETUNREACH`, as `std::io::Error` words
-    /// them in the last ask's error). A refused or timed-out ask is not
-    /// this: the PC may be there and the service down.
+    /// Its PC is off or not on the network (#345, [`no_host`]).
     pub fn gone(&self) -> bool {
-        const NO_HOST: [&str; 2] = ["(os error 113)", "(os error 101)"];
-        self.unreachable()
-            && self
-                .error
-                .as_deref()
-                .is_some_and(|e| NO_HOST.iter().any(|n| e.contains(n)))
+        self.unreachable() && self.error.as_deref().is_some_and(no_host)
     }
+}
+
+/// Whether a failed ask's `error` says that nothing is at the address
+/// (`EHOSTUNREACH`, as `std::io::Error` words it, #345): the PC is off or
+/// not on the network. The one rule for a rig service, a dsync node and a
+/// video node. A refused or timed-out ask is not this (the PC may be there
+/// and the service down), nor is `ENETUNREACH`: that is this box's own
+/// network.
+pub fn no_host(error: &str) -> bool {
+    error.contains("(os error 113)")
 }
 
 /// The host a service is asked at names the machine `name`: `stream-snv.lan`

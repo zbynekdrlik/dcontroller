@@ -929,6 +929,15 @@ pub const OBS: &str = "obs";
 pub const VSWITCHER: &str = "vswitcher";
 
 impl VideoNode {
+    /// Its PC is off or not on the network ([`service::no_host`]), for
+    /// longer than what passes by itself ([`HELD_MS`]).
+    pub fn gone(&self) -> bool {
+        self.error.as_deref().is_some_and(service::no_host)
+            && self
+                .age_s
+                .is_none_or(|s| s.saturating_mul(1000) >= HELD_MS.cast_signed())
+    }
+
     /// The program that cuts on this node, as people call it; `None` for a
     /// camera.
     pub fn cuts(&self) -> Option<&'static str> {
@@ -1226,6 +1235,11 @@ pub const DSYNC_SCHEMA: u32 = 1;
 pub const DSYNC_PHASE_ALARM_US: f64 = 50.0;
 
 impl DsyncNode {
+    /// Its PC is off or not on the network ([`service::no_host`]).
+    pub fn gone(&self) -> bool {
+        self.error.as_deref().is_some_and(service::no_host)
+    }
+
     /// `ok`, `warn` or `bad`, and why, from what the node says and dsync's
     /// own alarm line; `none` for a travelling node that is away.
     pub fn health(&self) -> (&'static str, String) {

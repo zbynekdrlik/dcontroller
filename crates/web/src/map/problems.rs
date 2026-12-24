@@ -3,7 +3,8 @@
 //! in trouble once, whole, the worst first. The strip lists them, the view
 //! buttons count them. Pure.
 
-use super::machines::{app_name, rows};
+use super::machines::{about, app_name, rows};
+use super::views::own_state;
 use dcontroller_api::service::MACHINE_APP;
 
 use super::{Graph, NodeKind, Sel, State, boxes, machine_of, node_sel};
@@ -37,7 +38,14 @@ pub fn problems(g: &Graph) -> Vec<Problem> {
                 .to_owned(),
             hash: e.sel.hash(),
         });
-    let boxed = (0..g.nodes.len()).filter_map(|i| {
+    // A lone service's leg to a box of its own is its line's.
+    let lined = |i: usize| {
+        g.nodes[i].kind == NodeKind::Leg
+            && g.edges
+                .iter()
+                .any(|e| e.to == i && e.state >= State::Warn && !rows::hidden_leg(g, e))
+    };
+    let boxed = (0..g.nodes.len()).filter(|&i| !lined(i)).filter_map(|i| {
         let said = said(g, i);
         let state = said.iter().map(|s| s.0).max()?;
         let words: Vec<&str> = said.iter().map(|s| s.1.as_str()).collect();
@@ -53,10 +61,32 @@ pub fn problems(g: &Graph) -> Vec<Problem> {
     all
 }
 
+/// What box `i` says is wrong with it ([`words_of`]), or its state's word
+/// when it is in a trouble's colour and says no more: whatever is coloured
+/// is listed.
+fn said(g: &Graph, i: usize) -> Vec<(State, String)> {
+    let n = &g.nodes[i];
+    let said = words_of(g, i);
+    if !said.is_empty() || !n.ready.is_empty() || n.kind == NodeKind::Machine {
+        return said;
+    }
+    // A service in its parts' trouble only: those say it.
+    let state = if n.service().is_some() {
+        own_state(g, i, true).0
+    } else {
+        rows::shown_state(g, i)
+    };
+    if state >= State::Warn {
+        vec![(state, word(state).to_owned())]
+    } else {
+        said
+    }
+}
+
 /// What box `i` says is wrong with it, as it is drawn: a row's lines (its
 /// service's lines about its legs are those legs' own), a machine's notes,
 /// a box's lines. What the event set says of it is the event tile's (#294).
-fn said(g: &Graph, i: usize) -> Vec<(State, String)> {
+fn words_of(g: &Graph, i: usize) -> Vec<(State, String)> {
     let n = &g.nodes[i];
     let event = |words: &str| n.ready.iter().any(|r| r.says == words);
     let bad = |s: &(State, String)| s.0 >= State::Warn && !event(&s.1);
@@ -73,12 +103,19 @@ fn said(g: &Graph, i: usize) -> Vec<(State, String)> {
     if n.unreachable {
         return vec![(State::Bad, "not answering".to_owned())];
     }
+    // A PC's word on one of its services: with that service's name, which
+    // its row carries as its own.
+    let whole = |t: String| match about(n) {
+        Some((app, what)) if what == t => format!("{app}: {what}"),
+        _ => t,
+    };
     rows::entries(g, m)
         .into_iter()
         .filter(|e| e.node == i)
         .flat_map(|e| e.under)
         .map(|u| (u.state, u.text))
         .filter(|u| bad(u) && !(n.service().is_some() && n.leg_lines.contains(u)))
+        .map(|(state, t)| (state, whole(t)))
         .collect()
 }
 

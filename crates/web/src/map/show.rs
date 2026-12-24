@@ -9,7 +9,7 @@
 use dcontroller_api::{DeviceShow, MapShow};
 
 use super::views::{machine_of, rows_of, sub, unit};
-use super::{Graph, NodeKind, in_trouble, placed_at};
+use super::{Graph, NodeKind, SOURCE_LEFT, State, in_trouble, placed_at};
 
 /// The chips' state: the boxes left out drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -48,6 +48,22 @@ pub fn hidden_words(count: usize) -> String {
     }
 }
 
+/// A device the owner shows only while it is on is off as a matter of
+/// course (#255): a line from it that says its source left the network
+/// ([`SOURCE_LEFT`]) says nothing wrong (#345).
+pub fn expected_off(g: &mut Graph, shows: &[DeviceShow]) {
+    for e in &mut g.edges {
+        let from = &g.nodes[e.from];
+        let course = from.kind == NodeKind::Missing
+            && shows
+                .iter()
+                .any(|s| s.show == MapShow::WhenOn && s.device.eq_ignore_ascii_case(&from.name));
+        if course && e.words.as_deref() == Some(SOURCE_LEFT[0]) {
+            (e.state, e.words, e.trouble, e.lost) = (State::Unknown, None, None, None);
+        }
+    }
+}
+
 /// The hover of a receiver's mark: each source left out with its own
 /// words ("not on the network", "on another network", #188).
 pub fn hidden_hover(sources: &[(String, String)]) -> String {
@@ -67,7 +83,8 @@ pub fn hidden_hover(sources: &[(String, String)]) -> String {
 /// with the offline ones (#345): nobody said where it belongs, so it took a
 /// column of its own for a box that is not there. One the event needs, or
 /// one the owner set to show always, is drawn; so is one heard on another
-/// network (#188): it is there, and plugged in wrong.
+/// network (#188): it is there, and plugged in wrong; and one that just
+/// left while a receiver takes from it (its line is in trouble).
 pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
     let setting = |i: usize| {
         let n = &g.nodes[i];
@@ -80,6 +97,7 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
                         && !g.places.is_empty()
                         && n.ready.is_empty()
                         && !n.elsewhere
+                        && !in_trouble(g, i)
                         && placed_at(g, unit(g, i)).is_none();
                     if homeless {
                         MapShow::WhenOn

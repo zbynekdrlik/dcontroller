@@ -41,6 +41,14 @@ fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, Str
             "chip bad",
             format!("late packets in the last {}", span.words()),
         ),
+        (map::State::Warn, Kind::Dante) => (
+            "chip warn",
+            format!("late packets in the last {}", span.words()),
+        ),
+        (map::State::Warn, Kind::Bridge) => (
+            "chip warn",
+            format!("underruns in the last {}", span.words()),
+        ),
         (map::State::Bad, Kind::Video) => (
             "chip bad",
             format!("frames damaged or lost in the last {}", span.words()),
@@ -53,12 +61,9 @@ fn chip_in(state: map::State, kind: Kind, span: map::Span) -> (&'static str, Str
             "chip warn",
             format!("frames duplicated or skipped in the last {}", span.words()),
         ),
-        // A Dante line or a bridge has no amber (#206).
-        (map::State::Ok | map::State::Warn, Kind::Dante) => {
-            ("chip ok", "no late packets".to_owned())
-        }
+        (map::State::Ok, Kind::Dante) => ("chip ok", "no late packets".to_owned()),
         (map::State::Ok, Kind::Video) => ("chip ok", "no frames damaged or lost".to_owned()),
-        (map::State::Ok | map::State::Warn, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
+        (map::State::Ok, Kind::Bridge) => ("chip ok", "no underruns".to_owned()),
         (map::State::Unknown, Kind::Leg) => ("chip none", "unknown".to_owned()),
         (map::State::Unknown, _) => ("chip none", "not measured".to_owned()),
     }

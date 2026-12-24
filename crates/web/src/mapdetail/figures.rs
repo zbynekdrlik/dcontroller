@@ -33,10 +33,7 @@ fn machine(d: Detail, name: &str) -> AnyView {
                 .iter()
                 .filter(|&&r| map::node_state(g, r).0 >= map::State::Warn)
                 .count();
-            let off = rows
-                .iter()
-                .filter(|&&r| g.nodes[r].kind == map::NodeKind::Missing)
-                .count();
+            let off = rows.iter().filter(|&&r| map::away(&g.nodes[r])).count();
             (rows.len(), bad, off, map::node_state(g, i).0)
         })
     });
@@ -95,7 +92,7 @@ fn device(d: Detail, name: &str) -> AnyView {
         let node = &g.nodes[n];
         let program = node.program.as_ref().map(|p| service(d, &p.id, false));
         let [ins, outs, inside] = map::edges_of(g, n);
-        let bad = |l: &[&map::Edge]| l.iter().filter(|e| e.state == map::State::Bad).count();
+        let bad = |l: &[&map::Edge]| l.iter().filter(|e| e.state >= map::State::Warn).count();
         let count = |l: &[&map::Edge]| match (l.len(), bad(l)) {
             (0, _) => "none".to_owned(),
             (k, 0) => format!("{k} · all clean"),
@@ -182,7 +179,12 @@ fn service(d: Detail, id: &str, whole: bool) -> AnyView {
         let Some(x) = all.iter().find(|x| x.id.eq_ignore_ascii_case(id)) else {
             return ().into_any();
         };
-        let (state, why) = x.state();
+        // As its box says it (#345): only a trouble that lasts, and none of
+        // a PC that is off.
+        let (state, why) = match x.lasting() {
+            (_, why) if x.gone() => ("offline", why),
+            now => now,
+        };
         let legs = x.links();
         let bad_legs = legs
             .iter()

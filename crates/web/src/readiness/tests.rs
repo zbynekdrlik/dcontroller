@@ -674,14 +674,20 @@ fn a_row_off_or_offline_is_grey_until_the_event_needs_it() {
         rows::row_word(&g, gone),
         ("offline".to_owned(), State::Unknown)
     );
-    assert_eq!(rows::summary(&g, van), ("off".to_owned(), "off"));
+    assert_eq!(
+        crate::map::testkit::summary(&g, van),
+        ("off".to_owned(), "off")
+    );
     assert!(!map::in_trouble(&g, rack));
     g.nodes[vd].ready = vec![need("off", "screen: switched off")];
     g.nodes[gone].ready = vec![need("off", "stage: not on the Dante network")];
     assert_eq!(rows::row_word(&g, vd), ("off".to_owned(), State::Bad));
     assert_eq!(rows::row_word(&g, gone), ("offline".to_owned(), State::Bad));
     // Every row off: the head says "off", red.
-    assert_eq!(rows::summary(&g, van), ("off".to_owned(), "bad"));
+    assert_eq!(
+        crate::map::testkit::summary(&g, van),
+        ("off".to_owned(), "bad")
+    );
     assert!(map::in_trouble(&g, rack));
     assert_eq!(
         rows::entries(&g, rack)[0].under,

@@ -73,6 +73,9 @@ fn lines(g: &Graph, i: usize) -> Vec<Line> {
         out.push(Line::new("map-node-why", State::Unknown, GONE));
     } else if n.off {
         out.push(Line::new("map-node-why", State::Unknown, "off"));
+    } else if n.kind == NodeKind::Service && n.health == Some(State::Unknown) {
+        // Its status names no health it knows (as its row says).
+        out.push(Line::new("map-node-why", State::Unknown, "unknown"));
     }
     // What the event set finds wrong with it first (#294): the event needs
     // it. Its why is often the service's own first problem: said once.
@@ -246,9 +249,12 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         // Switched off (contract v2, #260) and standing alone (its status
         // names no machine): dimmed as its row would be.
         NodeKind::Service if n.off => " service off",
+        // Its PC off (#345): dimmed as an absent device.
+        NodeKind::Service if n.gone => " service missing",
         NodeKind::Service => " service",
         // An OBS box's node alike (#259).
         NodeKind::Video if n.off => " video off",
+        NodeKind::Video if n.gone => " video missing",
         NodeKind::Video => " video",
         NodeKind::Leg => " leg",
         NodeKind::Machine => " machine",

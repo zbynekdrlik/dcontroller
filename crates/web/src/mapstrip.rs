@@ -42,16 +42,33 @@ pub fn by_view(
         .collect()
 }
 
-/// What the strip says while nothing is wrong: how many of the view's
-/// connections are good. `None`: the view has no connection.
+/// What the strip says while nothing is wrong, and its colour: how many of
+/// the view's connections are good, and how many sources a receiver takes
+/// from are off, so that green never stands for the whole rig while half of
+/// it is dark. `None`: the view has no connection.
 pub fn calm(g: &map::Graph) -> Option<(String, &'static str)> {
-    let ok = g.edges.iter().filter(|e| e.state == map::State::Ok).count();
-    match (ok, g.edges.len()) {
-        (_, 0) => None,
-        (0, _) => Some(("nothing measured yet".to_owned(), "ok")),
-        (1, _) => Some(("1 connection good".to_owned(), "ok")),
-        (n, _) => Some((format!("{n} connections good"), "ok")),
+    if g.edges.is_empty() {
+        return None;
     }
+    let count = |n: usize, what: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        n => Some(format!("{n} {what}s")),
+    };
+    let ok = g.edges.iter().filter(|e| e.state == map::State::Ok).count();
+    let off = |i: usize| g.nodes[i].kind == map::NodeKind::Missing;
+    let sources = (0..g.nodes.len())
+        .filter(|&i| off(i) && g.edges.iter().any(|e| e.from == i && !off(e.to)))
+        .count();
+    let (good, class) = match count(ok, "connection") {
+        Some(good) => (format!("{good} good"), "ok"),
+        None => ("nothing measured yet".to_owned(), "idle"),
+    };
+    let words = match count(sources, "source") {
+        Some(sources) => format!("{good} · {sources} off"),
+        None => good,
+    };
+    Some((words, class))
 }
 
 /// The strip: the rig's own tiles in trouble (a PC by its machine's name in

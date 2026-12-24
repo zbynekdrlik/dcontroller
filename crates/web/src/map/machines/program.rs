@@ -156,7 +156,7 @@ fn drawn(g: &Graph, name: &str) -> String {
 }
 
 fn summary(g: &Graph, machine: &str) -> (String, &'static str) {
-    super::rows::summary(g, machine_node_of(g, machine).unwrap())
+    crate::map::testkit::summary(g, machine_node_of(g, machine).unwrap())
 }
 
 #[test]

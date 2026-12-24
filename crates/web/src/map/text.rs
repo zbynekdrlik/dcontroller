@@ -3,26 +3,55 @@
 //! width go on in a next line. The page draws one unit as one pixel or
 //! more, so these are the sizes a person reads. Pure.
 
-/// A letter of a box's name (15 px, bold), its line's height.
+/// A digit of a box's name (15 px, bold), its line's height.
 pub const NAME_PX: f64 = 8.6;
 pub const NAME_H: f64 = 20.0;
-/// A letter of everything else (13 px), its line's height.
-pub const SMALL_PX: f64 = 7.2;
+/// A digit of a row's name in a PC's frame (14 px).
+pub const ROW_PX: f64 = 8.0;
+/// A digit of everything else (13 px, a trouble's words semibold), its
+/// line's height.
+pub const SMALL_PX: f64 = 7.45;
 pub const SMALL_H: f64 = 17.0;
 
-/// How wide `text` is at `char_px` a letter.
-pub fn width(text: &str, char_px: f64) -> f64 {
-    text.chars().count() as f64 * char_px
+/// How wide a letter is, in digits: the page's fonts are not one width, and
+/// a name in capitals ran out of its box (24.12.2026). By class, each the
+/// widest of its letters in Noto Sans and Arial, bold.
+fn digits(c: char) -> f64 {
+    match c {
+        'i' | 'j' | 'l' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | ' ' => 0.55,
+        'f' | 't' | 'r' | 'I' | '-' | '(' | ')' | '/' | '[' | ']' | '"' | '\u{b7}' => 0.78,
+        'm' | 'w' | 'M' | 'W' | '%' | '@' | '\u{2192}' | '\u{21bb}' => 1.72,
+        c if c.is_uppercase() => 1.34,
+        c if c.is_ascii_digit() => 1.0,
+        _ => 1.1,
+    }
+}
+
+/// How wide `text` is, a digit being `digit_px`: never less than drawn.
+pub fn width(text: &str, digit_px: f64) -> f64 {
+    text.chars().map(digits).sum::<f64>() * digit_px
 }
 
 /// `text` in lines of at most `room`, whole: a line ends at a space, else
 /// after a sign inside a long word (a name's `-`, an address's `.` or
 /// `/`), else where the room ends. Always at least one line.
-pub fn wrap(text: &str, room: f64, char_px: f64) -> Vec<String> {
-    let max = ((room / char_px) as usize).max(4);
+pub fn wrap(text: &str, room: f64, digit_px: f64) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest: Vec<char> = text.trim().chars().collect();
-    while rest.len() > max {
+    loop {
+        // How many letters fit, four at least.
+        let mut w = 0.0;
+        let max = rest
+            .iter()
+            .take_while(|&&c| {
+                w += digits(c) * digit_px;
+                w <= room
+            })
+            .count()
+            .max(4);
+        if rest.len() <= max {
+            break;
+        }
         let after = |found: &dyn Fn(char) -> bool| (1..=max).rev().find(|&k| found(rest[k - 1]));
         // A space may stand right after the last letter that fits.
         let space = (max / 3..=max).rev().find(|&k| rest[k] == ' ');

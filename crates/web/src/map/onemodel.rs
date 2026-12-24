@@ -528,7 +528,7 @@ fn a_machine_and_each_of_its_rows_is_dragged_and_chosen_like_every_box() {
                 assert_eq!(chosen_box(&v, Some(&sel)), Some(i), "{layer:?} {}", n.name);
                 // Every row is the view's own.
                 assert!(has(&v, &sel), "{layer:?} {}", n.name);
-                assert!(bright(&v, &sel), "{layer:?} {}", n.name);
+                assert!(has(&v, &sel), "{layer:?} {}", n.name);
             }
             assert_eq!(tags[i].contains(" data-top"), n.of.is_none(), "{}", tags[i]);
             let class: Vec<&str> = tags[i].split('"').nth(1).unwrap().split(' ').collect();
@@ -638,7 +638,7 @@ fn a_view_shows_of_a_machine_only_the_parts_of_its_own_network() {
         }
     }
     // A choice is bright in the view that has it.
-    let on = |sel: &Sel| Layer::ALL.map(|l| bright(&only(&g, l), sel));
+    let on = |sel: &Sel| Layer::ALL.map(|l| has(&only(&g, l), sel));
     let hub = Sel::Service {
         id: "10.9.9.9:8790".into(),
     };

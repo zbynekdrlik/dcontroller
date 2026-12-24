@@ -190,13 +190,14 @@ pub struct Dressed {
     pub words: Option<String>,
 }
 
-/// The line's text from its `latency` label, its `late` packets in the
-/// window (`measured`: it has figures), its `uncarried` channels (#163,
+/// The line's text from its `latency` label, its late packets in the
+/// window and whether they are enough to colour it (`measured`: it has
+/// figures), its `uncarried` channels (#163,
 /// which win: the line says "N not carried") and its resend part.
 pub fn dress(
     rs: Option<&OnLine>,
     latency: String,
-    late: u64,
+    (late, coloured): (u64, bool),
     measured: bool,
     uncarried: usize,
     span: map::Span,
@@ -216,13 +217,15 @@ pub fn dress(
         };
     }
     let lost = [
-        (late > 0).then(|| format!("{} late", map::num(late))),
+        coloured.then(|| format!("{} late", map::num(late))),
         rs.and_then(|r| r.missing.clone()),
     ]
     .into_iter()
     .flatten()
     .collect::<Vec<_>>();
-    let words = rs.map(|r| {
+    // Too few late ones to colour the line are said all the same (#345).
+    let few = late > 0 && !coloured;
+    let words = (rs.is_some() || few).then(|| {
         let first = if late > 0 {
             format!("{} late in the last {}", map::num(late), span.words())
         } else if measured {
@@ -231,7 +234,7 @@ pub fn dress(
             "not measured".to_owned()
         };
         std::iter::once(first)
-            .chain(r.words.iter().cloned())
+            .chain(rs.into_iter().flat_map(|r| r.words.iter().cloned()))
             .collect::<Vec<_>>()
             .join(" · ")
     });
@@ -481,7 +484,14 @@ mod tests {
             Some(&line(true, "granted", [0, 1280, 1280, 1280], [0, 4, 4, 4])),
             map::Span::H1,
         );
-        let d = dress(on.as_ref(), "13 ms".into(), 2, true, 0, map::Span::H1);
+        let d = dress(
+            on.as_ref(),
+            "13 ms".into(),
+            (2, true),
+            true,
+            0,
+            map::Span::H1,
+        );
         assert_eq!(d.label, "13 ms · \u{21bb} 1 280");
         assert_eq!(d.lost.as_deref(), Some("2 late · 4 missing"));
         assert!(d.trouble);
@@ -490,17 +500,31 @@ mod tests {
             Some("2 late in the last hour · 4 still missing in the last hour · resend on")
         );
         // No latency known: only the resend part.
-        let d = dress(on.as_ref(), String::new(), 0, false, 0, map::Span::H1);
+        let d = dress(
+            on.as_ref(),
+            String::new(),
+            (0, false),
+            false,
+            0,
+            map::Span::H1,
+        );
         assert_eq!(d.label, "\u{21bb} 1 280");
         assert!(d.words.unwrap().starts_with("not measured · "));
         // No resend part: the line as before.
-        let d = dress(None, "13 ms".into(), 0, true, 0, map::Span::H1);
+        let d = dress(None, "13 ms".into(), (0, false), true, 0, map::Span::H1);
         assert_eq!(
             (d.label.as_str(), d.lost, d.trouble, d.words),
             ("13 ms", None, false, None)
         );
         // A channel no flow carries says so; its kind's words stay.
-        let d = dress(on.as_ref(), "13 ms".into(), 0, true, 1, map::Span::H1);
+        let d = dress(
+            on.as_ref(),
+            "13 ms".into(),
+            (0, false),
+            true,
+            1,
+            map::Span::H1,
+        );
         assert_eq!(
             (d.lost.as_deref(), d.trouble, d.words),
             (Some("1 not carried"), true, None)
