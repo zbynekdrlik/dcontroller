@@ -125,6 +125,9 @@ pub struct LostClock<'a> {
     /// In holdover for less than [`HOLDOVER_LOST_MS`]: no lost lock yet,
     /// though one of many that lost it at once.
     pub brief: bool,
+    /// In trouble for [`HELD_MS`]: said on the page. The alarms' judge has
+    /// its own waits.
+    pub held: bool,
 }
 
 /// A device's clock in holdover (no PTP heard) this long has lost its lock
@@ -227,6 +230,7 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
             node: &n.device,
             why,
             brief,
+            held: n.lasting().0 != "ok",
         })
     });
     let services = c.services.iter().filter_map(|n| {
@@ -237,17 +241,19 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
             node: &n.node,
             why,
             brief: false,
+            held: n.lasting().0 != "ok",
         })
     });
     devices.chain(services).collect()
 }
 
 /// The alarm line every page shows while a dsync clock has lost its lock
-/// ([`lost_clocks`]), `None` while none has.
+/// ([`lost_clocks`]) and has been in trouble for [`HELD_MS`], `None` while
+/// none has.
 pub fn lock_alarm(c: &Clocks) -> Option<String> {
     let lost: Vec<String> = lost_clocks(c)
         .iter()
-        .filter(|l| !l.brief)
+        .filter(|l| l.held && !l.brief)
         .map(|l| format!("{} ({})", l.name(), l.why))
         .collect();
     (!lost.is_empty()).then(|| format!("dsync clock lost its lock: {}", lost.join(", ")))
