@@ -339,7 +339,7 @@ mod tests {
                 &latest,
                 "Dsg",
                 Heard::Reply {
-                    value: f.clone(),
+                    value: *f,
                     first: false,
                     asked: Instant::now(),
                 },
