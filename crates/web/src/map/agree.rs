@@ -538,6 +538,70 @@ fn a_video_pc_switched_off_is_no_trouble_from_its_first_second() {
 }
 
 #[test]
+fn a_line_from_a_camera_whose_pc_is_off_is_not_measured_whichever_box_it_is() {
+    // The strih answers and says no picture comes: the camera is off, so
+    // nothing is wrong with the line.
+    let mut v = cut("", 1);
+    v.nodes[1].error = None;
+    v.nodes[1].age_s = Some(1);
+    v.nodes[0].error = Some(NO_HOST.into());
+    for age in [1, 40, 120, 7200] {
+        v.nodes[0].age_s = Some(age);
+        for (what, d) in [
+            ("a video node", Devices::default()),
+            (
+                "a Dante device",
+                Devices {
+                    devices: vec![dev("cam1", 2, &[])],
+                    ..Devices::default()
+                },
+            ),
+            (
+                "an absent device",
+                Devices {
+                    devices: vec![dev("desk", 0, &[Some("cam1")])],
+                    ..Devices::default()
+                },
+            ),
+        ] {
+            let mut g = build(&d, None, Span::M5);
+            with_video(&mut g, &v, Span::M5);
+            crate::services::with_services(&mut g, &[], &d, Some(&v));
+            let video = only(&g, Layer::Video);
+            assert!(
+                wrong(&video).is_empty(),
+                "{what} {age}: {:?}",
+                wrong(&video)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_line_whose_source_left_is_not_measured_whatever_its_receivers_status_says() {
+    // A subscription status the stack has no word for (`state` none).
+    let mut desk = dev("desk", 0, &[Some("gone")]);
+    desk.channels.as_mut().unwrap().rx[0].state = None;
+    let d = Devices {
+        devices: vec![desk],
+        absent: vec![Absent {
+            device: dev("gone", 2, &[]),
+            last_seen: 1000,
+            ago_s: 900,
+            elsewhere: None,
+        }],
+        ..Devices::default()
+    };
+    let l = Links {
+        links: vec![sum("gone", "desk", 1000, 400, 0, 0)],
+        ..Links::default()
+    };
+    let g = build(&d, Some(&l), Span::M5);
+    assert_eq!(g.edges.len(), 1);
+    assert_eq!(g.edges[0].state, State::Unknown);
+}
+
+#[test]
 fn a_cameras_row_says_nothing_of_a_receiver_that_is_off() {
     let legs = serde_json::json!([{"id": "jxs", "to": "strih", "kind": "jpeg-xs",
         "direction": "up", "health": "bad", "problems": ["no receiver answers"]}]);
@@ -587,7 +651,7 @@ fn the_panel_says_of_a_service_what_its_box_says() {
     let legs = serde_json::json!([{"id": "a", "to": "b", "kind": "dante", "health": "bad",
         "problems": ["no audio"]}]);
     let s = |health: &str| svc("10.0.0.5:9000", "vdisplay", health, legs.clone());
-    let leg = |s: &Service| leg_now(s, &[], &s.links()[0]);
+    let leg = |s: &Service| leg_now(None, &[], s, &[], &s.links()[0]);
     let bad = s("bad");
     assert_eq!((now(&bad).0, now(&bad).1), (State::Bad, "bad"));
     assert_eq!(leg(&bad), (State::Bad, Some("no audio".into())));
@@ -608,12 +672,35 @@ fn the_panel_says_of_a_service_what_its_box_says() {
         ..s("warn")
     };
     assert_eq!((now(&out).0, now(&out).1), (State::Unknown, "off"));
-    // Switched off, and then silent on a PC that is there: trouble.
+    // Switched off, and then silent on a PC that is there: trouble, once
+    // it lasts; still off till then, as its row says.
     let silent = Service {
         error: Some("connection refused".into()),
         ..out
     };
     assert_eq!((now(&silent).0, now(&silent).1), (State::Bad, "bad"));
+    let brief = Service {
+        unwell_ms: Some(1000),
+        ..silent
+    };
+    assert_eq!((now(&brief).0, now(&brief).1), (State::Unknown, "off"));
+}
+
+#[test]
+fn a_cameras_leg_to_a_strih_that_is_off_is_no_trouble_in_its_panel_either() {
+    let legs = serde_json::json!([{"id": "jxs", "to": "strih", "kind": "jpeg-xs",
+        "direction": "up", "health": "bad", "problems": ["no receiver answers"]}]);
+    let mut cap = svc("10.0.0.5:8896", "vcapture", "ok", legs);
+    cap.machine.as_mut().unwrap().name = "cam1".into();
+    let all = [cap];
+    let leg = |v: &dcontroller_api::VideoReport| {
+        crate::services::leg_now(Some(v), &all, &all[0], &[], &all[0].links()[0])
+    };
+    assert_eq!(leg(&cut(NO_HOST, 120)), (State::Unknown, None));
+    // The strih is there: the camera's words count.
+    let mut v = cut("", 1);
+    v.nodes[1].error = None;
+    assert_eq!(leg(&v), (State::Bad, Some("no receiver answers".into())));
 }
 
 #[test]

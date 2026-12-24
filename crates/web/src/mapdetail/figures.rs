@@ -189,7 +189,12 @@ fn service(d: Detail, id: &str, whole: bool) -> AnyView {
         let legs = x.links();
         let bad_legs = legs
             .iter()
-            .filter(|l| crate::services::leg_now(x, &lamps, l).0 >= map::State::Warn)
+            .filter(|l| {
+                d.m.video.with(|v| {
+                    let v = v.as_ref().and_then(|v| v.as_ref().ok());
+                    crate::services::leg_now(v, all, x, &lamps, l).0 >= map::State::Warn
+                })
+            })
             .count();
         view! {
             {tile("map-fig-health", "Health".to_owned(), word.to_owned(), why, ill)}
@@ -207,7 +212,14 @@ fn leg(d: Detail, service: &str, id: &str) -> AnyView {
         return ().into_any();
     };
     // As its line is drawn (#345).
-    let (state, words) = crate::services::leg_now(&s, &s.lamps().unwrap_or_default(), &l);
+    let (state, words) = d.m.services.with(|all| {
+        let all = all.as_ref().and_then(|a| a.as_deref().ok());
+        d.m.video.with(|v| {
+            let v = v.as_ref().and_then(|v| v.as_ref().ok());
+            let lamps = s.lamps().unwrap_or_default();
+            crate::services::leg_now(v, all.unwrap_or_default(), &s, &lamps, &l)
+        })
+    });
     let ill = state >= map::State::Warn;
     let way = if l.way().is_empty() {
         "–".to_owned()

@@ -92,7 +92,13 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
 /// alike: [`leg_state`], but nothing of a service whose PC is off (its last
 /// status is no reading of now), and no trouble while the service's own has
 /// not lasted yet.
-pub fn leg_now(s: &Service, lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
+pub fn leg_now(
+    _video: Option<&VideoReport>,
+    _services: &[Service],
+    s: &Service,
+    lamps: &[Lamp],
+    l: &Link,
+) -> (State, Option<String>) {
     match leg_state(lamps, l) {
         _ if s.gone() => (State::Unknown, None),
         (State::Warn | State::Bad, _) if passing(s) => (State::Ok, None),
@@ -131,7 +137,7 @@ fn with_legs(
     let lamps = s.lamps().unwrap_or_default();
     let gone = s.gone();
     for l in s.links() {
-        let (state, weak) = leg_now(s, &lamps, &l);
+        let (state, weak) = leg_now(video, services, s, &lamps, &l);
         // A camera's JPEG XS leg is the strih's line of the same link (#289).
         match drawn(video, services, s, &l) {
             Drawn::Nothing => continue,
