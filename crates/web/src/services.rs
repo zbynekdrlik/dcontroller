@@ -420,13 +420,13 @@ pub fn with_services(
         let second = if off && state == "ok" {
             "off".to_owned()
         } else {
-            words
+            of_the_pc(s, &words)
         };
         // Its machine's only voice for a service that does not run (#259),
         // while it answers: what it said before is old news.
         let problems = match s.app.as_deref() {
             Some(MACHINE_APP) if !s.unreachable() && !passing(s) => {
-                s.problems.iter().skip(1).cloned().collect()
+                s.problems.iter().skip(1).map(|p| of_the_pc(s, p)).collect()
             }
             _ => Vec::new(),
         };
@@ -453,6 +453,22 @@ pub fn with_services(
             g.nodes[i].past_hub = true;
         }
     }
+}
+
+/// What machine service `s` says (contract v2 §4: `<id>: <what is wrong>`),
+/// without the id when it is its own: then it is of the PC itself, no
+/// service's (#345).
+fn of_the_pc(s: &Service, words: &str) -> String {
+    let own = s.status.get("services").and_then(|l| {
+        l.as_array()?
+            .iter()
+            .find(|x| x.get("app").and_then(|a| a.as_str()) == Some(MACHINE_APP))?
+            .get("id")?
+            .as_str()
+    });
+    own.and_then(|id| words.strip_prefix(id)?.strip_prefix(": "))
+        .unwrap_or(words)
+        .to_owned()
 }
 
 /// A picture from or to a PC that is off (#345) is not measured: how old
