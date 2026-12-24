@@ -397,6 +397,35 @@ mod tests {
     }
 
     #[test]
+    fn a_device_heard_on_another_network_is_drawn_though_nobody_placed_it() {
+        // The rig has places, the two absent devices none: off, they are
+        // left out with the offline ones. One plugged into the wrong network
+        // is there, and wrong (#188): its box says so.
+        let placed = |d: &Devices| {
+            let mut g = only(&build(d, Some(&links(0)), Span::H1), Layer::Audio);
+            g.places = vec![("desk".into(), "Stage".into())];
+            apply(&g, &[], Reveal::default())
+        };
+        let mut d = rig();
+        let off = placed(&d);
+        assert_eq!(off.offline, ["tascam", "dsg"]);
+        assert!(node_of(&off.graph, "dsg").is_none());
+        d.absent[1].elsewhere = Some(dcontroller_api::Elsewhere {
+            address: "10.77.9.20".into(),
+            interface: "enp2s0".into(),
+        });
+        let heard = placed(&d);
+        assert_eq!(heard.offline, ["tascam"]);
+        let i = node_of(&heard.graph, "dsg").expect("its box");
+        assert_eq!(heard.graph.nodes[i].lines[0], "on another network");
+        // The owner's own setting for it still counts.
+        let mut g = only(&build(&d, Some(&links(0)), Span::H1), Layer::Audio);
+        g.places = vec![("desk".into(), "Stage".into())];
+        let set = apply(&g, &[set("dsg", MapShow::WhenOn)], Reveal::default());
+        assert!(node_of(&set.graph, "dsg").is_none());
+    }
+
+    #[test]
     fn the_marks_hover_says_each_source_in_its_own_words() {
         // dsg heard on another network (#188: at PP) is not "off the network".
         let mut d = rig();
