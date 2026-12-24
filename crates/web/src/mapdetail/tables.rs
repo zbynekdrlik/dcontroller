@@ -167,13 +167,20 @@ fn link(d: Detail, from: &str, to: &str) -> AnyView {
     let rows = d.h.data.with(|x| {
         x.as_ref().and_then(|r| r.as_ref().ok()).map(|hd| {
             let one = hist::only_source(hd, from);
-            (hist::by_source(&one), hd.tier_s)
+            (hist::by_source(&one), hd.tier_s, hd.to - hd.from)
         })
     });
-    let table = rows.filter(|(g, _)| !g.is_empty()).map(|(groups, tier)| {
+    let accepted = d.m.links.with(|l| {
+        map::summary_of(l.as_ref().and_then(|r| r.as_ref().ok()), from, to)
+            .is_some_and(|s| s.late_accepted)
+    });
+    let table = rows.filter(|(g, ..)| !g.is_empty()).map(|(groups, tier, secs)| {
         let body: Vec<AnyView> = groups
             .iter()
-            .map(|s| pages::source_row(hist::LINK_COLOR.to_owned(), s, tier).into_any())
+            .map(|s| {
+                let late = map::late_state(s.late_total, accepted, secs);
+                pages::source_row(hist::LINK_COLOR.to_owned(), s, tier, late).into_any()
+            })
             .collect();
         view! {
             <div class="table-wrap">

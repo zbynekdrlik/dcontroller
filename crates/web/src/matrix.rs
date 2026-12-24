@@ -63,10 +63,41 @@ impl Cell {
     }
 }
 
-/// A connection's state per (source device, receiver), names in lower
-/// case: all the routing page takes from the connections' summaries, so
-/// it is redrawn when a state changes and not on every read.
-pub type LinkStates = Vec<(String, String, State)>;
+/// What a connection's late packets in the window come to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Late {
+    None,
+    /// Too few for a colour.
+    Few,
+    /// Any number of them, accepted for its sender (#351).
+    Accepted,
+    /// Enough to colour the line, amber or red.
+    Many(State),
+}
+
+impl Late {
+    pub fn of(l: &dcontroller_api::LinkSummary, span: map::Span) -> Late {
+        match map::link_state(l, span) {
+            s if s >= State::Warn => Late::Many(s),
+            _ if span.late(l) == 0 => Late::None,
+            _ if l.late_accepted => Late::Accepted,
+            _ => Late::Few,
+        }
+    }
+
+    /// The connection's state, as its line on the Map has it.
+    pub fn state(self) -> State {
+        match self {
+            Late::Many(s) => s,
+            Late::None | Late::Few | Late::Accepted => State::Ok,
+        }
+    }
+}
+
+/// A connection's late packets per (source device, receiver), names in
+/// lower case: all the routing page takes from the connections' summaries,
+/// so it is redrawn when a state changes and not on every read.
+pub type LinkStates = Vec<(String, String, Late)>;
 
 /// Every connection's state from `links`.
 pub fn link_states(links: Option<&Links>, span: map::Span) -> LinkStates {
@@ -78,7 +109,7 @@ pub fn link_states(links: Option<&Links>, span: map::Span) -> LinkStates {
                     (
                         l.from.to_lowercase(),
                         l.to.to_lowercase(),
-                        map::link_state(l, span),
+                        Late::of(l, span),
                     )
                 })
                 .collect()
@@ -89,7 +120,7 @@ pub fn link_states(links: Option<&Links>, span: map::Span) -> LinkStates {
 }
 
 /// The state of the connection `from` into `to`; `None`: not measured.
-pub fn link_of(states: &LinkStates, from: &str, to: &str) -> Option<State> {
+pub fn link_of(states: &LinkStates, from: &str, to: &str) -> Option<Late> {
     let (from, to) = (from.to_lowercase(), to.to_lowercase());
     states
         .iter()
@@ -101,7 +132,7 @@ pub fn link_of(states: &LinkStates, from: &str, to: &str) -> Option<State> {
 /// receiver reports now and of the connection's state as the Map names it
 /// (one vocabulary on both pages, #123).
 /// `span` is the Map's window the state is taken over (#123).
-pub fn point(cell: Cell, link: Option<State>, span: map::Span) -> (&'static str, String) {
+pub fn point(cell: Cell, link: Option<Late>, span: map::Span) -> (&'static str, String) {
     let now = match cell {
         Cell::Empty => return (cell.class(), String::new()),
         Cell::Ok(1) => "1 subscription, receiving".to_owned(),
@@ -113,11 +144,14 @@ pub fn point(cell: Cell, link: Option<State>, span: map::Span) -> (&'static str,
             format!("{bad} of {n} subscriptions not receiving")
         }
     };
+    let late = format!("late packets in the last {}", span.words());
     let (rank, past) = match link {
-        Some(State::Bad) => (2, format!("late packets in the last {}", span.words())),
-        // A Dante link is never amber (#206): no late packets is green.
-        Some(State::Ok | State::Warn) => (0, "no late packets".to_owned()),
-        Some(State::Unknown) | None => (0, "latency not measured".to_owned()),
+        Some(Late::Many(State::Bad)) => (2, late),
+        Some(Late::Many(_)) => (1, late),
+        Some(Late::Accepted) => (0, format!("{late}, accepted")),
+        Some(Late::Few) => (0, format!("few {late}")),
+        Some(Late::None) => (0, "no late packets".to_owned()),
+        None => (0, "latency not measured".to_owned()),
     };
     let own = match cell {
         Cell::Err { .. } => 2,
@@ -469,13 +503,13 @@ mod tests {
     #[test]
     fn a_routing_point_names_the_window_the_map_colours_by() {
         // #123: the state follows the Map's window, so its words do too.
-        let (class, words) = point(Cell::Ok(1), Some(State::Bad), map::Span::H6);
+        let (class, words) = point(Cell::Ok(1), Some(Late::Many(State::Bad)), map::Span::H6);
         assert_eq!(class, "cell err");
         assert!(
             words.contains("late packets in the last 6 hours"),
             "{words}"
         );
-        let (_, words) = point(Cell::Ok(1), Some(State::Bad), map::Span::H1);
+        let (_, words) = point(Cell::Ok(1), Some(Late::Many(State::Bad)), map::Span::H1);
         assert!(words.contains("late packets in the last hour"), "{words}");
     }
 
@@ -503,18 +537,21 @@ mod tests {
         };
         let states = link_states(Some(&links), map::Span::H1);
         // Names compare case aside, as Dante's do.
-        assert_eq!(link_of(&states, "DESK", "Amp"), Some(State::Bad));
+        assert_eq!(
+            link_of(&states, "DESK", "Amp"),
+            Some(Late::Many(State::Bad))
+        );
         // Late earlier than the hour is no colour in the hour (#142).
-        assert_eq!(link_of(&states, "desk", "rec"), Some(State::Ok));
+        assert_eq!(link_of(&states, "desk", "rec"), Some(Late::None));
         let day = link_states(Some(&links), map::Span::H6);
-        assert_eq!(link_of(&day, "desk", "rec"), Some(State::Bad));
-        assert_eq!(link_of(&states, "desk", "pa"), Some(State::Ok));
+        assert_eq!(link_of(&day, "desk", "rec"), Some(Late::Many(State::Bad)));
+        assert_eq!(link_of(&states, "desk", "pa"), Some(Late::None));
         assert_eq!(link_of(&states, "desk", "none"), None);
         assert!(link_states(None, map::Span::H1).is_empty());
 
         // All receiving now, late packets in the last hour: red, in words.
         assert_eq!(
-            point(Cell::Ok(2), Some(State::Bad), map::Span::H1),
+            point(Cell::Ok(2), Some(Late::Many(State::Bad)), map::Span::H1),
             (
                 "cell err",
                 "2 subscriptions, all receiving · late packets in the last hour · click: this connection on the Map"
@@ -522,34 +559,61 @@ mod tests {
             )
         );
         // Amber as on the Map (#345: from the second late packet a minute).
-        let (class, words) = point(Cell::Ok(1), Some(State::Warn), map::Span::H1);
+        let (class, words) = point(Cell::Ok(1), Some(Late::Many(State::Warn)), map::Span::H1);
         assert_eq!(class, "cell warn");
         assert!(words.contains("late packets in the last hour"), "{words}");
         assert_eq!(
-            point(Cell::Ok(1), Some(State::Ok), map::Span::H1),
+            point(Cell::Ok(1), Some(Late::None), map::Span::H1),
             (
                 "cell ok",
                 "1 subscription, receiving · no late packets · click: this connection on the Map"
                     .to_owned()
             )
         );
+        // Too few for a colour, and any number of them accepted (#351), are
+        // said: never "no late packets" over some.
+        for (late, words) in [
+            (Late::Few, " · few late packets in the last hour · "),
+            (
+                Late::Accepted,
+                " · late packets in the last hour, accepted · ",
+            ),
+        ] {
+            let (class, said) = point(Cell::Ok(1), Some(late), map::Span::H1);
+            assert_eq!(class, "cell ok");
+            assert!(said.contains(words), "{said}");
+        }
+        let one = |n, accepted| {
+            let mut l = link("a", "b", n, n);
+            l.late_accepted = accepted;
+            Late::of(&l, map::Span::H1)
+        };
+        assert_eq!(one(0, true), Late::None);
+        assert_eq!(one(60, false), Late::Few);
+        assert_eq!(one(61, false), Late::Many(State::Warn));
+        assert_eq!(one(9999, true), Late::Accepted);
         // Not measured is no fault.
         let (class, words) = point(Cell::Ok(1), None, map::Span::H1);
         assert_eq!(class, "cell ok");
         assert!(words.contains("latency not measured"), "{words}");
         // What the receiver reports now is never made better by a clean hour.
         assert_eq!(
-            point(Cell::Err { n: 2, bad: 1 }, Some(State::Ok), map::Span::H1).0,
+            point(Cell::Err { n: 2, bad: 1 }, Some(Late::None), map::Span::H1).0,
             "cell err"
         );
-        let (class, words) = point(Cell::Warn { n: 2, bad: 1 }, Some(State::Ok), map::Span::H1);
+        let (class, words) = point(Cell::Warn { n: 2, bad: 1 }, Some(Late::None), map::Span::H1);
         assert_eq!(class, "cell warn");
         assert!(
             words.starts_with("1 of 2 subscriptions not receiving"),
             "{words}"
         );
         assert_eq!(
-            point(Cell::Warn { n: 2, bad: 1 }, Some(State::Bad), map::Span::H1).0,
+            point(
+                Cell::Warn { n: 2, bad: 1 },
+                Some(Late::Many(State::Bad)),
+                map::Span::H1
+            )
+            .0,
             "cell err"
         );
         assert!(
@@ -559,7 +623,7 @@ mod tests {
         );
         // No subscription: an empty cell with nothing to say.
         assert_eq!(
-            point(Cell::Empty, Some(State::Bad), map::Span::H1),
+            point(Cell::Empty, Some(Late::Many(State::Bad)), map::Span::H1),
             ("cell", String::new())
         );
     }

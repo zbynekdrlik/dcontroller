@@ -751,10 +751,16 @@ pub struct Figures {
 /// Late packets the box's config accepts for their sender are no colour
 /// either (#351): nobody at the rig can do anything about them.
 pub fn link_state(l: &LinkSummary, span: Span) -> State {
-    if l.late_accepted {
+    late_state(span.late(l), l.late_accepted, span.secs())
+}
+
+/// The state of `late` packets in `secs` ([`link_state`]), wherever their
+/// count stands: a line, a table, a figure of its panel.
+pub fn late_state(late: u64, accepted: bool, secs: i64) -> State {
+    if accepted {
         return State::Ok;
     }
-    dcontroller_api::capture_state(span.late(l), 0, span.secs().unsigned_abs())
+    dcontroller_api::capture_state(late, 0, secs.unsigned_abs())
 }
 
 /// A window's peak as a share of its latency, per mille.

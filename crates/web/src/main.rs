@@ -1940,7 +1940,7 @@ fn routing_view(d: &Devices, ex: Expanded) -> AnyView {
                     ),
                     None => (x.class(), String::new()),
                 };
-                let state = link.map(|l| l.unwrap_or(map::State::Unknown).class());
+                let state = link.map(|l| l.map_or(map::State::Unknown, matrix::Late::state).class());
                 let href = link.map(|_| {
                     map::Sel::Link {
                         from: t.device.clone(),

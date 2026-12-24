@@ -169,6 +169,15 @@ pub(crate) fn row(r: Row, span: map::Span) -> impl IntoView {
     row_marked(r, false, span)
 }
 
+/// A table's number in the colour of its state.
+pub(crate) fn num_class(state: map::State) -> &'static str {
+    match state {
+        map::State::Bad => "num bad strong",
+        map::State::Warn => "num warn strong",
+        map::State::Ok | map::State::Unknown => "num",
+    }
+}
+
 /// A connection's row; `on` marks the one that shows below. Its figures
 /// are those of `span`, the Map's time choice (#200).
 pub(crate) fn row_marked(r: Row, on: bool, span: map::Span) -> impl IntoView {
@@ -179,19 +188,17 @@ pub(crate) fn row_marked(r: Row, on: bool, span: map::Span) -> impl IntoView {
         }
     };
     let dash = || "–".to_owned();
-    let late = |n: u64| {
-        let class = if n == 0 { "num" } else { "num bad strong" };
-        view! { <td class=class data-testid="late-packets">{map::num(n)}</td> }
-    };
+    // Late packets and their seconds in the line's own colour (#351).
+    let late_class = r
+        .sum
+        .as_ref()
+        .map_or("num", |s| num_class(map::link_state(s, span)));
+    let late =
+        |n: u64| view! { <td class=late_class data-testid="late-packets">{map::num(n)}</td> };
     // The seconds of the window with a late packet (#130: the Overview's
     // column, now here; the window since #200).
     let f = r.sum.as_ref().map(|s| span.figures(s));
     let late_s = f.map_or_else(dash, |f| map::num(f.late_s));
-    let late_s_class = if f.is_some_and(|f| f.late_s > 0) {
-        "num bad strong"
-    } else {
-        "num"
-    };
     let (typical, worst, late_n) = match (&r.sum, f) {
         (Some(s), Some(f)) => (
             hist::ms(s.typical_us),
@@ -215,7 +222,7 @@ pub(crate) fn row_marked(r: Row, on: bool, span: map::Span) -> impl IntoView {
             <td class="num">{label}</td>
             <td class="num">{typical}</td>
             <td class="num">{worst}</td>
-            <td class=late_s_class data-testid="late-seconds">{late_s}</td>
+            <td class=late_class data-testid="late-seconds">{late_s}</td>
             {late_n}
             <td><span class=r.chip.0>{r.chip.1}</span></td>
         </tr>
