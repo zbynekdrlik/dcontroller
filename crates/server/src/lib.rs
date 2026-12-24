@@ -34,6 +34,7 @@ pub mod sni;
 pub mod switches;
 pub mod tiers;
 pub mod tls;
+pub mod unwell;
 pub mod video;
 pub mod who;
 

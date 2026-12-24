@@ -797,6 +797,11 @@ pub struct DsyncNode {
     /// `None`: an older dsync that names none (#124).
     #[serde(default)]
     pub schema: Option<u32>,
+    /// For how long it has been in trouble ([`DsyncNode::ill`]) for any
+    /// cause without a break, ms, as the server saw it read after read, in
+    /// steps of 10 s up to [`HELD_MS`] (#345); `None` while it is not.
+    #[serde(default)]
+    pub unwell_ms: Option<u64>,
 }
 
 /// A dsync service node's stored states from `from` to `to` (unix
@@ -1283,6 +1288,11 @@ pub struct ClockNode {
     /// `None` while it is.
     #[serde(default)]
     pub unwell_ms: Option<u64>,
+    /// For how long its health has not been ok ([`ClockNode::ill`]) for any
+    /// cause without a break, as [`DsyncNode::unwell_ms`] counts: a clock
+    /// that goes from one trouble into another is still in trouble (#345).
+    #[serde(default)]
+    pub ill_ms: Option<u64>,
 }
 
 /// A clock locked and still settling is said once it lasts this long: after

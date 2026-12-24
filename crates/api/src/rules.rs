@@ -2,7 +2,8 @@
 //! step 5), once for both: a line's lost and repeated pictures, a camera's
 //! loss at its capture, a dsync clock that lost its lock. Pure.
 
-use crate::{Clocks, DSYNC_SCHEMA};
+use crate::service::Service;
+use crate::{ClockNode, Clocks, DSYNC_SCHEMA, DsyncNode};
 
 /// How a connection did in a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -138,6 +139,67 @@ impl LostClock<'_> {
         } else {
             node_label(self.node)
         }
+    }
+}
+
+/// A trouble counts on the page once it has lasted this long (#345: of 160
+/// troubles of SNV's dsync nodes in 3 days 126 were over within a minute).
+pub const HELD_MS: u64 = 60_000;
+
+/// Whether a state word says trouble: `ok`, `none` and `unknown` do not.
+fn trouble(state: &str) -> bool {
+    matches!(state, "warn" | "bad")
+}
+
+/// `state` and its words as they count: a trouble that has not lasted
+/// [`HELD_MS`] is `ok`, its words said as passing. One an older server did
+/// not count (`None`) counts at once.
+fn lasting((state, why): (&'static str, String), ill_ms: Option<u64>) -> (&'static str, String) {
+    if trouble(state) && ill_ms.is_some_and(|ms| ms < HELD_MS) {
+        ("ok", format!("for a moment: {why}"))
+    } else {
+        (state, why)
+    }
+}
+
+impl ClockNode {
+    /// Its health is not ok: what [`ClockNode::ill_ms`] counts.
+    pub fn ill(&self) -> bool {
+        trouble(self.health().0)
+    }
+
+    /// [`ClockNode::health`] with only a trouble that lasts ([`HELD_MS`]).
+    pub fn lasting(&self) -> (&'static str, String) {
+        lasting(self.health(), self.ill_ms)
+    }
+}
+
+impl DsyncNode {
+    /// Its health is not ok, a travelling node that is away aside: what
+    /// [`DsyncNode::unwell_ms`] counts.
+    pub fn ill(&self) -> bool {
+        trouble(self.health().0)
+    }
+
+    /// [`DsyncNode::health`] with only a trouble that lasts ([`HELD_MS`]).
+    pub fn lasting(&self) -> (&'static str, String) {
+        lasting(self.health(), self.unwell_ms)
+    }
+}
+
+impl Service {
+    /// It is in trouble and not switched off on purpose: what
+    /// [`Service::unwell_ms`] counts. One switched off that does not answer
+    /// any more is in trouble like any (as the Map reads it: unreachable,
+    /// not off).
+    pub fn ill(&self) -> bool {
+        trouble(self.state().0) && (!self.off() || self.unreachable())
+    }
+
+    /// [`Service::state`] with only a trouble that lasts ([`HELD_MS`]). It
+    /// says nothing of a service switched off: ask [`Service::off`] first.
+    pub fn lasting(&self) -> (&'static str, String) {
+        lasting(self.state(), self.unwell_ms)
     }
 }
 
@@ -369,5 +431,84 @@ mod tests {
         assert_eq!(capture_state(15, 0, 300), State::Bad);
         assert_eq!(capture_state(3, 20, 300), State::Bad);
         assert_eq!(capture_state(1, 20, 300), State::Ok);
+    }
+
+    #[test]
+    fn a_trouble_counts_once_it_has_lasted_a_minute() {
+        // A dsync node that lost its lock.
+        let dsync = |ms| DsyncNode {
+            ptp_phase_locked: Some(false),
+            mode: Some("ACQ".into()),
+            unwell_ms: ms,
+            ..DsyncNode::default()
+        };
+        let lost = "PTP not locked (mode ACQ)";
+        let passing = ("ok", format!("for a moment: {lost}"));
+        assert!(dsync(None).ill());
+        assert_eq!(dsync(Some(0)).lasting(), passing);
+        assert_eq!(dsync(Some(HELD_MS - 1)).lasting(), passing);
+        assert_eq!(dsync(Some(HELD_MS)).lasting(), ("bad", lost.to_owned()));
+        // An older server counts nothing: as it was before.
+        assert_eq!(dsync(None).lasting(), ("bad", lost.to_owned()));
+        // Not in trouble: its own word, a travelling node's too.
+        let away = DsyncNode {
+            error: Some("no route".into()),
+            may_be_off: true,
+            ..DsyncNode::default()
+        };
+        assert!(!away.ill());
+        assert_eq!(away.lasting(), away.health());
+
+        // A device's clock by the count over any cause, never by the one
+        // that starts anew with each cause.
+        let clock = |unwell, ill| ClockNode {
+            source: "none".into(),
+            ready: true,
+            unwell_ms: Some(unwell),
+            ill_ms: ill,
+            ..ClockNode::default()
+        };
+        assert!(clock(0, None).ill());
+        assert_eq!(
+            clock(90_000, Some(50_000)).lasting(),
+            ("ok", "for a moment: no clock source".to_owned())
+        );
+        assert_eq!(clock(0, Some(HELD_MS)).lasting(), clock(0, None).health());
+        assert_eq!(clock(0, None).lasting().0, "bad");
+    }
+
+    #[test]
+    fn a_service_off_on_purpose_is_in_no_trouble_and_one_that_warns_has_to_last() {
+        let service = |health: &str, state: &str, ms| Service {
+            health: Some(health.into()),
+            problems: vec!["disk nearly full".into()],
+            state: Some(state.into()),
+            age_s: Some(1),
+            unwell_ms: ms,
+            ..Service::default()
+        };
+        let why = "disk nearly full".to_owned();
+        assert_eq!(
+            service("warn", "on", Some(50_000)).lasting(),
+            ("ok", format!("for a moment: {why}"))
+        );
+        assert_eq!(
+            service("warn", "on", Some(HELD_MS)).lasting(),
+            ("warn", why.clone())
+        );
+        assert_eq!(service("bad", "on", None).lasting(), ("bad", why.clone()));
+        assert_eq!(service("ok", "on", None).lasting(), ("ok", why));
+        // What it is no trouble to be: well, unknown, switched off.
+        assert!(service("warn", "on", None).ill());
+        assert!(!service("ok", "on", None).ill());
+        assert!(!service("odd", "on", None).ill());
+        assert!(!service("bad", "off", None).ill());
+        assert!(!Service::default().ill());
+        // Switched off, and then silent: nobody knows it is off any more.
+        let gone = Service {
+            error: Some("timed out".into()),
+            ..service("ok", "off", None)
+        };
+        assert!(gone.ill());
     }
 }
