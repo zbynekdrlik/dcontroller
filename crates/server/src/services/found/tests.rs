@@ -491,7 +491,8 @@ fn a_listed_service_its_machine_says_is_not_running_is_not_asked() {
     // start condition).
     let unit = |active: &str, enabled: &str| {
         serde_json::json!({"active": active, "state": null,
-            "units": [{"name": "x.service", "enabled": enabled, "active": active}]})
+            "units": [{"name": "x.service", "enabled": enabled, "active": active},
+                {"name": "x-mdns.service", "enabled": "enabled", "active": "active"}]})
     };
     let named = "x: x.service is failed although it starts at boot (enabled)";
     for (entry, problem, asked) in [
@@ -541,6 +542,12 @@ fn a_listed_service_its_machine_says_is_not_running_is_not_asked() {
             unit("inactive", "enabled"),
             "x: x-mdns.service is inactive although it starts at boot (enabled)",
             false,
+        ),
+        // In other words: it may be the service itself.
+        (
+            unit("inactive", "enabled"),
+            "x: its mDNS name is taken",
+            true,
         ),
     ] {
         let mut one = entry.clone();

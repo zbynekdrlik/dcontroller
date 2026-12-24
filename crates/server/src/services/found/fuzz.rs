@@ -261,8 +261,9 @@ impl Rig {
                 let aside = k == 0 && s.does == Does::Aside;
                 if starts_at_boot(enabled) && !running(active) && !aside {
                     // Another machine service's own words now and then: a
-                    // side unit's trouble with no unit named.
-                    let other = k > 0 && self.rng.one_in(2);
+                    // side unit's trouble with no unit named (one that knows
+                    // of a unit's condition names the unit).
+                    let other = k > 0 && s.does != Does::Aside && self.rng.one_in(2);
                     problems.push(if other {
                         format!("{}: its mDNS name is not announced", s.name)
                     } else {
