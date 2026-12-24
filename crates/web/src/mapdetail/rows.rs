@@ -383,6 +383,59 @@ mod tests {
         assert_eq!(worst_chip(&[], |_| 0, map::Span::H1), None);
     }
 
+    /// The line desk → amp, `late` of the hour on it, accepted.
+    fn line(late: u64) -> map::Edge {
+        use crate::map::testkit::{dev, sum};
+        let mut s = sum("desk", "amp", 1000, 400, late, late);
+        s.late_accepted = true;
+        let links = dcontroller_api::Links {
+            links: vec![s],
+            ..Default::default()
+        };
+        let net = dcontroller_api::Devices {
+            devices: vec![dev("amp", 0, &[Some("desk")]), dev("desk", 1, &[])],
+            ..Default::default()
+        };
+        map::build(&net, Some(&links), map::Span::H1)
+            .edges
+            .remove(0)
+    }
+
+    #[test]
+    fn a_clean_bridge_beside_a_line_with_late_packets_does_not_speak_for_both() {
+        let dante = line(71);
+        let bridge = map::Edge {
+            sel: map::Sel::Bridge {
+                device: "amp".into(),
+                to_dante: true,
+            },
+            words: None,
+            ..line(0)
+        };
+        let late = |e: &map::Edge| if e.words.is_some() { 71 } else { 0 };
+        for edges in [[&dante, &bridge], [&bridge, &dante]] {
+            assert_eq!(
+                worst_chip(&edges, late, map::Span::H1),
+                Some(("chip ok", "71 late in the last hour, accepted".to_owned()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_with_a_channel_no_flow_carries_never_says_late_packets() {
+        // #163: red with no late packet; its chip said "late packets".
+        let e = map::Edge {
+            state: map::State::Bad,
+            lost: Some("1 not carried".into()),
+            uncarried: 1,
+            ..line(0)
+        };
+        assert_eq!(
+            edge_chip_in(&e, map::Span::M5),
+            ("chip bad", "1 not carried".to_owned())
+        );
+    }
+
     #[test]
     fn a_chip_names_the_window_shown_for_every_kind() {
         // #235: the Map opens on 5 min; a bridge's state follows the window
