@@ -110,10 +110,12 @@ test("a PC box has one row per app: the OBS's video node and service, the config
       expect((await rows()).filter((id) => others.includes(id ?? "")), v).toEqual([]);
     }
 
-    // The OBS's one row: its node's name, the service's version, ok.
+    // The OBS's one row: its node's name, ok, the service's version in its
+    // hover.
     const one = row(VIDEO.obs);
     await expect(one).toHaveAttribute("data-service", OBS);
-    await expect(one.locator("text.name")).toHaveText(`${VIDEO.obs} v0.4.90`);
+    await expect(one.locator("text.name")).toHaveText(VIDEO.obs);
+    await expect(one.locator(":scope > title")).toContainText("v0.4.90");
     await expect(one.getByTestId("map-row-words")).toHaveText("ok");
     await expect(map.locator(`[data-node="${OBS}"]`)).toHaveCount(0);
     await expect(map.locator(`[data-service="${OBS}"]`)).toHaveCount(1);
