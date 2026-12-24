@@ -205,6 +205,11 @@ pub fn takes_tally(status: &Value) -> bool {
     status.get(TALLY_COMMAND).is_some_and(|v| !v.is_null())
 }
 
+/// Whether a status's leg says it is not in use ([`Link::off`], #345).
+fn leg_off(v: &Value) -> bool {
+    v.get("state").and_then(Value::as_str) == Some("off")
+}
+
 /// The tally lights a status reports (#246), by letter from A: none unless
 /// it names [`TALLY_COMMAND`]. A link with no letter (an old light) is no
 /// light; a `wanted` letter with no light connected is listed unconnected.
@@ -248,7 +253,11 @@ pub fn tally_lights_with(status: &Value, seen: &BTreeMap<String, String>) -> Vec
             .and_then(Value::as_str)
             .and_then(tally_letter)
         {
-            by_letter.entry(letter).or_default().push(v);
+            let lit = by_letter.entry(letter).or_default();
+            // One not in use is a letter with no light connected (#345).
+            if !leg_off(v) {
+                lit.push(v);
+            }
         }
     }
     let drivers = status.get(TALLY_DRIVERS).and_then(Value::as_object);
@@ -433,7 +442,7 @@ impl Service {
                     .unwrap_or_default(),
                 detail: word(v, "detail").unwrap_or_default(),
                 latency_us: latency_us(v),
-                off: v.get("state").and_then(Value::as_str) == Some("off"),
+                off: leg_off(v),
             });
         }
         out

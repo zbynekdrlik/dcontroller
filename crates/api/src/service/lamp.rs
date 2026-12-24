@@ -101,8 +101,8 @@ impl Service {
     /// Its lamps (#265), in its status's order: `None` while they are
     /// unknown — no tally service (its status names no `set_number`), not
     /// answering, or switched off — so unknown is never a fault. A lamp is
-    /// a leg ([`leg_entries`]) of kind [`LAMP_KIND`]. Fields of the wrong
-    /// type read as missing.
+    /// a leg ([`leg_entries`]) of kind [`LAMP_KIND`] that is in use
+    /// ([`super::Link::off`]). Fields of the wrong type read as missing.
     pub fn lamps(&self) -> Option<Vec<Lamp>> {
         if !takes_tally(&self.status) || self.error.is_some() || self.off() {
             return None;
@@ -110,6 +110,7 @@ impl Service {
         let lamps = leg_entries(&self.status)
             .into_iter()
             .filter(|(_, _, v)| v.get("kind").and_then(Value::as_str) == Some(LAMP_KIND))
+            .filter(|(_, _, v)| !super::leg_off(v))
             .map(|(id, to, v)| Lamp {
                 id,
                 to,

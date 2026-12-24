@@ -8,8 +8,9 @@
 
 use dcontroller_api::{DeviceShow, MapShow};
 
+use super::places::placed_here;
 use super::views::{machine_of, rows_of, sub, unit};
-use super::{Graph, NodeKind, State, in_trouble, placed_at};
+use super::{Graph, NodeKind, State, in_trouble};
 
 /// The chips' state: the boxes left out drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -98,7 +99,7 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
                         && n.ready.is_empty()
                         && !n.elsewhere
                         && !in_trouble(g, i)
-                        && placed_at(g, unit(g, i)).is_none();
+                        && !placed_here(g, unit(g, i));
                     if homeless {
                         MapShow::WhenOn
                     } else {

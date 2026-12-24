@@ -79,8 +79,7 @@ fn standing<'a>(g: &'a Graph, name: &str) -> Option<&'a str> {
 
 /// The place machine `name`'s head is drawn in, in `layer`'s drawing as the
 /// page makes it: the Audio view through the devices' show settings
-/// (`show::apply`, which keeps a machine's place under its own name in the
-/// drawn graph; one setting here, so it runs).
+/// (`show::apply`, which leaves rows out; one setting here, so it runs).
 fn drawn_in(g: &Graph, layer: Layer, name: &str) -> String {
     let mut v = only(g, layer);
     if layer == Layer::Audio {
