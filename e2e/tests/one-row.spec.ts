@@ -126,12 +126,13 @@ test("a PC box has one row per app: the OBS's video node and service, the config
     await expect(map.locator(`[data-service="${OBS}"]`)).toHaveCount(1);
 
     // The stopped one: its machine's row says it in its own view, in amber,
-    // and the machine's own problem in every one.
+    // and the machine's own problem in every one. The line under a row says
+    // why, so no word stands at its right (#345).
     const failed = /^rig-awake\.service is failed /;
-    await expect(row(SERVICE.at).getByTestId("map-row-words")).toHaveText("warning");
+    await expect(row(SERVICE.at).locator("circle.dot")).toHaveClass(/\bwarn\b/);
     await expect(why(SERVICE.at)).toHaveText([failed]);
     await page.getByTestId("map-layer-intercom").click();
-    await expect(row(SERVICE.at).getByTestId("map-row-words")).toHaveText("warning");
+    await expect(row(SERVICE.at).locator("circle.dot")).toHaveClass(/\bwarn\b/);
     await expect(why(SERVICE.at)).toHaveCount(2);
     await expect(why(SERVICE.at).first()).toHaveText(/^intercom-cambox: /);
     await expect(why(SERVICE.at).last()).toHaveText(failed);
@@ -143,7 +144,7 @@ test("a PC box has one row per app: the OBS's video node and service, the config
 
     // The OBS's own problem under its one row, once it has lasted a minute.
     expect((await obs(PROBLEM)).ok()).toBe(true);
-    await expect(one.getByTestId("map-row-words")).toHaveText("warning", { timeout: 90_000 });
+    await expect(one.locator("circle.dot")).toHaveClass(/\bwarn\b/, { timeout: 90_000 });
     const said = why(VIDEO.obs).filter({ hasText: PROBLEM });
     await expect(said).toHaveCount(1);
     await expect(said).toHaveClass(/\bwarn\b/);
