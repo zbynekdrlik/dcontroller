@@ -27,6 +27,7 @@ mod tests {
         ("machine.rs", include_str!("machine.rs")),
         ("main.rs", include_str!("main.rs")),
         ("map.rs", include_str!("map.rs")),
+        ("map/problems.rs", include_str!("map/problems.rs")),
         ("mapdetail.rs", include_str!("mapdetail.rs")),
         ("mapdetail/actions.rs", include_str!("mapdetail/actions.rs")),
         ("mapdetail/figures.rs", include_str!("mapdetail/figures.rs")),
