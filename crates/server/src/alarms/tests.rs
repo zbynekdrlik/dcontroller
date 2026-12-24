@@ -31,6 +31,7 @@ fn shared(history: Arc<Store>, alarms: Alarms) -> Shared {
         tls: None,
         dstack_pins: Arc::default(),
         tally_wifi: Arc::default(),
+        late_accepted: Arc::default(),
         readiness: Arc::default(),
         rigtest: Arc::default(),
         alarms: Arc::new(alarms),
