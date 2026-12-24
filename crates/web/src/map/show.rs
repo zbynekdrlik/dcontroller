@@ -155,17 +155,6 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
     };
     let keep: Vec<bool> = (0..g.nodes.len()).map(|i| !left_out(i)).collect();
     let mut drawn = sub(g, &keep, |_| true);
-    // A machine that stands by a part's place (#260) stands there whichever
-    // of its rows are drawn: the place it has in the whole view is kept
-    // under its own name here, so a row left out moves it nowhere.
-    for (i, n) in g.nodes.iter().enumerate() {
-        if n.kind == NodeKind::Machine
-            && keep[i]
-            && let Some(k) = placed_at(g, i)
-        {
-            drawn.places[k].0.clone_from(&n.name);
-        }
-    }
     // Each drawn receiver's sources left out while off, in its lines' order
     // (`sub` keeps the boxes in order, so `at` follows the kept ones).
     let mut at = 0;
