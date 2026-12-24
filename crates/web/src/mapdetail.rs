@@ -32,6 +32,11 @@ struct Detail {
     h: Hist,
     m: MapCtl,
     ctl: Ctl,
+    /// What the actions read of the drawing, each its own memo: they are
+    /// drawn again when it changes, never on every change of the Map
+    /// (which threw away what was typed in a service's settings).
+    place: Memo<Option<actions::Place>>,
+    node: Memo<Option<String>>,
 }
 
 impl Detail {
@@ -62,6 +67,8 @@ pub fn MapDetail(
         h,
         m,
         ctl,
+        place: Memo::new(move |_| actions::place_of(graph, shown)),
+        node: Memo::new(move |_| actions::node_of_service(graph, shown)),
     };
     let chart_ref = NodeRef::<leptos::html::Div>::new();
     let wired = StoredValue::new(false);

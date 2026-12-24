@@ -197,13 +197,16 @@ fn PlaceEdit(
     }
 }
 
-/// The name a drag of the chosen box moves, in the view shown (#213: a box
-/// standing under another moves that one), whether it is another's, and
-/// the place that name stands in now (#260: a machine with no place of its
-/// own stands in a part's). A leg that ends at a box of its own: that box's.
-fn place_of(d: Detail) -> Option<(String, bool, String)> {
-    d.graph.with(|g| {
-        let sel = d.shown.get()?;
+/// The name a drag of the chosen box moves, whether it is another's, and
+/// the place that name stands in now.
+pub(super) type Place = (String, bool, String);
+
+/// The chosen box's [`Place`] in the view shown (#213: a box standing under
+/// another moves that one; #260: a machine with no place of its own stands
+/// in a part's). A leg that ends at a box of its own: that box's.
+pub(super) fn place_of(graph: Memo<map::Graph>, shown: Memo<Option<map::Sel>>) -> Option<Place> {
+    graph.with(|g| {
+        let sel = shown.get()?;
         let i = match &sel {
             map::Sel::Leg { .. } => map::edge_of(g, &sel)
                 .map(|e| e.to)
@@ -214,6 +217,21 @@ fn place_of(d: Detail) -> Option<(String, bool, String)> {
         let other = owner != g.nodes[i].name;
         let standing = map::place_of(g, i).unwrap_or_default().to_owned();
         Some((owner, other, standing))
+    })
+}
+
+/// The video node that is the chosen service's program (#259: an OBS box's
+/// service is its node's part, and the node is what stands in a machine).
+pub(super) fn node_of_service(
+    graph: Memo<map::Graph>,
+    shown: Memo<Option<map::Sel>>,
+) -> Option<String> {
+    let Some(map::Sel::Service { id }) = shown.get() else {
+        return None;
+    };
+    graph.with(|g| {
+        let n = &g.nodes[map::service_node_of(g, &id)?];
+        n.program.as_ref().map(|_| n.name.clone())
     })
 }
 
@@ -228,7 +246,7 @@ pub(super) fn actions(d: Detail) -> AnyView {
         }
         .hash()
     };
-    let place = place_of(d).map(|(name, other, standing)| {
+    let place = d.place.get().map(|(name, other, standing)| {
         view! { <PlaceEdit device=name named=other standing=standing all=d.all/> }
     });
     match sel {
@@ -271,13 +289,7 @@ pub(super) fn actions(d: Detail) -> AnyView {
         // A tally service's lights (#246) are its actions: each light's
         // number is set here, not under the closed details.
         map::Sel::Service { id } => {
-            // An OBS box's service is its video node's part (#259): the
-            // node is what stands in a machine. Read off the view's graph,
-            // as its place: one thing the form below is drawn again for.
-            let node = d.graph.with(|g| {
-                let n = &g.nodes[map::service_node_of(g, &id)?];
-                n.program.as_ref().map(|_| n.name.clone())
-            });
+            let node = d.node.get();
             let part = node.clone().unwrap_or_else(|| id.clone());
             view! {
                 {node.map(|n| view! { <a class="act" href=dev(&n) data-testid="map-act-device">{format!("Device {n}")}</a> })}
