@@ -92,9 +92,9 @@ fn latency_us(v: &Value) -> Option<u32> {
 
 impl Link {
     /// Its state word: `ok`, `warn`, `bad` as the service says, else
-    /// `unknown`.
+    /// `unknown`; so is one not in use ([`Link::off`]).
     pub fn state(&self) -> &'static str {
-        match self.health.as_deref() {
+        match self.health.as_deref().filter(|_| !self.off) {
             Some("ok") => "ok",
             Some("warn") => "warn",
             Some("bad") => "bad",
@@ -433,7 +433,7 @@ impl Service {
                     .unwrap_or_default(),
                 detail: word(v, "detail").unwrap_or_default(),
                 latency_us: latency_us(v),
-                off: false,
+                off: v.get("state").and_then(Value::as_str) == Some("off"),
             });
         }
         out

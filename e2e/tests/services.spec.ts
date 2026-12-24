@@ -331,6 +331,59 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
   expect(msgs).toEqual([]);
 });
 
+// A leg not in use (#345, owner 24.12.2026: the hub at SNV showed four
+// cameras of the other venue as green rows): its service says `state: off`.
+// What the Map has no box for gets none; to a box it has the line is grey
+// and says "off"; the service's panel lists it as off, with nothing to open.
+test("a leg not in use is no green row on the Map, and its service's panel says off", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const hub = (path: string) => fetch(`http://${INTERCOM.at}${path}`, { method: "POST" });
+  await hub("/_test/reset");
+  try {
+    await page.goto("/#map");
+    const map = page.getByTestId("map");
+    await page.getByTestId("map-layer-intercom").click();
+    const edge = (id: string) => map.locator(`g.edge[data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/${id}"]`);
+    const label = (id: string) => map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/${id}"]`);
+    await expect(map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`)).toHaveCount(1, { timeout: 30_000 });
+    await expect(label("cam")).toContainText("12 ms", { timeout: 30_000 });
+
+    await hub("/_test/link?id=phone&health=ok&state=off");
+    await hub("/_test/link?id=cam&health=ok&state=off");
+    await expect(map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`)).toHaveCount(0, { timeout: 30_000 });
+    await expect(edge("phone")).toHaveCount(0);
+    await expect(edge("cam")).toHaveAttribute("data-state", "unknown", { timeout: 30_000 });
+    await expect(label("cam")).toHaveText("off");
+    await expect(edge("desk")).toHaveAttribute("data-state", "ok");
+
+    await page.goto(`/#map/service/${encodeURIComponent(INTERCOM.at)}`);
+    const detail = page.getByTestId("map-detail");
+    await expect(detail.getByTestId("map-what")).toContainText("intercom 0.4.0", { timeout: 30_000 });
+    await detail.getByTestId("map-details-open").click();
+    const row = (id: string) => detail.locator(`[data-testid="svc-leg"][data-leg="${id}"]`);
+    for (const id of ["phone", "cam"]) {
+      await expect(row(id)).toHaveAttribute("data-state", "off");
+      await expect(row(id).locator(".chip")).toHaveText("off");
+      expect(await row(id).getByTestId("svc-leg-open").getAttribute("href")).toBeNull();
+    }
+    await expect(row("desk")).toHaveAttribute("data-state", "ok");
+
+    // Its own panel, by its line.
+    await clickLine(page, edge("cam"));
+    await expect(page).toHaveURL(/#map\/leg\/.*\/cam$/);
+    await expect(detail.getByTestId("map-fig-health")).toContainText("off");
+    await expect(detail.getByTestId("map-state")).toHaveText("off");
+  } finally {
+    await hub("/_test/reset");
+  }
+  expect(msgs).toEqual([]);
+});
+
 // vdisplay's screens (#227, config v2 since vstack v0.1.42): its schema
 // lists the box's HDMI connectors as a map of screens, so the Settings part
 // is one table, a row per connector, a column per field and each object

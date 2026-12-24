@@ -138,7 +138,9 @@ pub fn now(s: &Service) -> (State, &'static str, String) {
 /// state ([`leg_state`]), an arrow per way; drawn like every other line,
 /// labelled with its latency when the service names it (#213) and no style
 /// of its kind: the kind leads its hover (#206, owner 7.12.2026). A weak
-/// lamp's words are also its label (#265).
+/// lamp's words are also its label (#265). A leg not in use (`Link::off`,
+/// #345: a camera of the other venue in the hub's list) makes no box of its
+/// own; to a box the Map has it is a grey line that says "off".
 fn with_legs(
     g: &mut Graph,
     services: &[Service],
@@ -175,6 +177,7 @@ fn with_legs(
         }
         let (to, own) = match leg_target(g, services, from, &l.to) {
             Some(i) => (i, false),
+            None if l.off => continue,
             None => (own_box(g, from, &l), true),
         };
         if own && state >= State::Warn {
@@ -207,7 +210,7 @@ fn with_legs(
             // carries its latency when it is known); else no label.
             label: l
                 .latency_us
-                .filter(|_| !gone)
+                .filter(|_| !gone && !l.off)
                 .map_or_else(String::new, map::ms_short),
             lost: None,
             title: l.title(),
@@ -217,7 +220,9 @@ fn with_legs(
                 kind: l.kind.clone(),
                 arrows: l.arrows(),
             }),
-            words: weak.clone(),
+            words: weak
+                .clone()
+                .or_else(|| (l.off && !gone).then(|| "off".to_owned())),
             more: String::new(),
             trouble: weak,
         });
@@ -340,13 +345,16 @@ fn port_of(id: &str) -> Option<u16> {
 }
 
 /// Where the service panel's row of a leg leads: its line, the video line
-/// it is (#289), none when it draws nothing.
+/// it is (#289), none when it draws nothing or is not in use (#345).
 pub fn leg_hash(
     video: Option<&VideoReport>,
     services: &[Service],
     s: &Service,
     l: &Link,
 ) -> Option<String> {
+    if l.off {
+        return None;
+    }
     match drawn(video, services, s, l) {
         Drawn::Own => Some(
             Sel::Leg {

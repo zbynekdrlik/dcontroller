@@ -246,6 +246,7 @@ pub fn with_machines(
                     tx: rows.iter().map(|r| r.tx).sum(),
                     rx: rows.iter().map(|r| r.rx).sum(),
                     went_by: stands_by(&parts, &machines, &went, &placed, m),
+                    parts: rows.iter().map(|r| r.name.clone()).collect(),
                     ..Node::new(
                         machines[m].name.clone(),
                         NodeKind::Machine,

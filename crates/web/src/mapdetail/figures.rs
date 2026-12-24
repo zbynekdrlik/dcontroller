@@ -227,8 +227,8 @@ fn leg(d: Detail, service: &str, id: &str) -> AnyView {
         l.way().to_owned()
     };
     view! {
-        {tile("map-fig-latency", "Latency".to_owned(), l.latency_us.map_or_else(|| "–".to_owned(), map::ms_short), "as its service names it".to_owned(), false)}
-        {tile("map-fig-health", "Health".to_owned(), state.class().to_owned(), words.unwrap_or_default(), ill)}
+        {tile("map-fig-latency", "Latency".to_owned(), l.latency_us.filter(|_| !l.off).map_or_else(|| "–".to_owned(), map::ms_short), "as its service names it".to_owned(), false)}
+        {tile("map-fig-health", "Health".to_owned(), if l.off { "off" } else { state.class() }.to_owned(), words.unwrap_or_default(), ill)}
         {tile("map-fig-way", "Way".to_owned(), way, l.kind.clone(), false)}
         {tile("map-fig-problems", "Problems".to_owned(), l.problems.len().to_string(), String::new(), ill && !l.problems.is_empty())}
     }

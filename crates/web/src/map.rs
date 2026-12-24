@@ -322,6 +322,10 @@ pub struct Node {
     /// another box of the rig goes by that name (that box keeps its place),
     /// and for a second machine that went by it (the first keeps it).
     pub went_by: Option<String>,
+    /// A machine's parts by name, in its rows' order, read once on the
+    /// whole graph (`machines::with_machines`): a view keeps only its own
+    /// rows, and the machine stands by the place of any of them (#345).
+    pub parts: Vec<String>,
     /// A camera with a cambox whose tally light is not on that cambox's
     /// USB (#265, `lamps::with_lamps`): a warn of its own state. `None` for
     /// every other box, and while no tally service answers.
@@ -412,6 +416,7 @@ impl Node {
             elsewhere: false,
             silent: false,
             went_by: None,
+            parts: Vec::new(),
             lamp: None,
             leg_open: false,
             past_hub: false,
