@@ -1040,6 +1040,7 @@ test("a connection with its peak close to the latency and no late packet is gree
   await expect(line.locator("title")).toContainText("worst peak 9.40 ms at latency 10.00 ms");
   await expect(page.locator(".legend")).not.toContainText("near the latency");
   await expect(page.locator(".legend i.warn")).toHaveCount(1);
+  await page.unrouteAll({ behavior: "wait" });
   expect(msgs).toEqual([]);
 });
 
@@ -1064,24 +1065,51 @@ test("late packets the box's config accepts for their sender colour nothing and 
       expect(l.late_accepted).toBe(false);
       l.late_accepted = accepted;
       l.late_5m = 71;
+      l.late_s_5m = 40;
     }
     await route.fulfill({ response: res, json: body });
   });
+  await page.route(`**/api/history/${DEVICE}?*`, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const f of body.flows) if (f.sources.includes(DEVICE)) f.late_total = 71;
+    await route.fulfill({ response: res, json: body });
+  });
+  const open = async (hash: string) => page.evaluate((h) => (location.hash = h), hash);
 
   const line = page.getByTestId("map").locator(`[data-testid="map-edge"][data-from="${DEVICE}"][data-to="${DEVICE}"]`);
   const strip = page.locator("a.tile", { hasText: "71 late" });
   await page.goto("/#map");
   await expect(line).toHaveAttribute("data-state", "bad", { timeout: 40_000 });
   await expect(strip).toHaveCount(1);
+  await line.locator("path.hit").dispatchEvent("click");
+  await expect(page.getByTestId("map-title")).toHaveText(`${DEVICE} \u2192 ${DEVICE}`);
+  await page.getByTestId("map-details-open").click();
+  await expect(page.getByTestId("map-late")).toHaveClass(/\bbad\b/);
+  await expect(page.getByTestId("lat-source-late")).toHaveClass(/\bbad\b/);
 
   accepted = true;
   await expect(line).toHaveAttribute("data-state", "ok", { timeout: 30_000 });
   await expect(strip).toHaveCount(0);
   await expect(line.locator("title")).toContainText("late packets 71 in the last 5 minutes, accepted");
-  // Its panel counts them all the same.
-  await line.locator("path.hit").dispatchEvent("click");
-  await expect(page.getByTestId("map-title")).toHaveText(`${DEVICE} \u2192 ${DEVICE}`);
-  await expect(page.getByTestId("map-late")).toContainText("71 in the last 5 minutes, accepted");
+  // Its panel counts them all the same, none of the figures in a colour.
+  await expect(page.getByTestId("map-late")).toContainText("71 in the last 5 minutes");
+  await expect(page.getByTestId("map-late")).toContainText("accepted");
+  await expect(page.getByTestId("map-state")).toContainText("71 late in the last 5 minutes, accepted");
   await expect(page.getByTestId("map-state")).not.toHaveClass(/\b(warn|bad)\b/);
+  await expect(page.getByTestId("lat-source-late")).toHaveText("71");
+  await expect(page.getByTestId("lat-source-late")).not.toHaveClass(/\b(warn|bad)\b/);
+  await expect(page.getByTestId("map-late")).not.toHaveClass(/\b(warn|bad)\b/);
+  // The connections' table of the Map, and Routing's cross-point.
+  await open("#map/links");
+  const row = page.getByTestId("map-links").locator(`[data-edge="#map/link/${DEVICE}/${DEVICE}"]`);
+  await expect(row.getByTestId("late-packets")).toHaveText("71");
+  for (const f of [row.getByTestId("late-packets"), row.getByTestId("late-seconds")]) await expect(f).not.toHaveClass(/\b(warn|bad)\b/);
+  await open("#routing");
+  const cell = page.locator(`[data-testid="cell"][data-rx="${DEVICE}"][data-tx="${DEVICE}"]`);
+  await expect(cell).toHaveAttribute("title", /late packets in the last 5 minutes, accepted/);
+  await expect(cell).toHaveClass(/\bok\b/);
+  // A poll still in its handler as the test ends fails it.
+  await page.unrouteAll({ behavior: "wait" });
   expect(msgs).toEqual([]);
 });

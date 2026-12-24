@@ -74,6 +74,9 @@ enum Does {
     CrashLoop,
     /// Switched off on purpose: inactive, its main unit disabled or masked.
     Off,
+    /// Held back by its own start condition (#353): inactive, its main unit
+    /// starts at boot, its machine names it in no problem.
+    Aside,
 }
 
 #[derive(Debug, Clone)]
@@ -94,7 +97,7 @@ struct Svc {
     answers: bool,
     active: &'static str,
     /// Its machine's entry of it this read says it is switched off on
-    /// purpose: inactive, its main unit disabled or masked, nothing read.
+    /// purpose ([`Svc::off`]), nothing read.
     said_off: bool,
 }
 
@@ -112,11 +115,11 @@ impl Svc {
     }
 
     /// Switched off on purpose now: its process gone, its main unit
-    /// inactive and disabled or masked.
+    /// inactive and disabled or masked, or held back by its condition.
     fn off(&self) -> bool {
-        !self.answers
-            && self.active == "inactive"
-            && matches!(self.main_enabled(), "disabled" | "masked")
+        let meant =
+            matches!(self.main_enabled(), "disabled" | "masked") || self.does == Does::Aside;
+        !self.answers && self.active == "inactive" && meant
     }
 }
 
@@ -211,13 +214,15 @@ impl Rig {
         for k in 0..self.svcs.len() {
             if self.rng.one_in(8) {
                 let s = &self.svcs[k];
-                let does = match self.rng.below(7) {
+                let does = match self.rng.below(8) {
                     0 | 1 => Does::Runs,
                     2 if s.v2 => Does::SaysOff,
                     2 => Does::Runs,
                     3 => Does::Outside,
                     4 => Does::Dead,
                     5 => Does::CrashLoop,
+                    // Only one that starts at boot can be told from a dead one.
+                    6 if starts_at_boot(s.enabled) => Does::Aside,
                     _ => Does::Off,
                 };
                 self.svcs[k].does = does;
@@ -236,7 +241,7 @@ impl Rig {
                     1 => (false, "activating"),
                     _ => (false, "failed"),
                 },
-                Does::Off => (false, "inactive"),
+                Does::Off | Does::Aside => (false, "inactive"),
             };
             (self.svcs[k].answers, self.svcs[k].active) = (answers, active);
         }
@@ -253,10 +258,12 @@ impl Rig {
                 units.push((format!("{}-mdns.service", s.name), "enabled", active));
             }
             for (k, (unit, enabled, active)) in units.iter().enumerate() {
-                if starts_at_boot(enabled) && !running(active) {
+                let aside = k == 0 && s.does == Does::Aside;
+                if starts_at_boot(enabled) && !running(active) && !aside {
                     // Another machine service's own words now and then: a
-                    // side unit's trouble with no unit named.
-                    let other = k > 0 && self.rng.one_in(2);
+                    // side unit's trouble with no unit named (one that knows
+                    // of a unit's condition names the unit).
+                    let other = k > 0 && s.does != Does::Aside && self.rng.one_in(2);
                     problems.push(if other {
                         format!("{}: its mDNS name is not announced", s.name)
                     } else {
@@ -268,14 +275,13 @@ impl Rig {
                 }
             }
             // And one that names a main unit switched off on purpose.
-            if s.off() && self.rng.one_in(3) {
+            if s.off() && s.does == Does::Off && self.rng.one_in(3) {
                 problems.push(format!("{}: {} is switched off", s.name, s.main_unit()));
             }
             // Its own status, read by the machine: now and then not.
             let read = s.answers && !self.rng.one_in(6);
-            s.said_off = !read
-                && s.active == "inactive"
-                && matches!(s.main_enabled(), "disabled" | "masked");
+            let meant = matches!(s.main_enabled(), "disabled" | "masked") || s.does == Does::Aside;
+            s.said_off = !read && s.active == "inactive" && meant;
             if running(s.active) && !read {
                 problems.push(format!(
                     "{}: its status http://{}/api/status is unreadable: timed out",

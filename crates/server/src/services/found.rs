@@ -140,6 +140,9 @@ pub enum Stopped {
     Named,
     /// Switched off on purpose: nothing is wrong.
     Off,
+    /// It stands aside, held back by its own start condition (#353):
+    /// nothing is wrong.
+    Aside,
 }
 
 /// The services of `machine`'s list that do not run and need no row of
@@ -155,56 +158,81 @@ pub enum Stopped {
 /// that starts at boot (and one not installed or not read): a `static`
 /// unit that failed, or one whose `enabled` it cannot read (OBS's, the
 /// operator's user unit), is dead with no problem said, so it is asked and
-/// says so itself. One whose status the machine read answers (switched off by its
-/// own state, §3, or running outside its unit): its row is where it is
-/// seen and switched on.
+/// says so itself. An `inactive` one that starts at boot and that it does
+/// not name stands aside, held back by its own start condition (#353:
+/// cam2's intercom while the rig stands in TEST): off on purpose too. One
+/// whose status the machine read answers (switched off by its own state,
+/// §3, or running outside its unit): its row is where it is seen and
+/// switched on.
 pub fn not_running(machine: &svc::Service) -> Vec<(String, Stopped)> {
-    let word = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-    // A problem of `id` names it only when it names its main unit: one of
-    // a side unit, or in words that name no unit, does not say that the
-    // service does not run. With no units listed, any problem of `id`.
-    let named = |id: &str, e: &Value| {
-        let main = e.pointer("/units/0").and_then(|u| word(u, "name"));
-        let says = |p: &String| {
-            let Some(rest) = p.strip_prefix(id).and_then(|r| r.strip_prefix(':')) else {
-                return false;
-            };
-            main.as_deref().is_none_or(|main| {
-                rest.split_whitespace()
-                    .map(|w| w.trim_matches(|c| matches!(c, ':' | ',' | ';' | '(' | ')' | '"')))
-                    .any(|w| w == main)
-            })
-        };
-        machine.problems.iter().any(says)
-    };
-    // The first of its units is its main one, whose state `active` is.
-    let disabled = |e: &Value| {
-        e.pointer("/units/0")
-            .and_then(|u| word(u, "enabled"))
-            .is_some_and(|w| matches!(w.as_str(), "disabled" | "masked"))
-    };
-    machine
-        .status
-        .get("services")
-        .and_then(Value::as_array)
+    let entries = machine.status.get("services").and_then(Value::as_array);
+    entries
         .into_iter()
         .flatten()
         .filter_map(|e| {
-            let active = word(e, "active")?;
-            let read = word(e, "state").is_some() || word(e, "health").is_some();
-            if read || !STOPPED.contains(&active.as_str()) {
-                return None;
-            }
-            let why = if active == "inactive" && disabled(e) {
-                Stopped::Off
-            } else if word(e, "id").is_some_and(|id| named(&id, e)) {
-                Stopped::Named
-            } else {
-                return None;
-            };
-            Some((listed_id(&word(e, "status_url")?).ok()?, why))
+            let why = stopped(e, machine)?;
+            Some((listed_id(word(e, "status_url")?).ok()?, why))
         })
         .collect()
+}
+
+/// Why the entry `e` of `machine`'s list does not run and needs no row
+/// ([`not_running`]); `None`: it is asked.
+fn stopped(e: &Value, machine: &svc::Service) -> Option<Stopped> {
+    let active = word(e, "active")?;
+    let read = word(e, "state").is_some() || word(e, "health").is_some();
+    if read || !STOPPED.contains(&active) {
+        return None;
+    }
+    let listed = e.get("units").and_then(Value::as_array);
+    let units: Vec<&Value> = listed.into_iter().flatten().collect();
+    // The first of its units is its main one, whose state `active` is.
+    let main = units.first();
+    let enabled = main.and_then(|u| word(u, "enabled")).unwrap_or("");
+    if active == "inactive" && matches!(enabled, "disabled" | "masked") {
+        return Some(Stopped::Off);
+    }
+    let id = word(e, "id")?;
+    let problems = &machine.problems;
+    let of_it = problems
+        .iter()
+        .filter_map(|p| p.strip_prefix(id)?.strip_prefix(':'));
+    let lines: Vec<&str> = of_it.collect();
+    // A problem names it only when it names its main unit: one of a side
+    // unit, or in words that name no unit, does not say that the service
+    // does not run. With no main unit's name, any problem of it.
+    let main = main.and_then(|u| word(u, "name"));
+    if lines.iter().any(|l| main.is_none_or(|m| names(l, m))) {
+        return Some(Stopped::Named);
+    }
+    // It stands aside only when its machine, which says its problems, says
+    // none about it: no line at all has its main unit's name, and every
+    // one of it names one of its other units (one in other words may be
+    // about the service itself).
+    let silent = |m: &str| !problems.iter().any(|p| names(p, m));
+    let by_unit = |l: &&str| {
+        units
+            .iter()
+            .any(|u| word(u, "name").is_some_and(|n| names(l, n)))
+    };
+    let aside = active == "inactive"
+        && matches!(enabled, "enabled" | "enabled-runtime")
+        && machine.status.get("problems").is_some_and(Value::is_array)
+        && main.is_some_and(silent)
+        && lines.iter().all(by_unit);
+    aside.then_some(Stopped::Aside)
+}
+
+/// The text `k` of `v`.
+fn word<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+/// `line` has `unit` as one of its words.
+fn names(line: &str, unit: &str) -> bool {
+    line.split_whitespace()
+        .map(|w| w.trim_matches(|c| matches!(c, ':' | ',' | ';' | '(' | ')' | '"')))
+        .any(|w| w == unit)
 }
 
 /// systemd's `ActiveState` words for a unit that does not run. One being
@@ -279,7 +307,7 @@ pub(super) fn unshown(slots: &[Slot]) -> Vec<String> {
         };
         let off = not_running(&word.service)
             .into_iter()
-            .filter(|(_, why)| *why == Stopped::Off);
+            .filter(|(_, why)| matches!(why, Stopped::Off | Stopped::Aside));
         for (id, _) in off {
             if slots.iter().any(|s| {
                 s.service.id.eq_ignore_ascii_case(&id)
@@ -459,6 +487,10 @@ impl Services {
                         }
                         Some(Stopped::Off) => {
                             left.push(format!("{id}: switched off, its unit disabled"));
+                            Vec::new()
+                        }
+                        Some(Stopped::Aside) => {
+                            left.push(format!("{id}: held back by its own start condition"));
                             Vec::new()
                         }
                         None => vec![id],

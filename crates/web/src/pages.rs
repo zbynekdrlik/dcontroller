@@ -363,7 +363,14 @@ pub(crate) fn bridge_table(n: hist::BridgeNow) -> impl IntoView {
     }
 }
 
-pub(crate) fn source_row(color: String, s: &hist::SourceHistory, tier_s: i64) -> impl IntoView {
+/// A source's row of the chart's range; `late` the state of its late
+/// packets in it (`map::late_state`).
+pub(crate) fn source_row(
+    color: String,
+    s: &hist::SourceHistory,
+    tier_s: i64,
+    late: crate::map::State,
+) -> impl IntoView {
     let top = s.histogram.iter().copied().max().unwrap_or(0).max(1);
     // The bins are eighths of each flow's latency, then 1.5×, 2× and over:
     // the first eight are inside it.
@@ -387,7 +394,7 @@ pub(crate) fn source_row(color: String, s: &hist::SourceHistory, tier_s: i64) ->
         <tr data-testid="lat-source" data-name=s.source.clone()>
             <td><span class="dot" data-color=color.clone() style=format!("background:{color}")></span></td>
             <td><span class="strong">{s.source.clone()}</span><br/><span class="muted small">{flows}</span></td>
-            <td class={if s.late_total > 0 { "num bad strong" } else { "num ok" }} data-testid="lat-source-late">{s.late_total}</td>
+            <td class={if s.late_total > 0 { crate::mapdetail::num_class(late) } else { "num ok" }} data-testid="lat-source-late">{s.late_total}</td>
             <td class="num" data-testid="lat-source-peak">{peak}</td>
             <td class="num" data-testid="lat-source-latency">{latency}</td>
             <td class="num">{hist::over_text(s.over, tier_s)}</td>
