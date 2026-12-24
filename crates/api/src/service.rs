@@ -77,6 +77,10 @@ pub struct Link {
     /// `None` when the service names none, or names no number of ms.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency_us: Option<u32>,
+    /// Its `state` is `off` (#345): what it reaches is not at this venue or
+    /// the leg is not used, so its health says nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 /// A leg's `latency_ms` as µs: a finite number from 0 up to an hour;
@@ -429,6 +433,7 @@ impl Service {
                     .unwrap_or_default(),
                 detail: word(v, "detail").unwrap_or_default(),
                 latency_us: latency_us(v),
+                off: false,
             });
         }
         out
@@ -1045,6 +1050,17 @@ mod tests {
             ..Link::default()
         };
         assert_eq!(down.arrows(), (false, true));
+        // A leg not in use (#345) has no health, whatever its service says.
+        let unused = Service {
+            status: json!({"links": [
+                {"id": "cam1", "to": "cam1", "health": "ok", "state": "off"},
+                {"id": "cam2", "to": "cam2", "health": "ok", "state": "on"},
+                {"id": "cam3", "to": "cam3", "health": "ok", "state": 1}
+            ]}),
+            ..Service::default()
+        };
+        let said: Vec<(bool, &str)> = unused.links().iter().map(|l| (l.off, l.state())).collect();
+        assert_eq!(said, [(true, "unknown"), (false, "ok"), (false, "ok")]);
         // `links` is the contract's: not shown again as an own field.
         assert_eq!(
             s.own_fields(),

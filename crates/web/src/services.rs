@@ -1384,6 +1384,56 @@ mod tests {
     }
 
     #[test]
+    fn a_leg_not_in_use_is_no_green_row_and_a_grey_line_to_a_box_the_map_has() {
+        // Owner 24.12.2026 (SNV): the hub's rows cam1, cam4, cam6 and cam7
+        // were green at a venue that has none of them ("never heard").
+        let (mut g, d) = graph();
+        let leg = |id: &str, to: &str, state: &str| {
+            serde_json::json!({"id": id, "to": to, "kind": "vban", "direction": "both",
+                "health": "ok", "state": state, "detail": "never heard", "latency_ms": 16.0})
+        };
+        let mut h = hub(serde_json::json!([
+            leg("cam1", "cam1", "off"),
+            leg("cam2", "cambox2", "off"),
+            leg("cutters", "cutters", "on"),
+        ]));
+        h.id = "10.0.7.99:8790".into();
+        h.host = "10.0.7.99".into();
+        with_services(&mut g, std::slice::from_ref(&h), &d, None);
+        // What the Map has no box for makes none.
+        assert!(!g.nodes.iter().any(|n| n.name == "cam1"));
+        assert!(g.nodes.iter().any(|n| n.name == "cutters"));
+        // To a box it has: grey, "off", no latency, no trouble.
+        let ids: Vec<&Sel> = g
+            .edges
+            .iter()
+            .filter(|e| e.leg.is_some())
+            .map(|e| &e.sel)
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        let line = |id: &str| {
+            let sel = Sel::Leg {
+                service: h.id.clone(),
+                id: id.into(),
+            };
+            g.edges.iter().find(|e| e.sel == sel).unwrap()
+        };
+        let cam2 = line("cam2");
+        assert_eq!(
+            (cam2.state, cam2.words.as_deref(), cam2.label.as_str()),
+            (State::Unknown, Some("off"), "")
+        );
+        assert_eq!(cam2.trouble, None);
+        assert_eq!(line("cutters").state, State::Ok);
+        assert!(lines_wrong(&g).is_empty());
+        // The strip counts no connection that is not in use.
+        assert_eq!(leg_now(None, &[], &h, &[], &h.links()[0]).0, State::Unknown);
+        // Its service's panel lists it; what is not drawn leads nowhere.
+        assert_eq!(leg_hash(None, &[], &h, &h.links()[0]), None);
+        assert!(leg_hash(None, &[], &h, &h.links()[2]).is_some());
+    }
+
+    #[test]
     fn the_intercom_view_keeps_the_intercom_its_legs_and_what_they_reach() {
         let (mut g, d) = graph();
         let links = serde_json::json!([
@@ -1550,6 +1600,7 @@ mod leg_words {
             problems: problems.iter().map(|p| (*p).to_owned()).collect(),
             detail: String::new(),
             latency_us: None,
+            off: false,
         }
     }
 
