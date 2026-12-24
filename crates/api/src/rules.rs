@@ -344,6 +344,47 @@ mod tests {
         );
     }
 
+    /// #345, SNV 21.-24.12.2026: 126 of 160 troubles of the dsync nodes
+    /// were over within a minute, each a red line on every page.
+    #[test]
+    fn the_red_line_names_only_clocks_that_lost_their_lock_a_minute_ago() {
+        use crate::Follower;
+        let node = |name: &str, ms: u64| DsyncNode {
+            node: name.into(),
+            ptp_phase_locked: Some(false),
+            mode: Some("ACQ".into()),
+            unwell_ms: Some(ms),
+            ..DsyncNode::default()
+        };
+        let device = |name: &str, ms: u64| ClockNode {
+            device: name.into(),
+            source: "follower".into(),
+            ready: true,
+            follower: Some(Follower::default()),
+            unwell_ms: Some(ms),
+            ill_ms: Some(ms),
+            ..ClockNode::default()
+        };
+        let mut c = Clocks {
+            nodes: vec![device("dsg", 50_000)],
+            services: vec![node("foh.lan:8898", 0)],
+            ..Clocks::default()
+        };
+        assert_eq!(lock_alarm(&c), None);
+        c.nodes.push(device("mbc-snv", HELD_MS));
+        c.services.push(node("mbc.lan:8898", HELD_MS));
+        assert_eq!(
+            lock_alarm(&c).unwrap(),
+            "dsync clock lost its lock: mbc-snv (follower not locked), mbc.lan (PTP not locked (mode ACQ))"
+        );
+        // Another cause since a moment: in trouble for a minute all the same.
+        c.nodes[1].unwell_ms = Some(0);
+        assert!(lock_alarm(&c).unwrap().contains("mbc-snv"));
+        // The alarms' judge has its own waits: it is given all four.
+        let lost = lost_clocks(&c);
+        assert_eq!((lost.len(), lost.iter().any(|l| l.brief)), (4, false));
+    }
+
     #[test]
     fn a_lines_state_is_red_at_one_lost_picture_and_amber_by_the_rate_of_repeats() {
         assert_eq!(video_state(1, 0, 300, true), State::Bad);
