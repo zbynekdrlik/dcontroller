@@ -96,8 +96,7 @@ h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .tile.bad::before { background: var(--bad); }
 a.tile:hover, a.tile:focus-visible { border-color: var(--accent); }
 .tile-title { font-weight: 650; }
-.tile-value, .tile-sub { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.tile-sub { color: var(--muted); }
+.tile-value { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .tile.bad .tile-value { color: var(--bad); }
 .tile.warn .tile-value { color: var(--warn); }
 .tile.ok { color: var(--ok); font-weight: 600; }

@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
-import { SERVICE, asPerson, nav } from "../env";
+import { SERVICE, asPerson, nav, problem } from "../env";
 
 // The lean UI (#221, mockup v2 approved 9.12.2026): the every-day pages on
 // top of the menu, the rest under a closed "Advanced"; the Map's strip shows
@@ -112,22 +112,19 @@ test("the menu: every-day pages on top, the rest under a closed Advanced, each p
   expect(msgs).toEqual([]);
 });
 
-test("the strip: Connections and Clock always, any other tile only while it is in trouble", async ({ page }) => {
+test("the strip says what is wrong in whole words, each a link to it, and nothing that is fine", async ({ page }) => {
   const msgs = watchConsole(page);
   await page.goto("/#map");
   const strip = page.getByTestId("map-tiles-top");
-  await expect(strip.getByTestId("tile-connections")).toBeVisible({ timeout: 30_000 });
-  await expect(strip.getByTestId("tile-clock")).toBeVisible();
-  // A tile's class and testid read in one go: the strip's elements are
-  // reused by position when a tile comes before others (#294's event
-  // tile), and a locator's match and its evaluation are two steps, so a
-  // `.tile.ok` match could be read back as the tile now in its place.
-  const ok = async () => strip.locator("a.tile").evaluateAll((l) => l.filter((t) => t.classList.contains("ok")).map((t) => (t as HTMLElement).dataset.testid));
-  expect((await ok()).filter((id) => id !== "tile-connections" && id !== "tile-clock")).toEqual([]);
-  await expect(strip.getByTestId("tile-devices")).toHaveCount(0);
+  // Nothing fine is said (#345): no entry of the strip is a good one, and a
+  // device that answers is not in it.
+  await expect(strip.getByTestId("tile-clock")).toBeVisible({ timeout: 30_000 });
+  const good = async () => strip.locator("a.tile").evaluateAll((l) => l.filter((t) => t.classList.contains("ok")).map((t) => (t as HTMLElement).dataset.testid));
+  expect(await good()).toEqual([]);
+  await expect(strip).not.toContainText("not answering");
 
-  // A device that does not answer: the Devices tile shows (warn) and opens
-  // the device table; the server's real answer, that one device's error set.
+  // A device that does not answer: the strip names it (warn) and opens it;
+  // the server's real answer, that one device's error set.
   await page.route("**/api/devices", async (route) => {
     const response = await route.fetch();
     const json = await response.json();
@@ -135,52 +132,46 @@ test("the strip: Connections and Clock always, any other tile only while it is i
     dev.error = "e2e: not answering";
     await route.fulfill({ response, json });
   });
-  const tile = strip.getByTestId("tile-devices");
-  await expect(tile).toBeVisible({ timeout: 15_000 });
+  const tile = problem(page, DEVICE);
+  await expect(tile).toContainText("not answering", { timeout: 15_000 });
   await expect(tile).toHaveClass(/\bwarn\b/);
-  await expect(tile).toContainText("1 not answering");
-  await tile.click();
-  await expect(page).toHaveURL(/#map\/devices$/);
-  await expect(page.getByTestId("map-devices")).toBeVisible();
-  // Answering again: the tile goes.
+  await expect(tile).toHaveAttribute("href", `#map/device/${DEVICE}`);
+  await expect(page.getByTestId("map").locator(`[data-testid="map-node"][data-node="${DEVICE}"]`).getByTestId("map-node-silent")).toHaveText("not answering");
+  // An entry appearing before it would move it under the pointer: the
+  // click goes to the element itself (as leg.spec.ts).
+  await tile.dispatchEvent("click");
+  await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
+  await expect(page.getByTestId("map-title")).toHaveText(DEVICE);
+  // Answering again: the entry goes.
   await page.unroute("**/api/devices");
   await page.goto("/#map");
-  await expect(strip.getByTestId("tile-clock")).toBeVisible({ timeout: 30_000 });
-  await expect(strip.getByTestId("tile-devices")).toHaveCount(0, { timeout: 15_000 });
+  await expect(strip).not.toContainText("not answering", { timeout: 15_000 });
 
-  // Every other tile shows in its trouble, with its words and its link:
-  // the server's real answers passed on with one figure changed.
-  const forced: {
-    path: string;
-    change: (json: any) => void;
-    id: string;
-    cls: RegExp;
-    text: RegExp;
-    href: string;
-    value?: string;
-  }[] = [
+  // Each other trouble in its words, with its way to it: the server's real
+  // answers passed on with one figure changed.
+  const own = `${DEVICE} → ${DEVICE}`;
+  const forced: { path: string; change: (json: any) => void; entry: Locator; cls: RegExp; words: RegExp; href: string }[] = [
     {
       path: "**/api/devices",
       change: (j) => {
         const d = j.devices.find((x: any) => x.name === DEVICE);
         d.network[0].link_mbit = 100;
       },
-      id: "tile-network",
+      entry: strip.getByTestId("tile-network"),
       cls: /\bwarn\b/,
-      text: /Network.*slow or down/s,
+      words: new RegExp(`^link slow or down: .*${DEVICE}`),
       href: "#network",
     },
     {
       path: "**/api/devices",
       change: (j) => {
         const d = j.devices.find((x: any) => x.name === DEVICE);
-        const r = d.channels.rx.find((x: any) => x.source);
-        r.state = "pending";
+        d.channels.rx.find((x: any) => x.source).state = "pending";
       },
-      id: "tile-subs",
-      cls: /\bwarn\b/,
-      text: /Subscriptions.*not receiving/s,
-      href: "#routing",
+      entry: problem(page, own),
+      cls: /\b(warn|bad)\b/,
+      words: /not received: Mix L/,
+      href: `#map/link/${DEVICE}/${DEVICE}`,
     },
     {
       path: "**/api/links",
@@ -189,11 +180,10 @@ test("the strip: Connections and Clock always, any other tile only while it is i
         j.bridges[0].to_asio_underruns_5m = 5;
         j.bridges[0].to_asio_underruns_1h = Math.max(j.bridges[0].to_asio_underruns_1h, 5);
       },
-      id: "tile-bridges",
+      entry: problem(page, "dc-e2e-bridge → SoundGrid"),
       cls: /\bbad\b/,
-      text: /^Bridge underruns · 5 min.*1 bridge$/s,
-      href: "#map",
-      value: "5",
+      words: /^5 underruns$/,
+      href: "#map/bridge/dc-e2e-bridge/to-asio",
     },
     {
       path: "**/api/mdns",
@@ -202,9 +192,9 @@ test("the strip: Connections and Clock always, any other tile only while it is i
         j.minute ??= { at: Math.floor(Date.now() / 1000), per_s: 999, top: [], over_cap: [], browsers: [] };
         j.minute.over_cap = [{ source: "10.199.0.250", devices: [], per_s: 999 }];
       },
-      id: "tile-mdns",
+      entry: strip.getByTestId("tile-mdns"),
       cls: /\bbad\b/,
-      text: /mDNS.*flood/s,
+      words: /^flood: 10\.199\.0\.250 .*over the cap of 50\/s$/,
       href: "#network",
     },
   ];
@@ -215,13 +205,10 @@ test("the strip: Connections and Clock always, any other tile only while it is i
       f.change(json);
       await route.fulfill({ response, json });
     });
-    const t = strip.getByTestId(f.id);
-    await expect(t, f.id).toBeVisible({ timeout: 30_000 });
-    await expect(t, f.id).toHaveClass(f.cls);
-    await expect(t, f.id).toHaveText(f.text);
-    await expect(t, f.id).not.toContainText("24 h");
-    await expect(t, f.id).toHaveAttribute("href", f.href);
-    if (f.value) await expect(t.locator(".tile-value"), f.id).toHaveText(f.value);
+    const what = String(f.words);
+    await expect(f.entry.locator(".tile-value"), what).toHaveText(f.words, { timeout: 30_000 });
+    await expect(f.entry, what).toHaveClass(f.cls);
+    await expect(f.entry, what).toHaveAttribute("href", f.href);
     await page.unroute(f.path);
   }
   expect(msgs).toEqual([]);

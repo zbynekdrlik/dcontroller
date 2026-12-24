@@ -43,7 +43,7 @@ test("an mDNS flood on the Dante network raises an alarm naming its source, and 
     await page.goto("/#network");
     await expect(page.getByTestId("mdns-summary")).toBeVisible({ timeout: 30_000 });
 
-    // The alarm, on every page, names the source and the devices there.
+    // The alarm, on every page but the Map, names the source and the devices there.
     const alarm = page.getByTestId("mdns-alarm");
     await expect(alarm).toBeVisible({ timeout: 150_000 });
     await expect(alarm).toContainText(`mDNS flood on the Dante network: ${routed.ip} (`);
@@ -63,8 +63,13 @@ test("an mDNS flood on the Dante network raises an alarm naming its source, and 
     await expect(row).toHaveClass(/warn/);
     await expect(row.getByTestId("mdns-rate")).toHaveText(api.minute.top.find((s: { source: string }) => s.source === routed.ip).per_s.toFixed(1));
 
+    // The Map says it once (#345): in its strip, not on a line of its own.
     await nav(page, "map");
-    await expect(alarm).toBeVisible();
+    const tile = page.getByTestId("map-tiles-top").getByTestId("tile-mdns");
+    await expect(tile).toHaveClass(/\bbad\b/);
+    await expect(tile).toContainText(`flood: ${routed.ip} (`);
+    await expect(tile).toContainText("over the cap of 50/s");
+    await expect(alarm).toHaveCount(0);
 
     await nav(page, "changes");
     const started = page

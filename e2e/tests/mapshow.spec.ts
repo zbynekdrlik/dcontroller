@@ -114,7 +114,7 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     await quiet.click();
     await expect(node(GONE)).toHaveCount(0);
 
-    // Its line in trouble (red: late packets in the window) draws it with
+    // Its line in trouble (red: three late packets a minute and more) draws it with
     // no chip. The quiet namespace loses nothing, so the server's own
     // figures are passed on with the test device's line cloned as one
     // from it, late (#206's way: `route.fetch()`, one line changed).
@@ -125,7 +125,7 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
       const response = await route.fetch();
       const json = await response.json();
       const own = json.links.find((l: { from: string; to: string }) => l.to === DEVICE);
-      json.links.push({ ...own, from: GONE, to: DEVICE, late_5m: 7, late_1h: 7, late_3h: 7, late_6h: 7 });
+      json.links.push({ ...own, from: GONE, to: DEVICE, late_5m: 40, late_1h: 400, late_3h: 1200, late_6h: 2400 });
       await route.fulfill({ response, json });
     });
     await expect(node(GONE)).toHaveCount(1, { timeout: 30_000 });

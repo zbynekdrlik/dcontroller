@@ -38,6 +38,23 @@ async function middleOf(l: Locator): Promise<{ x: number; y: number }> {
   throw new Error("the box is not on the map");
 }
 
+// A free point of the drawing on the screen: the drawing itself is on top
+// there, no box, line or label (the drawing can be higher than the window,
+// #345, so a corner of it can be off the screen).
+async function free(page: Page): Promise<{ x: number; y: number }> {
+  const at = await page.getByTestId("map").locator("svg.map").evaluate((svg) => {
+    const b = svg.getBoundingClientRect();
+    for (let y = Math.min(b.bottom, innerHeight) - 24; y > Math.max(b.top, 0); y -= 12) {
+      for (let x = Math.max(b.left, 0) + 4; x < Math.min(b.right, innerWidth) - 4; x += 24) {
+        if (document.elementFromPoint(x, y) === svg) return { x, y };
+      }
+    }
+    return null;
+  });
+  if (!at) throw new Error("no free point on the drawing");
+  return at;
+}
+
 // A point on a line itself (a curve's box has its centre off the curve)
 // where nothing else lies over it (labels lie over every line, #206): the
 // middle first, then along it.
@@ -181,8 +198,8 @@ test("every kind of box is chosen and let go the same way, its panel has one lay
       const third = await middleOf(box);
       await page.mouse.click(third.x, third.y);
       await expect(page, b.kind).toHaveURL(b.hash);
-      const svg = await boxOf(map.locator("svg.map"));
-      await page.mouse.click(svg.x + 3, svg.y + svg.height - 3);
+      const beside = await free(page);
+      await page.mouse.click(beside.x, beside.y);
       await expect(page, `${b.kind}: click beside`).toHaveURL(/#map$/);
     }
 
@@ -269,6 +286,9 @@ test("every kind of box is dragged to a place; an attached one moves the box it 
     await expect(node(GONE)).toBeVisible({ timeout: 40_000 });
     for (const [i, d] of drags.entries()) {
       await view(page, d.view);
+      // The first drag gave the rig a place: the absent device has none, so
+      // its chip draws it (#345).
+      if (d.name === GONE) await page.getByTestId("map-reveal-offline").click();
       const box = node(d.name);
       await expect(box, d.kind).toHaveCount(1, { timeout: 30_000 });
       await expect(box, d.kind).toHaveAttribute("data-drag", d.moves);
@@ -412,10 +432,10 @@ test("the status strip never cuts its text and pushes the page down when it wrap
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/#map");
     const strip = page.getByTestId("map-tiles-top");
-    // Connections and Clock always (#221); the clock's figures come with
-    // its own poll.
-    await expect(strip.getByTestId("tile-clock").locator(".tile-sub")).not.toBeEmpty({ timeout: 30_000 });
-    await expect(strip.getByTestId("tile-connections")).toBeVisible();
+    // The clock comes with its own poll: the suite's second dsync node has
+    // nothing behind it, so the strip always says it.
+    await expect(strip.getByTestId("tile-clock")).toBeVisible({ timeout: 30_000 });
+    await expect(strip.getByTestId("tile-event")).toBeVisible({ timeout: 30_000 });
     const cut = await strip.locator(".tile").evaluateAll((ts) =>
       ts.flatMap((t) =>
         [t, ...t.querySelectorAll(".tile-title, .tile-value")]

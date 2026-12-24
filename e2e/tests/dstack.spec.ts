@@ -11,7 +11,7 @@ import { PIN } from "../env";
 // produces). The other stand-ins' models have no pin.
 const DEVICE = "dc-e2e-device";
 
-test("a device on its rig pin has no alarm; one off it is amber, says both versions in its panel and on the Network tile", async ({ page }) => {
+test("a device on its rig pin has no alarm; one off it says both versions, in its panel, and is no trouble of the Map", async ({ page }) => {
   // The server may start before the pin file is served: read again after 60 s.
   test.setTimeout(180_000);
   const msgs: string[] = [];
@@ -45,14 +45,14 @@ test("a device on its rig pin has no alarm; one off it is amber, says both versi
   });
   await page.reload();
   const words = `dstack 0.6.1, pinned ${PIN.version}`;
-  await expect(page.getByTestId("map-state")).toContainText(words, { timeout: 30_000 });
-  await expect(page.getByTestId("map-what")).toContainText(words);
-  // The Network tile: amber unless something red stands on it (a full
-  // run's earlier specs); its sub names the device.
-  const tile = page.getByTestId("map-tiles-top").getByTestId("tile-network");
-  await expect(tile).toBeVisible();
-  await expect(tile).toHaveClass(/\b(warn|bad)\b/);
-  await expect(tile.locator(".tile-sub")).toContainText(`1 device off its pinned dstack: ${DEVICE}`);
+  await expect(page.getByTestId("map-what")).toContainText(words, { timeout: 30_000 });
+  await expect(page.getByTestId("map-state")).not.toContainText("pinned");
+  // A version is nothing wrong with the sound (#345): the strip and the
+  // device's box do not say it.
+  await expect(page.getByTestId("map-tiles-top").getByTestId("tile-clock")).toBeVisible();
+  await expect(page.getByTestId("map-tiles-top")).not.toContainText("dstack");
+  await expect(page.getByTestId("map").locator(`[data-testid="map-node"][data-node="${DEVICE}"] text`).first()).toBeVisible();
+  await expect(page.getByTestId("map").locator(`[data-testid="map-node"][data-node="${DEVICE}"] .sub.warn`, { hasText: "dstack" })).toHaveCount(0);
   await page.unroute("**/api/devices");
   expect(msgs).toEqual([]);
 });

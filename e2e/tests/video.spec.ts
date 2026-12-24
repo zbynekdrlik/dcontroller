@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { QUALITY, VIDEO, nav } from "../env";
+import { QUALITY, VIDEO, nav, problem } from "../env";
 
 // The video network on the Map (#124 phase 1): camera-box's node list and
 // nodes, stood in by global-setup.ts after its draft contract
@@ -84,8 +84,11 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await expect(map.locator('[data-testid="map-node"]').first()).toBeVisible({ timeout: 40_000 });
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"]`)).toHaveCount(0);
   await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/video/"]')).toHaveCount(0);
-  // The health tile still counts the video connection: it speaks of the whole rig.
-  await expect(page.getByTestId("tile-connections").locator(".tile-value")).toHaveText(/\/ 2$/);
+  // The Video button counts the video network's troubles from here (#345):
+  // the camera's line that loses frames, in the worst one's colour.
+  const count = page.getByTestId("map-layer-video").getByTestId("map-layer-count");
+  await expect(count).toHaveText(/^[1-9]\d*$/, { timeout: 30_000 });
+  await expect(count).toHaveClass(/\bbad\b/);
 
   // The Video switch: its two boxes and a line, red; no Dante line. A video
   // line is drawn like every line (#213): solid, its colour its state.
@@ -111,8 +114,10 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   }).toPass({ timeout: 10_000 });
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"] [data-testid="map-node-capture"]`)).toHaveCount(0);
   await expect(map.locator('[data-testid="map-edge"][data-edge^="#map/link/"]')).toHaveCount(0);
-  // Every video node answers: no note on why the view would be short.
-  await expect(page.getByTestId("map-video-trouble")).toHaveCount(0);
+  // Every video node answers: nothing says why the view would be short.
+  await expect(problem(page, "Video network")).toHaveCount(0);
+  // The strip says the view's troubles: the line, by its ends, in words.
+  await expect(problem(page, `${VIDEO.cam} → ${VIDEO.obs}`).locator(".tile-value")).toContainText("damaged");
   await expect(page.locator(".legend")).toContainText("frames damaged or lost in the last");
   // Video's amber is its own (#206): frames duplicated or skipped.
   await expect(page.locator(".legend i.warn")).toHaveCount(1);

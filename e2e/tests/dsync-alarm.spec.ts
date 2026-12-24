@@ -8,7 +8,8 @@ import { DSYNC, nav } from "../env";
 const lock = (locked: boolean) => fetch(`http://${DSYNC.up}/lock?locked=${locked ? 1 : 0}`).then((r) => r.json());
 
 test("a dsync clock that lost its lock is an alarm on every page, gone once it locks again", async ({ page }) => {
-  test.setTimeout(120_000);
+  // The alarm waits a minute: a clock that locks again by itself is none (#345).
+  test.setTimeout(240_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
@@ -29,12 +30,24 @@ test("a dsync clock that lost its lock is an alarm on every page, gone once it l
   try {
     expect(await lock(false)).toEqual({ ok: true });
     await expect.poll(async () => (await up())?.ptp_phase_locked, { timeout: 30_000 }).toBe(false);
-    // On a page that is not the Clock page.
+    // On a page that is not the Clock page; not before it lasted a minute.
     const alarm = page.getByTestId("dsync-alarm");
-    await expect(alarm).toHaveText(`dsync clock lost its lock: ${DSYNC.up} (PTP not locked (mode ACQ))`, { timeout: 15_000 });
+    const since = Date.now() - (await up()).unwell_ms;
+    await read();
+    await expect(alarm).toHaveCount(0);
+    await expect(alarm).toHaveText(`dsync clock lost its lock: ${DSYNC.up} (PTP not locked (mode ACQ))`, { timeout: 90_000 });
+    expect(Date.now() - since).toBeGreaterThanOrEqual(59_000);
     await expect(alarm).toHaveAttribute("role", "alert");
     await nav(page, "meters");
     await expect(alarm).toBeVisible();
+    // The Map says it in its strip, once.
+    await nav(page, "map");
+    const clock = page.getByTestId("map-tiles-top").getByTestId("tile-clock");
+    await expect(clock).toHaveClass(/\bbad\b/, { timeout: 30_000 });
+    await expect(clock).toContainText(`dsync not locked: `);
+    await expect(clock).toContainText(DSYNC.up);
+    await expect(alarm).toHaveCount(0);
+    await nav(page, "meters");
     // Its link opens the Clock page, where the node is on top.
     await alarm.getByRole("link").click();
     await expect(page).toHaveURL(/#clock$/);

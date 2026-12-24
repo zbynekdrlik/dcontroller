@@ -1,10 +1,9 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { NOSETTINGS, VIDEO, scrollTo } from "../env";
+import { NOSETTINGS, VIDEO, problem, scrollTo } from "../env";
 
 // A camera's tally light on the Map (#265, tally#1): a camera with a cambox
 // in the node list (the stand-in `cam-e2e`) whose light is not on that
-// cambox's USB warns on its own box, in its panel and in the strip's
-// connections tile, while a tally service answers (the stand-in strih-tally,
+// cambox's USB warns on its own box, in its panel and in the strip, while a tally service answers (the stand-in strih-tally,
 // `global-setup.ts` `startNoSettings`, `POST /_test/lamp`); a light on WiFi
 // below -70 dBm warns on its leg with its signal. Once the light is the
 // cambox's, the warning goes.
@@ -54,7 +53,7 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     // The rest of the rig quiet (#206's way: the real answer passed on):
     // no frames lost and every quality ok, no Dante or bridge figures
     // (earlier specs leave late packets and underruns in the window, which
-    // the connections tile names first), so the camera's box and the strip
+    // the strip names too), so the camera's box and the strip
     // say only its light.
     await page.route("**/api/links", async (route) => {
       const response = await route.fetch();
@@ -84,15 +83,15 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     await expect(page.getByTestId("map-layer-video")).toHaveAttribute("aria-pressed", "true");
     const box = map.locator(`.node.video:not(.row):not(.machine)[data-node="${VIDEO.cam}"]`);
     const lampLine = box.getByTestId("map-node-lamp");
-    const tile = page.getByTestId("tile-connections");
+    const said = problem(page, VIDEO.cam);
 
     // No light for it at all: its box warns, the action in its hover.
     await expect(lampLine).toHaveAttribute("data-lamp", "none", { timeout: 40_000 });
     await expect(lampLine).toHaveText("no tally light");
     await expect(box.locator(":scope > title")).toHaveText(`${VIDEO.cam} ${HOVER}`);
     await expect(box).toHaveClass(/\bwarn\b/);
-    await expect(tile).toHaveClass(/\bwarn\b/, { timeout: 30_000 });
-    await expect(tile.locator(".tile-sub")).toContainText(`no tally light: ${VIDEO.cam}`);
+    await expect(said).toHaveClass(/\bwarn\b/, { timeout: 30_000 });
+    await expect(said.locator(".tile-value")).toHaveText("no tally light");
     // Its panel says the same, a click away, the action in the state's hover.
     await clickBox(page, box);
     await expect(page).toHaveURL(new RegExp(`#map/device/${VIDEO.cam}$`));
@@ -104,7 +103,7 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     await expect(lampLine).toHaveAttribute("data-lamp", "wifi", { timeout: 30_000 });
     await expect(lampLine).toHaveText("tally light on WiFi");
     await expect(page.getByTestId("map-state")).toHaveText("tally light on WiFi");
-    await expect(tile.locator(".tile-sub")).toContainText(`tally light on WiFi: ${VIDEO.cam}`);
+    await expect(said.locator(".tile-value")).toHaveText("tally light on WiFi");
     const leg = map.locator(`[data-testid="map-edge"][data-edge="${legHash(LAMP)}"]`);
     await expect(leg).toHaveAttribute("data-to", VIDEO.cam);
     await expect(leg).toHaveAttribute("data-state", "warn");
@@ -132,7 +131,7 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     await expect(page.getByTestId("map-state")).not.toHaveAttribute("title", /./);
     await expect(leg).toHaveAttribute("data-state", "ok");
     await expect(label).toHaveCount(0);
-    await expect(tile.locator(".tile-sub")).not.toContainText("tally light");
+    await expect(said).toHaveCount(0);
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await tally("/_test/reset", { method: "POST" });
@@ -188,14 +187,14 @@ test("a camera whose tally light may run on WiFi warns only with no light", asyn
     await page.getByTestId("map-layer-video").click();
     const box = map.locator(`.node.video:not(.row):not(.machine)[data-node="${VIDEO.cam}"]`);
     const lampLine = box.getByTestId("map-node-lamp");
-    const tile = page.getByTestId("tile-connections");
+    const said = problem(page, VIDEO.cam);
     // No light at all: it warns as any camera.
     await expect(lampLine).toHaveAttribute("data-lamp", "none", { timeout: 40_000 });
     // Its light joins on WiFi: its own way, no warning anywhere.
     expect((await tally(`/_test/lamp?id=${LAMP}&to=${VIDEO.cam}&by=wifi&rssi=-60&letter=E`, { method: "POST" })).status).toBe(200);
     await expect(lampLine).toHaveCount(0, { timeout: 30_000 });
     await expect(box).not.toHaveClass(/\b(warn|bad)\b/);
-    await expect(tile.locator(".tile-sub")).not.toContainText("tally light");
+    await expect(said).toHaveCount(0);
     const leg = map.locator(`[data-testid="map-edge"][data-edge="${legHash(LAMP)}"]`);
     await expect(leg).toHaveAttribute("data-state", "ok");
   } finally {

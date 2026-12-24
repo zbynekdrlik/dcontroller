@@ -47,7 +47,10 @@ test.describe("devices", () => {
     const drow = page.locator(`[data-testid="map-device-row"][data-name="${DEVICE}"]`);
     // Discovery plus the first ARC read: a few seconds on a real network.
     await expect(drow).toContainText("4 TX · 4 RX", { timeout: 30_000 });
-    await expect(page.getByTestId("status")).toContainText(/Dante devices? on /);
+    // A row per device the server lists; the page says nothing it need not (#345).
+    const listed = ((await (await page.request.get("/api/devices")).json()).devices as unknown[]).length;
+    await expect(page.getByTestId("map-device-row")).toHaveCount(listed);
+    await expect(page.getByTestId("status")).toHaveText("");
     await expect(drow).toContainText("dcontroller-e2e test-box");
     await expect(drow).toContainText("48 kHz · 24 bit · latency 10.00 ms");
 

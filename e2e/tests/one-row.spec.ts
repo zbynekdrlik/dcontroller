@@ -21,7 +21,6 @@ const TWICE = `${routed.ip}:18781`;
 const STOPPED = `${routed.ip}:18782`;
 const DOWN = `${routed.ip}:18783`;
 const CONFIG = [SERVICE.at, INTERCOM.at, VDISPLAY.at, NOSETTINGS.at];
-// Short enough to stand whole in the row (a line is cut to the frame).
 const PROBLEM = "recording disk 95 % full";
 
 type Unit = { name: string; load: string; enabled: string; active: string };
@@ -86,16 +85,25 @@ test("a PC box has one row per app: the OBS's video node and service, the config
 
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.goto("/#map");
+    await page.getByTestId("map-layer-video").click();
     await expect(frame).toBeVisible({ timeout: 40_000 });
     // The OBS's node comes with the first good read of the node list.
     await expect(row(VIDEO.obs)).toBeVisible({ timeout: 90_000 });
     const all = [VIDEO.obs, DOWN, SERVICE.at, INTERCOM.at, DEVICE, VDISPLAY.at, NOSETTINGS.at];
-    for (const v of ["audio", "video", "intercom"]) {
+    // Each view its own rows (#345); the machine's own service only while
+    // it says something is wrong, beside whichever part of it stands there.
+    const shown: [string, string[]][] = [
+      ["audio", [DEVICE]],
+      ["intercom", [INTERCOM.at, DEVICE]],
+      ["video", [VIDEO.obs, DOWN, SERVICE.at, VDISPLAY.at, NOSETTINGS.at]],
+    ];
+    for (const [v, its] of shown) {
       await page.getByTestId(`map-layer-${v}`).click();
       await expect(page.getByTestId(`map-layer-${v}`)).toHaveAttribute("aria-pressed", "true");
-      await expect.poll(rows, { timeout: 30_000 }).toEqual(all);
+      await expect.poll(rows, { timeout: 30_000, message: v }).toEqual(expect.arrayContaining(its));
+      const others = all.filter((id) => !its.includes(id) && id !== SERVICE.at);
+      expect((await rows()).filter((id) => others.includes(id ?? "")), v).toEqual([]);
     }
-    await page.getByTestId("map-layer-video").click();
 
     // The OBS's one row: its node's name, the service's version, ok.
     const one = row(VIDEO.obs);

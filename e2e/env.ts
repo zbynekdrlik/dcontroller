@@ -109,6 +109,13 @@ export function newEntries<T>(before: T[], now: T[]): T[] {
   });
 }
 
+// What the Map's strip says is wrong with one box or line of the view shown
+// (#345): `name` as the list names it, a PC's service with its PC's name
+// before it, a line as "from → to". The list shows the worst six, so a spec
+// that needs one further down opens it (`map-problems-more`) first.
+export const problem = (page: import("@playwright/test").Page, name: string) =>
+  page.getByTestId("map-tiles-top").getByTestId("map-problem").filter({ has: page.locator(".tile-title").getByText(name, { exact: true }) });
+
 /// Opens the menu behind the burger and goes to a page (#122: the menu is
 /// closed until asked for). A page in the closed "Advanced" group (#221:
 /// map-tables, clock, network, changes) is behind its head: opened first.
@@ -196,7 +203,8 @@ export const NOSETTINGS = {
 // device nobody runs (`missing`, its device `missingDevice`), and the
 // camera's port on the stand-in switch (`link`) and the test device's by
 // its Dante name (`deviceLink`), so the
-// strip's event tile shows in every spec, red, naming it.
+// strip's event tile shows in every spec: grey, "1 not ready", and red,
+// naming it, while a production runs (#345).
 export const EVENT = {
   display: "e2e display",
   device: "test device",

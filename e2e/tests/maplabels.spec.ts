@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { scrollTo } from "../env";
+import { problem, scrollTo } from "../env";
 
 // #206 (owner, 7.12.2026): a Map line keeps its label (its latency) only
 // where it fits, off every box and every other label. The lines in trouble
@@ -106,7 +106,8 @@ async function dense(page: Page) {
         const l = structuredClone(own);
         l.from = name((i + j) % N);
         l.to = name(i);
-        const late = l.from === BAD.from && l.to === BAD.to ? 3 : 0;
+        // Six a minute in every window: a loss is coloured by its rate (#345).
+        const late = l.from === BAD.from && l.to === BAD.to ? 6 * 360 : 0;
         for (const k of ["late_5m", "late_1h", "late_3h", "late_6h", "late_s_5m", "late_s_1h", "late_s_3h", "late_s_6h"]) l[k] = late;
         body.links.push(l);
       }
@@ -149,6 +150,42 @@ test("a dense view keeps the trouble label and drops some; pointing at a box bri
   await page.mouse.move(2, 2);
   await expect(map(page).locator("svg.map")).not.toHaveClass(/\bfocus-on\b/);
   await expect.poll(async () => (await lines(page)).filter((l) => !l.label).length).toBe(dropped.length);
+  expect(msgs).toEqual([]);
+});
+
+// The owner, 24.12.2026 (#345): "texty su urezane", "cele to je hroze
+// malicke takze bez toho ze si to priblizim tak nic nevidim". On a laptop's
+// screen, a rig of 18 devices: every letter of the drawing at least 13 px
+// high on the screen, every name whole, nothing cut; what is wrong is said
+// in the strip in the same words.
+test("on a laptop every text of the Map is whole and big enough to read", async ({ page }) => {
+  const msgs = watch(page);
+  await measured(page);
+  await page.setViewportSize({ width: 1536, height: 760 });
+  await dense(page);
+  const svg = map(page).locator("svg.map");
+  const drawn = await svg.evaluate((s) => {
+    const k = (s as SVGSVGElement).getScreenCTM()!.a;
+    const texts = [...s.querySelectorAll("text")].map((t) => ({ px: parseFloat(getComputedStyle(t).fontSize) * k, words: [...t.childNodes].filter((c) => c.nodeName !== "title").map((c) => c.textContent).join("") }));
+    return {
+      small: texts.filter((t) => t.px < 13).map((t) => `${t.px.toFixed(1)} px: ${t.words}`),
+      cut: texts.filter((t) => t.words.includes("…")).map((t) => t.words),
+      out: [...s.querySelectorAll('g.node:not(.machine)')].flatMap((g) => {
+        const r = g.querySelector("rect")!.getBoundingClientRect();
+        return [...g.querySelectorAll("text")].filter((t) => t.getBoundingClientRect().right > r.right + 1).map((t) => t.textContent);
+      }),
+      names: [...s.querySelectorAll("g.node text.name")].map((t) => t.textContent),
+    };
+  });
+  expect(drawn.small).toEqual([]);
+  expect(drawn.cut).toEqual([]);
+  expect(drawn.out).toEqual([]);
+  for (let i = 0; i < N; i++) expect(drawn.names.some((n) => n?.startsWith(name(i))), name(i)).toBe(true);
+  // The one line in trouble, in words, with its way to it.
+  const said = problem(page, `${BAD.from} → ${BAD.to}`);
+  await expect(said).toHaveClass(/\bbad\b/);
+  await expect(said.locator(".tile-value")).toHaveText(/^\d[\d ]* late$/);
+  await expect(said).toHaveAttribute("href", `#map/link/${BAD.from}/${BAD.to}`);
   expect(msgs).toEqual([]);
 });
 
