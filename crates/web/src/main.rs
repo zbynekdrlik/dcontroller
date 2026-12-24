@@ -2667,7 +2667,7 @@ fn DsyncServices() -> impl IntoView {
         let rows = clock::service_order(&c)
             .into_iter()
             .map(|n| {
-                let (state, why) = n.health();
+                let (state, why) = clock::service_now(n);
                 let gm = match (&n.gm_uuid, &n.gm_source_ip) {
                     (Some(id), Some(ip)) => format!("{id} · {ip}"),
                     (Some(id), None) => id.clone(),

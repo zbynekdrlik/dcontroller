@@ -88,6 +88,32 @@ pub fn leg_state(lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
     }
 }
 
+/// Service `s`'s leg as it counts now (#345), on the Map and in the panel
+/// alike: [`leg_state`], but nothing of a service whose PC is off (its last
+/// status is no reading of now), and no trouble while the service's own has
+/// not lasted yet.
+pub fn leg_now(s: &Service, lamps: &[Lamp], l: &Link) -> (State, Option<String>) {
+    match leg_state(lamps, l) {
+        _ if s.gone() => (State::Unknown, None),
+        (State::Warn | State::Bad, _) if passing(s) => (State::Ok, None),
+        leg => leg,
+    }
+}
+
+/// What service `s` is now, in a word, its colour and why, for its panel as
+/// its box draws it (#345): switched off or its PC off is no trouble,
+/// whatever its last status said.
+pub fn now(s: &Service) -> (State, &'static str, String) {
+    let (word, why) = s.lasting();
+    if s.gone() {
+        (State::Unknown, "offline", why)
+    } else if s.off() && !s.unreachable() {
+        (State::Unknown, "off", why)
+    } else {
+        (word_state(word), word, why)
+    }
+}
+
 /// One service's legs into the graph: a line from its box (`from`) to what
 /// each reaches, else to a small box of the leg's own under the service
 /// (one per name: two legs to one phone share it). Coloured by the leg's
@@ -103,15 +129,9 @@ fn with_legs(
     from: usize,
 ) {
     let lamps = s.lamps().unwrap_or_default();
-    let passing = passing(s);
-    let gone = s.gone() && !passing;
+    let gone = s.gone();
     for l in s.links() {
-        let (state, weak) = match leg_state(&lamps, &l) {
-            // Its PC is off (#345): its last status says nothing of now.
-            _ if gone => (State::Unknown, None),
-            (State::Warn | State::Bad, _) if passing => (State::Ok, None),
-            leg => leg,
-        };
+        let (state, weak) = leg_now(s, &lamps, &l);
         // A camera's JPEG XS leg is the strih's line of the same link (#289).
         match drawn(video, services, s, &l) {
             Drawn::Nothing => continue,
@@ -156,6 +176,8 @@ fn with_legs(
         }
         g.edges.push(Edge {
             senders: Vec::new(),
+            source_left: false,
+            quiet: false,
             sel: Sel::Leg {
                 service: s.id.clone(),
                 id: l.id.clone(),
@@ -366,7 +388,7 @@ fn own_box(g: &mut Graph, service: usize, l: &Link) -> usize {
 /// (#259): the node's words with the service's version, its health and
 /// problem beside the node's own, off or not answering as a service's box.
 fn on_node(n: &mut Node, s: &Service) {
-    let gone = s.gone() && !passing(s);
+    let gone = s.gone();
     let program = map::Program {
         id: s.id.clone(),
         app: s.name(),
@@ -413,7 +435,7 @@ pub fn with_services(
         };
         // Contract v2 (#260): switched off, or not answering. An off one
         // that is fine says "off" on its second line, as its row does.
-        let gone = s.gone() && !passing(s);
+        let gone = s.gone();
         let unreachable = s.unreachable() && !passing(s) && !gone;
         let off = s.off() && !unreachable && !gone;
         let (state, words) = s.lasting();
@@ -446,7 +468,7 @@ pub fn with_services(
             with_legs(g, services, video, s, from);
         }
     }
-    quiet_lines(g);
+    map::quiet_lines(g);
     // A device past its PC's mDNS hub (#307).
     for name in crate::mdnshub::past(d, services) {
         if let Some(i) = map::node_of(g, name) {
@@ -469,20 +491,6 @@ fn of_the_pc(s: &Service, words: &str) -> String {
     own.and_then(|id| words.strip_prefix(id)?.strip_prefix(": "))
         .unwrap_or(words)
         .to_owned()
-}
-
-/// A picture from or to a PC that is off (#345) is not measured: how old
-/// its last read is, or that no frame came, is no trouble of the line. What
-/// the event needs of it is the event set's (#294).
-pub(crate) fn quiet_lines(g: &mut Graph) {
-    for e in &mut g.edges {
-        if matches!(e.sel, Sel::Video { .. }) && (g.nodes[e.from].gone || g.nodes[e.to].gone) {
-            (e.state, e.weight) = (State::Unknown, (0, 0));
-            (e.words, e.trouble, e.lost) = (None, None, None);
-            e.label.clear();
-            e.more.clear();
-        }
-    }
 }
 
 #[cfg(test)]

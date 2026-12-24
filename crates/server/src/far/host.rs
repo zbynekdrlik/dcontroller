@@ -49,18 +49,6 @@ pub fn server_url(bind: SocketAddr) -> String {
     format!("http://{}", SocketAddr::new(ip, bind.port()))
 }
 
-/// A transport error in words: the kind and its cause ("Network Error"
-/// alone says nothing).
-fn transport(t: &ureq::Transport) -> String {
-    let cause = std::error::Error::source(t).map(|s| format!(": {s}"));
-    format!(
-        "{}{}{}",
-        t.kind(),
-        t.message().map_or_else(String::new, |m| format!(": {m}")),
-        cause.unwrap_or_default()
-    )
-}
-
 /// Whether a transport error came after the connection was made: a read
 /// that timed out, or a connection the server closed or reset with no
 /// answer (ureq 2 reads that as `ConnectionAborted` "Unexpected EOF"); a
@@ -161,13 +149,13 @@ impl ServerHost {
                 };
                 return Err(HostError::Refused(format!(
                     "the dcontroller server at {at} gave no answer ({}){see}",
-                    transport(&t)
+                    crate::noanswer::words(&t)
                 )));
             }
             Err(ureq::Error::Transport(t)) => {
                 return Err(HostError::Down(format!(
                     "the dcontroller server at {at}: {}",
-                    transport(&t)
+                    crate::noanswer::words(&t)
                 )));
             }
         };

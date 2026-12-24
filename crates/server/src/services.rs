@@ -254,18 +254,6 @@ pub struct Answer {
     pub body: String,
 }
 
-/// A transport error in words (the cause under it: "Network Error" alone
-/// says nothing).
-fn transport(t: &ureq::Transport) -> String {
-    let cause = std::error::Error::source(t).map(|s| format!(": {s}"));
-    format!(
-        "{}{}{}",
-        t.kind(),
-        t.message().map_or_else(String::new, |m| format!(": {m}")),
-        cause.unwrap_or_default()
-    )
-}
-
 /// Sends one request with `headers` (`If-Match`, a switch's or the rig
 /// test's `Authorization`: never logged); any HTTP status is an [`Answer`],
 /// only a request that got none is `Err`.
@@ -287,7 +275,7 @@ pub(crate) fn send(
     };
     let resp = match got {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-        Err(ureq::Error::Transport(t)) => return Err(transport(&t)),
+        Err(ureq::Error::Transport(t)) => return Err(crate::noanswer::words(&t)),
     };
     let code = resp.status();
     let etag = resp.header("ETag").map(str::to_owned);

@@ -343,7 +343,7 @@ fn legs(
             let on = chosen == Some(l.id.as_str());
             // A camera's JPEG XS leg opens the video line it is (#289).
             let hash = crate::services::leg_hash(video, services, s, &l);
-            let (st, weak) = crate::services::leg_state(&lamps, &l);
+            let (st, weak) = crate::services::leg_now(s, &lamps, &l);
             let state = st.class();
             let chip = match state {
                 "unknown" => "chip none".to_owned(),

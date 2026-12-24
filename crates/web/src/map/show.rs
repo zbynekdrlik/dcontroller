@@ -9,7 +9,7 @@
 use dcontroller_api::{DeviceShow, MapShow};
 
 use super::views::{machine_of, rows_of, sub, unit};
-use super::{Graph, NodeKind, SOURCE_LEFT, State, in_trouble, placed_at};
+use super::{Graph, NodeKind, State, in_trouble, placed_at};
 
 /// The chips' state: the boxes left out drawn again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -50,7 +50,7 @@ pub fn hidden_words(count: usize) -> String {
 
 /// A device the owner shows only while it is on is off as a matter of
 /// course (#255): a line from it that says its source left the network
-/// ([`SOURCE_LEFT`]) says nothing wrong (#345).
+/// ([`super::Edge::source_left`]) says nothing wrong (#345).
 pub fn expected_off(g: &mut Graph, shows: &[DeviceShow]) {
     for e in &mut g.edges {
         let from = &g.nodes[e.from];
@@ -58,7 +58,7 @@ pub fn expected_off(g: &mut Graph, shows: &[DeviceShow]) {
             && shows
                 .iter()
                 .any(|s| s.show == MapShow::WhenOn && s.device.eq_ignore_ascii_case(&from.name));
-        if course && e.words.as_deref() == Some(SOURCE_LEFT[0]) {
+        if course && e.source_left {
             (e.state, e.words, e.trouble, e.lost) = (State::Unknown, None, None, None);
         }
     }

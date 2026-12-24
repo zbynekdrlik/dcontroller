@@ -387,7 +387,7 @@ fn a_pc_that_is_off_says_nothing_is_ok_or_wrong_on_its_lines() {
     {
         (e.state, e.trouble) = (State::Bad, Some("not read for 45 s".into()));
     }
-    crate::services::quiet_lines(&mut g);
+    quiet_lines(&mut g);
     rows::settle(&mut g);
     let v = only(&g, Layer::Video);
     assert!(wrong(&v).is_empty(), "{:?}", wrong(&v));
@@ -579,4 +579,123 @@ fn a_failed_program_nobody_knows_is_said_beside_what_its_pc_shows() {
         "{:?}",
         Layer::ALL.map(|l| wrong(&only(&g, l)))
     );
+}
+
+#[test]
+fn the_panel_says_of_a_service_what_its_box_says() {
+    use crate::services::{leg_now, now};
+    let legs = serde_json::json!([{"id": "a", "to": "b", "kind": "dante", "health": "bad",
+        "problems": ["no audio"]}]);
+    let s = |health: &str| svc("10.0.0.5:9000", "vdisplay", health, legs.clone());
+    let leg = |s: &Service| leg_now(s, &[], &s.links()[0]);
+    let bad = s("bad");
+    assert_eq!((now(&bad).0, now(&bad).1), (State::Bad, "bad"));
+    assert_eq!(leg(&bad), (State::Bad, Some("no audio".into())));
+    // Its trouble has not lasted yet.
+    let brief = Service {
+        unwell_ms: Some(1000),
+        ..s("bad")
+    };
+    assert_eq!((now(&brief).0, now(&brief).1), (State::Ok, "ok"));
+    assert_eq!(leg(&brief), (State::Ok, None));
+    // Its PC is off: its last status is no reading of now.
+    let gone = off(s("bad"));
+    assert_eq!((now(&gone).0, now(&gone).1), (State::Unknown, "offline"));
+    assert_eq!(leg(&gone), (State::Unknown, None));
+    // Switched off, whatever it says else.
+    let out = Service {
+        state: Some("off".into()),
+        ..s("warn")
+    };
+    assert_eq!((now(&out).0, now(&out).1), (State::Unknown, "off"));
+    // Switched off, and then silent on a PC that is there: trouble.
+    let silent = Service {
+        error: Some("connection refused".into()),
+        ..out
+    };
+    assert_eq!((now(&silent).0, now(&silent).1), (State::Bad, "bad"));
+}
+
+#[test]
+fn a_camera_whose_pc_is_off_keeps_no_figure_of_its_capture() {
+    let mut v = cut("HTTP 500", 5);
+    v.nodes[0].capture = Some(dcontroller_api::VideoCapture {
+        lost_5m: 500,
+        ..Default::default()
+    });
+    let badge = |v: &dcontroller_api::VideoReport| {
+        let mut g = Graph::default();
+        with_video(&mut g, v, Span::M5);
+        g.nodes[video_node_of(&g, "cam1").unwrap()].capture.clone()
+    };
+    assert!(badge(&v).is_some());
+    v.nodes[0].error = Some(NO_HOST.into());
+    v.nodes[0].age_s = Some(40);
+    assert_eq!(badge(&v), None);
+}
+
+/// The boxes of `v` drawn in a trouble's colour that no entry of its list
+/// names: each by its own name, or its PC's.
+fn unlisted(v: &Graph) -> Vec<String> {
+    let said = wrong(v);
+    (0..v.nodes.len())
+        .filter(|&k| v.nodes[k].kind != NodeKind::Machine && rows::shown_state(v, k) >= State::Warn)
+        .filter(|&k| {
+            let pc = machine_of(v, k).map(|m| v.nodes[m].name.as_str());
+            let app = v.nodes[k].app.as_deref();
+            !said.iter().any(|(name, _, _)| {
+                let of_pc = pc.is_some_and(|pc| name.starts_with(pc));
+                name.contains(&v.nodes[k].name)
+                    || (of_pc && app.is_none_or(|a| name.ends_with(a)))
+                    || (pc.is_none() && app.is_some_and(|a| name.contains(a)))
+            })
+        })
+        .map(|k| v.nodes[k].name.clone())
+        .collect()
+}
+
+#[test]
+fn one_fault_listed_hides_no_other() {
+    let ill: Put = |n| match n.kind {
+        NodeKind::Service => {
+            n.health = Some(State::Bad);
+            n.lines[1] = "the disk is 98 % full".into();
+        }
+        _ => n.badge = Some(("clock unlocked".into(), false)),
+    };
+    let mut seen = 0;
+    for base in [rig(), machine_rig()] {
+        let boxes: Vec<usize> = (0..base.nodes.len())
+            .filter(|&i| {
+                matches!(
+                    base.nodes[i].kind,
+                    NodeKind::Service | NodeKind::Device | NodeKind::Video
+                )
+            })
+            .collect();
+        for &a in &boxes {
+            for &b in boxes.iter().filter(|&&b| b > a) {
+                let mut g = base.clone();
+                for e in &mut g.edges {
+                    (e.state, e.trouble, e.lost, e.words) = (State::Ok, None, None, None);
+                }
+                ill(&mut g.nodes[a]);
+                ill(&mut g.nodes[b]);
+                rows::settle(&mut g);
+                for l in Layer::ALL {
+                    let v = only(&g, l);
+                    let left = unlisted(&v);
+                    assert!(
+                        left.is_empty(),
+                        "{} and {} in {l:?}: {left:?} not in {:?}",
+                        base.nodes[a].name,
+                        base.nodes[b].name,
+                        wrong(&v)
+                    );
+                    seen += wrong(&v).len();
+                }
+            }
+        }
+    }
+    assert!(seen > 100, "{seen}");
 }

@@ -229,11 +229,12 @@ impl Quality {
     }
 
     /// The quality a report gives of a link its node has not reported for
-    /// `age_s` (#245): past [`MISSES`] reads, `bad`, "not read for N s",
+    /// `age_s` (#245): from [`api::HELD_MS`] on (#345: a trouble counts on
+    /// the page once it lasts), `bad`, "not read for N s",
     /// whatever its node last said (the node is silent; its last window is
     /// no reading of now). A link with no quality keeps none.
     pub fn at_age(self, age_s: u64) -> Self {
-        if self.is_none() || age_s <= u64::from(MISSES) * READ_EVERY.as_secs() {
+        if self.is_none() || age_s.saturating_mul(1000) < api::HELD_MS {
             return self;
         }
         Quality {
@@ -930,15 +931,7 @@ fn ask(agent: &ureq::Agent, url: &str) -> Result<String, String> {
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("HTTP {code}"),
-            ureq::Error::Transport(t) => {
-                let cause = std::error::Error::source(&t).map(|s| format!(": {s}"));
-                format!(
-                    "{}{}{}",
-                    t.kind(),
-                    t.message().map_or_else(String::new, |m| format!(": {m}")),
-                    cause.unwrap_or_default()
-                )
-            }
+            ureq::Error::Transport(t) => crate::noanswer::words(&t),
         })?
         .into_string()
         .map_err(|e| format!("not read: {e}"))

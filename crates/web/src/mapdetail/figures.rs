@@ -76,8 +76,11 @@ fn machine(d: Detail, name: &str) -> AnyView {
 fn device(d: Detail, name: &str) -> AnyView {
     // The quality of the JPEG XS outputs it reports (#245: the strih's
     // program encoder), a figure each.
+    // None of a node whose PC is off (#345).
     let sent: Vec<dcontroller_api::VideoConn> = d.m.video.with(|v| match v {
-        Some(Ok(v)) => map::outs_of(v, name).into_iter().cloned().collect(),
+        Some(Ok(v)) if !map::pc_off(v, name) => {
+            map::outs_of(v, name).into_iter().cloned().collect()
+        }
         _ => Vec::new(),
     });
     let encoders = sent
@@ -179,20 +182,18 @@ fn service(d: Detail, id: &str, whole: bool) -> AnyView {
         let Some(x) = all.iter().find(|x| x.id.eq_ignore_ascii_case(id)) else {
             return ().into_any();
         };
-        // As its box says it (#345): only a trouble that lasts, and none of
-        // a PC that is off.
-        let (state, why) = match x.lasting() {
-            (_, why) if x.gone() => ("offline", why),
-            now => now,
-        };
+        // As its box says it (#345).
+        let (state, word, why) = crate::services::now(x);
+        let ill = state >= map::State::Warn;
+        let lamps = x.lamps().unwrap_or_default();
         let legs = x.links();
         let bad_legs = legs
             .iter()
-            .filter(|l| matches!(l.state(), "warn" | "bad"))
+            .filter(|l| crate::services::leg_now(x, &lamps, l).0 >= map::State::Warn)
             .count();
         view! {
-            {tile("map-fig-health", "Health".to_owned(), state.to_owned(), why, matches!(state, "bad" | "warn"))}
-            {whole.then(|| tile("map-fig-problems", "Problems".to_owned(), x.problems.len().to_string(), String::new(), !x.problems.is_empty()))}
+            {tile("map-fig-health", "Health".to_owned(), word.to_owned(), why, ill)}
+            {whole.then(|| tile("map-fig-problems", "Problems".to_owned(), x.problems.len().to_string(), String::new(), ill && !x.problems.is_empty()))}
             {whole.then(|| tile("map-fig-legs", "Legs".to_owned(), legs.len().to_string(), if bad_legs > 0 { format!("{bad_legs} in trouble") } else { String::new() }, bad_legs > 0))}
             {tile("map-fig-version", "Version".to_owned(), x.version.clone().unwrap_or_else(|| "–".to_owned()), [x.app.clone(), x.run_id.as_ref().map(|r| format!("run {r}"))].into_iter().flatten().collect::<Vec<_>>().join(" · "), false)}
         }
@@ -202,10 +203,12 @@ fn service(d: Detail, id: &str, whole: bool) -> AnyView {
 
 /// A leg: its latency, health, way and problems, as its service says.
 fn leg(d: Detail, service: &str, id: &str) -> AnyView {
-    let Some((_, l)) = leg_of(d.m, service, id) else {
+    let Some((s, l)) = leg_of(d.m, service, id) else {
         return ().into_any();
     };
-    let st = l.state();
+    // As its line is drawn (#345).
+    let (state, words) = crate::services::leg_now(&s, &s.lamps().unwrap_or_default(), &l);
+    let ill = state >= map::State::Warn;
     let way = if l.way().is_empty() {
         "–".to_owned()
     } else {
@@ -213,9 +216,9 @@ fn leg(d: Detail, service: &str, id: &str) -> AnyView {
     };
     view! {
         {tile("map-fig-latency", "Latency".to_owned(), l.latency_us.map_or_else(|| "–".to_owned(), map::ms_short), "as its service names it".to_owned(), false)}
-        {tile("map-fig-health", "Health".to_owned(), st.to_owned(), l.problems.first().cloned().unwrap_or_default(), matches!(st, "bad" | "warn"))}
+        {tile("map-fig-health", "Health".to_owned(), state.class().to_owned(), words.unwrap_or_default(), ill)}
         {tile("map-fig-way", "Way".to_owned(), way, l.kind.clone(), false)}
-        {tile("map-fig-problems", "Problems".to_owned(), l.problems.len().to_string(), String::new(), !l.problems.is_empty())}
+        {tile("map-fig-problems", "Problems".to_owned(), l.problems.len().to_string(), String::new(), ill && !l.problems.is_empty())}
     }
     .into_any()
 }
@@ -278,8 +281,14 @@ fn video(d: Detail, id: &str) -> AnyView {
             span.words()
         )
     });
+    // Nobody reads it while its line is quiet (#345).
+    let line = map::Sel::Video { id: id.to_owned() };
+    let quiet = d
+        .all
+        .with(|g| map::edge_of(g, &line).is_some_and(|e| e.quiet));
     let quality = c
         .as_ref()
+        .filter(|_| !quiet)
         .and_then(|c| quality("map-video-quality", c, "Quality now".to_owned()));
     match d.m.video_hist.get() {
         None => view! {

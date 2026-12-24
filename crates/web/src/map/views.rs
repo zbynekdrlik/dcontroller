@@ -98,19 +98,7 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
         Sel::Leg { .. } => layer == service_layer(app(e.from)),
         Sel::Device { .. } | Sel::Service { .. } | Sel::Asio { .. } | Sel::Machine { .. } => false,
     };
-    let own = |i: usize| match g.nodes[i].kind {
-        // A camera that is a Dante device too is one box: its picture's
-        // troubles are said in Video.
-        NodeKind::Device if picture(&g.nodes[i]) => layer != Layer::Intercom,
-        NodeKind::Device | NodeKind::Missing | NodeKind::Asio => layer == Layer::Audio,
-        NodeKind::Video => layer == Layer::Video,
-        NodeKind::Service => {
-            layer == service_layer(app(i)) && (!helper(app(i)) || in_trouble(g, i))
-        }
-        // A leg's own box stands with its leg only; a machine with its
-        // parts (below).
-        NodeKind::Leg | NodeKind::Machine => false,
-    };
+    let own = |i: usize| belongs(g, i, layer);
     // A leg to a part in its service's own frame is no line (#280): it
     // brings that part into the view only to say the leg's trouble.
     let line = |e: &Edge| {
@@ -130,7 +118,7 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
     let mut told: Vec<(&str, Vec<String>)> = Vec::new();
     for i in (0..g.nodes.len()).filter(|&i| app(i) == Some(MACHINE)) {
         let n = &g.nodes[i];
-        let beside = machine_of(g, i).is_none_or(|m| rows_of(g, m).into_iter().any(&own));
+        let beside = beside(g, i, layer);
         let here: Vec<String> = std::iter::once(&n.lines[1])
             .chain(&n.problems)
             .filter(|p| service_said(g, i, p).map_or(beside, |a| layer == service_layer(Some(a))))
@@ -172,6 +160,38 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
     out
 }
 
+/// Box `i` is one of view `layer`'s own, whatever lines the view draws.
+fn belongs(g: &Graph, i: usize, layer: Layer) -> bool {
+    let app = g.nodes[i].app.as_deref();
+    match g.nodes[i].kind {
+        // A camera that is a Dante device too is one box: its picture's
+        // troubles are said in Video.
+        NodeKind::Device if picture(&g.nodes[i]) => layer != Layer::Intercom,
+        NodeKind::Device | NodeKind::Missing | NodeKind::Asio => layer == Layer::Audio,
+        NodeKind::Video => layer == Layer::Video,
+        NodeKind::Service => layer == service_layer(app) && (!helper(app) || in_trouble(g, i)),
+        // A leg's own box stands with its leg only; a machine with its
+        // parts.
+        NodeKind::Leg | NodeKind::Machine => false,
+    }
+}
+
+/// Whether view `layer` says what the PC of its status service `i` says of
+/// itself: beside any other part of it the view shows; alone, or with no
+/// other part in any view, everywhere.
+fn beside(g: &Graph, i: usize, layer: Layer) -> bool {
+    let shows = |l: Layer| other_rows(g, i).any(|r| belongs(g, r, l));
+    shows(layer) || !Layer::ALL.into_iter().any(shows)
+}
+
+/// The rows of box `i`'s PC but itself.
+fn other_rows(g: &Graph, i: usize) -> impl Iterator<Item = usize> {
+    machine_of(g, i)
+        .map_or_else(Vec::new, |m| rows_of(g, m))
+        .into_iter()
+        .filter(move |&r| r != i)
+}
+
 /// A box says something of a picture: its capture, what it sends, its
 /// tally light.
 fn picture(n: &Node) -> bool {
@@ -180,18 +200,17 @@ fn picture(n: &Node) -> bool {
 
 /// The service of its PC that `problem` of machine service `i` is about
 /// (contract v2 §4: `<id>: <what is wrong>`): a word before the colon that
-/// names an app the views know, one the PC has a row of, or the unit in the
-/// words. `None`: the PC's own.
+/// names an app the views know, one the PC has a row of, or, on a PC with
+/// something in Video (where an app nobody knows belongs), one whose unit
+/// the words name. `None`: the PC's own, said beside what it shows (#345: a
+/// failed Dante program of a PC with no picture was said only in Video, in
+/// a box of its own).
 fn service_said<'a>(g: &Graph, i: usize, problem: &'a str) -> Option<&'a str> {
     let (a, what) = problem.split_once(": ")?;
     let known = is_intercom(Some(a))
         || AUDIO_HELPERS.contains(&a)
-        || what.contains(".service")
-        || machine_of(g, i).is_some_and(|m| {
-            rows_of(g, m)
-                .into_iter()
-                .any(|r| g.nodes[r].app.as_deref() == Some(a))
-        });
+        || other_rows(g, i).any(|r| g.nodes[r].app.as_deref() == Some(a))
+        || (what.contains(".service") && other_rows(g, i).any(|r| belongs(g, r, Layer::Video)));
     (!a.contains(' ') && known).then_some(a)
 }
 

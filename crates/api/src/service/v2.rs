@@ -61,9 +61,12 @@ impl Service {
         self.error.is_some() && self.state().0 == "bad"
     }
 
-    /// Its PC is off or not on the network (#345, [`no_host`]).
+    /// Its PC is off or not on the network (#345, [`no_host`]), for longer
+    /// than what passes by itself ([`crate::HELD_MS`]).
     pub fn gone(&self) -> bool {
-        self.unreachable() && self.error.as_deref().is_some_and(no_host)
+        self.unreachable()
+            && self.error.as_deref().is_some_and(no_host)
+            && self.lasting().0 == "bad"
     }
 }
 

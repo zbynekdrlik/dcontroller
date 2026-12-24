@@ -235,6 +235,53 @@ pub(super) fn node_of_service(
     })
 }
 
+/// What a device's actions read of the drawing and of the lines' figures,
+/// which change with every read.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Drawn {
+    /// It is a video node with a box of its own.
+    video_box: bool,
+    /// The rig service that is the same program (#259, an OBS box's).
+    program: Option<String>,
+    /// The sources of its resend links that are on though it has no line
+    /// from them now (#219): switched off here, the only place left for them
+    /// (an automatic link goes with its flow).
+    orphans: Vec<String>,
+}
+
+/// [`Drawn`] of the device chosen.
+pub(super) fn drawn_of(
+    all: Memo<map::Graph>,
+    m: super::MapCtl,
+    shown: Memo<Option<map::Sel>>,
+) -> Drawn {
+    let Some(map::Sel::Device { name }) = shown.get() else {
+        return Drawn::default();
+    };
+    all.with(|g| {
+        let node = map::video_node_of(g, &name).map(|i| &g.nodes[i]);
+        let orphans = m.links.with(|l| {
+            let l = l.as_ref().and_then(|r| r.as_ref().ok());
+            crate::resend::device_of(l, &name)?;
+            let on = l?.resend.iter().filter(|x| {
+                let line = map::Sel::Link {
+                    from: x.from.clone(),
+                    to: name.clone(),
+                };
+                x.on && !x.automatic
+                    && x.to.eq_ignore_ascii_case(&name)
+                    && map::edge_of(g, &line).is_none()
+            });
+            Some(on.map(|x| x.from.clone()).collect())
+        });
+        Drawn {
+            video_box: node.is_some(),
+            program: node.and_then(|n| n.program.as_ref()).map(|p| p.id.clone()),
+            orphans: orphans.unwrap_or_default(),
+        }
+    })
+}
+
 /// The actions for what is shown.
 pub(super) fn actions(d: Detail) -> AnyView {
     let Some(sel) = d.shown.get() else {
@@ -339,12 +386,11 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
             .cloned(),
         _ => None,
     });
-    let video_box = d.all.with(|g| map::video_node_of(g, name).is_some());
-    // The rig service that is the same program (#259, an OBS box's).
-    let program = d.all.with(|g| {
-        let n = &g.nodes[map::video_node_of(g, name)?];
-        n.program.as_ref().map(|p| p.id.clone())
-    });
+    let Drawn {
+        video_box,
+        program,
+        orphans,
+    } = d.drawn.get();
     // Renamed outside dcontroller, receivers left on the old name (#217):
     // on the card of either name.
     let renamed = d.ctl.devices.with(|x| match x {
@@ -357,30 +403,6 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         _ => None,
     });
     let changes = format!("#changes/{}", map::encode(name));
-    // Its resend links on from a source it has no line from now (#219):
-    // switched off here, the only place left for them (an automatic link
-    // goes with its flow).
-    let orphans: Vec<String> = d.m.links.with(|l| {
-        let l = l.as_ref().and_then(|r| r.as_ref().ok());
-        if crate::resend::device_of(l, name).is_none() {
-            return Vec::new();
-        }
-        l.map(|l| {
-            l.resend
-                .iter()
-                .filter(|x| x.on && !x.automatic && x.to.eq_ignore_ascii_case(name))
-                .filter(|x| {
-                    let line = map::Sel::Link {
-                        from: x.from.clone(),
-                        to: name.to_owned(),
-                    };
-                    d.all.with(|g| map::edge_of(g, &line).is_none())
-                })
-                .map(|x| x.from.clone())
-                .collect()
-        })
-        .unwrap_or_default()
-    });
     // Its addressing (#224) and port mode (#268): set, and the reboot that
     // applies them.
     let net = found

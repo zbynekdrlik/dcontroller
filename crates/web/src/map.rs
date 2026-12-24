@@ -340,7 +340,7 @@ pub struct Node {
     pub dstack: Option<String>,
     pub dstack_off: Option<String>,
     /// What a PC box says of its services' legs (#280), read once on the
-    /// whole graph so every view's frame is the same
+    /// whole graph: a view keeps only its own view's lines
     /// (`machines::rows::settle`): a Dante device's service, by name
     /// (it stands under it); a service's lines about its legs to other
     /// boxes, and a device's about its service's legs into it in trouble;
@@ -463,6 +463,13 @@ pub struct Edge {
     /// (`machines::rows::settle`); a camera listed twice is told twice;
     /// empty for every other line.
     pub senders: Vec<Sender>,
+    /// A Dante line whose source left the network a while ago (#345): what
+    /// colours it, unless its source is off as a matter of course
+    /// (`show::expected_off`).
+    pub source_left: bool,
+    /// A picture's line that nobody measures now (#345): the node that
+    /// reads it, or an end of it, has its PC off.
+    pub quiet: bool,
 }
 
 /// What a camera's JPEG XS leg says of the video line it is (#289): its
@@ -1073,8 +1080,12 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             .chain(&c.quality_problems)
             .map(|t| format!(" · {t}"))
             .collect();
+        // The node that reads it is silent as its PC is off (#345).
+        let quiet = pc_off(v, &c.node);
         g.edges.push(Edge {
             senders: Vec::new(),
+            source_left: false,
+            quiet,
             sel: Sel::Video { id: c.id.clone() },
             from,
             to,
@@ -1130,10 +1141,45 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             if out.is_some() {
                 b.out.clone_from(&out);
             }
-            // Its PC is off (#345): grey, as a service's.
+            // Its PC is off (#345): grey, as a service's, and what it last
+            // said of its capture and its outputs is no reading of now.
             b.gone = b.kind == NodeKind::Video && n.gone();
+            if n.away() {
+                (b.capture, b.out) = (None, None);
+            }
         }
     }
+    quiet_lines(g);
+}
+
+/// A picture nobody measures now (#345, [`Edge::quiet`]): how old its last
+/// read is, or that no frame came, is no trouble of the line nor of the
+/// camera whose leg it is. What the event needs of it is the event set's
+/// (#294).
+pub(crate) fn quiet_lines(g: &mut Graph) {
+    for e in &mut g.edges {
+        if !matches!(e.sel, Sel::Video { .. }) {
+            continue;
+        }
+        e.quiet |= g.nodes[e.from].gone || g.nodes[e.to].gone;
+        if e.quiet {
+            (e.state, e.weight) = (State::Unknown, (0, 0));
+            (e.words, e.trouble, e.lost) = (None, None, None);
+            e.label.clear();
+            e.more.clear();
+            for s in &mut e.senders {
+                (s.state, s.words) = (State::Unknown, None);
+            }
+        }
+    }
+}
+
+/// Video node `name`'s PC is off (#345): what it last said of its pictures
+/// is no reading of now.
+pub fn pc_off(v: &dcontroller_api::VideoReport, name: &str) -> bool {
+    v.nodes
+        .iter()
+        .any(|n| n.name.eq_ignore_ascii_case(name) && n.away())
 }
 
 /// `name` is left out of the Map (#182), the case aside.
@@ -1148,12 +1194,12 @@ pub fn video_trouble(v: &dcontroller_api::VideoReport) -> Option<String> {
     if let Some(e) = &v.discovery_error {
         return Some(format!("video node list not read: {e}"));
     }
-    // A node the reader has not asked yet (`video.rs` names it so) is no
-    // trouble.
+    // Only one silent for longer than what passes by itself (#345), and none
+    // not asked yet.
     let silent: Vec<&dcontroller_api::VideoNode> = v
         .nodes
         .iter()
-        .filter(|n| n.error.as_deref().is_some_and(|e| e != "not asked yet"))
+        .filter(|n| n.silent())
         // Its PC is off: its box says so, and it is no trouble (#345).
         .filter(|n| !n.gone())
         .filter(|n| !left_out(v, &n.name))
@@ -1205,21 +1251,27 @@ const LEFT_S: std::ops::RangeInclusive<u64> = 60..=600;
 /// What such a line says: whole, and on its label.
 pub const SOURCE_LEFT: [&str; 2] = ["source off the network", "source off"];
 
-/// `source` left the network a while ago ([`LEFT_S`]) and `ch` still takes
-/// from it.
-fn left(d: &Devices, ch: &dcontroller_api::Channels, source: &str) -> bool {
-    let takes = ch.rx.iter().any(|r| {
-        let from = r.source.as_ref();
-        r.state.is_some()
-            && !r.receiving()
-            && from.is_some_and(|s| s.device.eq_ignore_ascii_case(source))
-    });
+/// For how long the network has not heard `source`, s, while `ch` still
+/// takes from it and gets nothing: [`u64::MAX`] when it never did or hears
+/// it on another network (#188). `None` while it is listed or its audio
+/// arrives.
+fn left(d: &Devices, ch: &dcontroller_api::Channels, source: &str) -> Option<u64> {
+    let mut takes = ch
+        .rx
+        .iter()
+        .filter(|r| r.state.is_some())
+        .filter(|r| {
+            r.source
+                .as_ref()
+                .is_some_and(|s| s.device.eq_ignore_ascii_case(source))
+        })
+        .peekable();
     let is = |x: &dcontroller_api::Device| x.name.eq_ignore_ascii_case(source);
-    takes
-        && !d.devices.iter().any(is)
-        && d.absent
-            .iter()
-            .any(|a| is(&a.device) && a.elsewhere.is_none() && LEFT_S.contains(&a.ago_s))
+    if takes.peek().is_none() || takes.any(|r| r.receiving()) || d.devices.iter().any(is) {
+        return None;
+    }
+    let here = |a: &&dcontroller_api::Absent| is(&a.device) && a.elsewhere.is_none();
+    Some(d.absent.iter().find(here).map_or(u64::MAX, |a| a.ago_s))
 }
 
 /// The channels of `ch` subscribed to `source` that do not receive while
@@ -1383,9 +1435,14 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                     g.nodes.len() - 1
                 }
             };
-            // A receiver that is off measures nothing: its lines are its
-            // last subscriptions, not measured.
-            let sum = summary_of(links, &source, &dev.name).filter(|_| !off);
+            // A receiver that is off measures nothing, and none does of a
+            // source switched off a while ago (#345: the last hour's figures
+            // are no reading of now): the line is its last subscription, not
+            // measured.
+            let left = if off { None } else { left(d, ch, &source) };
+            let source_left = left.is_some_and(|s| LEFT_S.contains(&s));
+            let idle = off || left.is_some_and(|s| s > *LEFT_S.end());
+            let sum = summary_of(links, &source, &dev.name).filter(|_| !idle);
             let set = dev
                 .settings
                 .as_ref()
@@ -1414,6 +1471,10 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                         span.words()
                     )
                 }
+                None if idle && !off => format!(
+                    "{} → {} · {chans} · not measured: {}",
+                    g.nodes[from].name, dev.name, SOURCE_LEFT[0]
+                ),
                 None => format!(
                     "{} → {} · {chans} · not measured: the receiver reports no packet times",
                     g.nodes[from].name, dev.name
@@ -1435,7 +1496,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             // On the line's label their count, whole in the strip.
             let deaf = if off || !bad.is_empty() {
                 None
-            } else if left(d, ch, &source) {
+            } else if source_left {
                 let [words, short] = SOURCE_LEFT.map(str::to_owned);
                 Some((short, words))
             } else {
@@ -1447,9 +1508,9 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             // On its label once they colour it (#345).
             let late = sum.map_or(0, |s| span.late(s));
             let coloured = sum.is_some_and(|s| link_state(s, span) >= State::Warn);
-            // Its resend link (#219), only while the receiver is listed.
+            // Its resend link (#219), only while anything can arrive.
             let rs = crate::resend::on_line(
-                crate::resend::line_of(links, &source, &dev.name).filter(|_| !off),
+                crate::resend::line_of(links, &source, &dev.name).filter(|_| !idle),
                 span,
             );
             if let Some(r) = &rs {
@@ -1486,6 +1547,8 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             };
             g.edges.push(Edge {
                 senders: Vec::new(),
+                source_left,
+                quiet: false,
                 sel: Sel::Link {
                     from: g.nodes[from].name.clone(),
                     to: dev.name.clone(),
@@ -1542,6 +1605,8 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
             };
             g.edges.push(Edge {
                 senders: Vec::new(),
+                source_left: false,
+                quiet: false,
                 sel: Sel::Bridge {
                     device: g.nodes[dev].name.clone(),
                     to_dante: dante,
@@ -1640,8 +1705,8 @@ pub fn has(g: &Graph, sel: &Sel) -> bool {
         Sel::Service { id } => service_node_of(g, id).is_some(),
         Sel::Asio { device } => asio_node_of(g, device).is_some(),
         Sel::Machine { name } => machine_node_of(g, name).is_some(),
-        // A leg to its own box inside a frame (#280): the box stands in
-        // every view, chosen as its leg.
+        // A leg to its own box inside a frame (#280): the box stands in its
+        // service's view, chosen as its leg.
         Sel::Leg { .. } => {
             edge_of(g, sel).is_some()
                 || g.nodes

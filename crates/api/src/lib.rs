@@ -929,13 +929,28 @@ pub const OBS: &str = "obs";
 pub const VSWITCHER: &str = "vswitcher";
 
 impl VideoNode {
-    /// Its PC is off or not on the network ([`service::no_host`]), for
-    /// longer than what passes by itself ([`HELD_MS`]).
-    pub fn gone(&self) -> bool {
+    /// Its newest asks found nothing at its address
+    /// ([`service::no_host`]): what it last said is no reading of now, and
+    /// that nothing comes from it is no fault.
+    pub fn away(&self) -> bool {
         self.error.as_deref().is_some_and(service::no_host)
+    }
+
+    /// It does not answer, for longer than what passes by itself
+    /// ([`HELD_MS`]).
+    pub fn silent(&self) -> bool {
+        self.error
+            .as_deref()
+            .is_some_and(|e| e != service::NOT_ASKED)
             && self
                 .age_s
                 .is_none_or(|s| s.saturating_mul(1000) >= HELD_MS.cast_signed())
+    }
+
+    /// Its PC is off or not on the network: [`Self::away`] and
+    /// [`Self::silent`].
+    pub fn gone(&self) -> bool {
+        self.away() && self.silent()
     }
 
     /// The program that cuts on this node, as people call it; `None` for a
@@ -1235,9 +1250,10 @@ pub const DSYNC_SCHEMA: u32 = 1;
 pub const DSYNC_PHASE_ALARM_US: f64 = 50.0;
 
 impl DsyncNode {
-    /// Its PC is off or not on the network ([`service::no_host`]).
+    /// Its PC is off or not on the network ([`service::no_host`]), for
+    /// longer than what passes by itself ([`HELD_MS`]).
     pub fn gone(&self) -> bool {
-        self.error.as_deref().is_some_and(service::no_host)
+        self.error.as_deref().is_some_and(service::no_host) && self.lasting().0 == "bad"
     }
 
     /// `ok`, `warn` or `bad`, and why, from what the node says and dsync's

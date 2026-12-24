@@ -18,12 +18,16 @@ pub const SMALL_H: f64 = 17.0;
 /// widest of its letters in Noto Sans and Arial, bold.
 fn digits(c: char) -> f64 {
     match c {
-        'i' | 'j' | 'l' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | ' ' => 0.55,
-        'f' | 't' | 'r' | 'I' | '-' | '(' | ')' | '/' | '[' | ']' | '"' | '\u{b7}' => 0.78,
-        'm' | 'w' | 'M' | 'W' | '%' | '@' | '\u{2192}' | '\u{21bb}' => 1.72,
+        'i' | 'j' | 'l' | '.' | ',' | '\'' | ' ' => 0.55,
+        ':' | ';' | '!' => 0.6,
+        'f' | 't' | 'r' | 'I' | '-' | '(' | ')' | '/' | '[' | ']' | '\u{b7}' => 0.8,
+        '"' | '|' => 0.97,
+        'm' | 'w' | 'M' | 'W' | '%' | '@' | '\u{2192}' | '\u{21bb}' | '\u{2026}' => 1.8,
+        'N' | 'O' | 'G' | 'Q' => 1.43,
+        '&' | '\u{10f}' => 1.32,
         c if c.is_uppercase() => 1.34,
         c if c.is_ascii_digit() => 1.0,
-        _ => 1.1,
+        _ => 1.15,
     }
 }
 
@@ -91,6 +95,11 @@ mod tests {
             ("ilillliii.local", 80.7),
             ("10.77.9.24:8910", 111.5),
             ("presenter-snv-stage-display", 208.1),
+            // By the letters' own widths (a digit is 8.58).
+            ("NOGQ", 48.2),
+            ("huňú", 39.4),
+            ("R&D…", 48.2),
+            ("a: b; c!", 53.4),
         ] {
             let est = width(t, NAME_PX);
             assert!(est >= px && est <= px * 1.2, "{t}: {est} for {px}");

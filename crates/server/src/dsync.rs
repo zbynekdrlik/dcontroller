@@ -139,17 +139,8 @@ fn ask(agent: &ureq::Agent, node: &str) -> Result<api::DsyncNode, String> {
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(code, _) => format!("HTTP {code}"),
-            // Without the URL (the node is named next to it), with the
-            // cause under it: "Network Error" alone says nothing.
-            ureq::Error::Transport(t) => {
-                let cause = std::error::Error::source(&t).map(|s| format!(": {s}"));
-                format!(
-                    "{}{}{}",
-                    t.kind(),
-                    t.message().map_or_else(String::new, |m| format!(": {m}")),
-                    cause.unwrap_or_default()
-                )
-            }
+            // Without the URL: the node is named next to it.
+            ureq::Error::Transport(t) => crate::noanswer::words(&t),
         })?
         .into_string()
         .map_err(|e| format!("status not read: {e}"))?;

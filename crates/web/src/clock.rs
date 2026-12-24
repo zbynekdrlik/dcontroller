@@ -187,7 +187,7 @@ pub fn dsync_summary(c: &Clocks) -> (String, bool) {
 /// The dsync service nodes with the troubled ones on top, each group in
 /// the config's order.
 pub fn service_order(c: &Clocks) -> Vec<&dcontroller_api::DsyncNode> {
-    let rank = |n: &dcontroller_api::DsyncNode| match n.health().0 {
+    let rank = |n: &dcontroller_api::DsyncNode| match service_now(n).0 {
         "bad" => 0,
         "warn" => 1,
         "none" => 3,
@@ -245,14 +245,19 @@ pub fn trouble(
         let mut names: Vec<String> = Vec::new();
         for n in dsync.into_iter().flat_map(|c| &c.services) {
             let name = pc(&n.node);
-            if n.lasting().0 == "bad" && !n.gone() && which(n) && !names.contains(&name) {
+            if service_now(n).0 == "bad" && which(n) && !names.contains(&name) {
                 names.push(name);
             }
         }
         (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))
     };
+    // One on a newer status is not read at all: its lock is not known.
+    let newer = |n: &DsyncNode| n.schema.is_some_and(|s| s > dcontroller_api::DSYNC_SCHEMA);
     let pcs: Vec<String> = [
-        pcs("dsync not locked", &|n| n.error.is_none()),
+        pcs("dsync not locked", &|n| n.error.is_none() && !newer(n)),
+        pcs("dsync newer than dcontroller reads", &|n| {
+            n.error.is_none() && newer(n)
+        }),
         pcs("dsync not answering", &|n| n.error.is_some()),
     ]
     .into_iter()
@@ -263,20 +268,38 @@ pub fn trouble(
     (!words.is_empty()).then(|| (words.join(" · "), class))
 }
 
+/// A PC's dsync service as it counts now, on the Clock page as in the tile
+/// (#345): only a trouble that lasts, and none (`none`) of a PC that is off.
+pub fn service_now(n: &DsyncNode) -> (&'static str, String) {
+    if n.gone() {
+        ("none", "PC off".to_owned())
+    } else {
+        n.lasting()
+    }
+}
+
 /// One line for the service nodes: how many are locked, who is not.
 pub fn service_summary(c: &Clocks) -> (String, bool) {
-    let bad: Vec<&str> = c
-        .services
-        .iter()
-        .filter(|n| n.health().0 == "bad")
-        .map(|n| n.node.as_str())
-        .collect();
-    let good = c.services.iter().filter(|n| n.health().0 == "ok").count();
-    // A travelling node that is away is not expected: it is not counted.
-    let away = c.services.iter().filter(|n| n.health().0 == "none").count();
-    let mut line = format!("{good} of {} service nodes locked", c.services.len() - away);
+    let is = |word: &'static str| c.services.iter().filter(move |n| service_now(n).0 == word);
+    let bad: Vec<&str> = is("bad").map(|n| n.node.as_str()).collect();
+    let good = is("ok").count();
+    // A travelling node that is away, and one whose PC is off, are not
+    // expected: they are not counted.
+    let off = c.services.iter().filter(|n| n.gone()).count();
+    let away = is("none").count() - off;
+    let of = c.services.len() - away - off;
+    let mut line = format!(
+        "{good} of {of} service node{} locked",
+        if of == 1 { "" } else { "s" }
+    );
     if !bad.is_empty() {
         line.push_str(&format!(" · in trouble: {}", bad.join(", ")));
+    }
+    if off > 0 {
+        line.push_str(&format!(
+            " · {off} PC{} off",
+            if off == 1 { "" } else { "s" }
+        ));
     }
     if away > 0 {
         line.push_str(&format!(
