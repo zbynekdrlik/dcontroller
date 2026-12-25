@@ -80,6 +80,12 @@ pub fn no_host(error: &str) -> bool {
     error.contains("(os error 113)")
 }
 
+/// Whether a failed ask's `error` says that the machine is there and nothing
+/// listens on the port (`ECONNREFUSED`, #259): it runs, the program does not.
+pub fn refused(error: &str) -> bool {
+    error.contains("(os error 111)")
+}
+
 /// The host a service is asked at names the machine `name`: `stream-snv.lan`
 /// is `stream-snv`'s (the case aside). An address names none. It tells whose
 /// a service is that never answered, so never said its machine.

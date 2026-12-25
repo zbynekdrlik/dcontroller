@@ -1,6 +1,22 @@
 //! Why an HTTP ask got no answer, in the words every reader keeps and the
 //! page judges ([`dcontroller_api::service::no_host`]): one wording, so a
-//! switched-off PC reads the same whoever asks (#345).
+//! switched-off PC reads the same whoever asks (#345). And how long an ask
+//! waits for it ([`agent`]).
+
+use std::time::Duration;
+
+/// How long an ask waits for the connection. ureq has a wait of its own for
+/// it, 30 s by default, that no `timeout` shortens: a box whose packets are
+/// dropped held a reader that long at every ask (#259). Longer than the
+/// kernel takes to say that nobody is at an address (three asks a second
+/// apart, 3.06-3.11 s measured at SNV): that word tells a PC that is off
+/// from a program that is down (#345).
+pub const CONNECT_WAIT: Duration = Duration::from_secs(4);
+
+/// The builder every reader's HTTP client starts from.
+pub fn agent() -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new().timeout_connect(CONNECT_WAIT)
+}
 
 /// `t` in words: its kind, message and the cause under it ("Network Error"
 /// alone says nothing), without the URL (the caller names what it asked).
@@ -37,13 +53,10 @@ pub fn black_hole() -> (std::net::SocketAddr, impl Drop) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn a_refused_ask_and_a_silent_one_keep_their_own_words() {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_millis(200))
-            .build();
+        let agent = agent().timeout(Duration::from_millis(200)).build();
         let said = |url: &str| match agent.get(url).call() {
             Err(ureq::Error::Transport(t)) => words(&t),
             other => panic!("{other:?}"),
@@ -64,7 +77,7 @@ mod tests {
     #[test]
     fn an_address_nobody_is_at_reads_as_no_host() {
         // As the kernel says it once nobody answered for the address: the
-        // readers set no limit of their own on the connect, so it gets to.
+        // readers' wait for a connection lets it get to that.
         let kernel = std::io::Error::from_raw_os_error(113);
         let t = ureq::Error::from(kernel);
         let ureq::Error::Transport(t) = t else {

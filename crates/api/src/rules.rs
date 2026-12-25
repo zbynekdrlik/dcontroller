@@ -211,9 +211,10 @@ impl Service {
 /// no usable time (its follower not locked, the PC's service it polls not
 /// locked or not answering it), and a service node that answers and says
 /// it is not locked, has dsync's own clock alarm on, or a phase error at
-/// dsync's line. A service node that does not answer is no lost lock (it
-/// may be off: the Clock page and its tile say so), so a travelling node
-/// that is away never alarms (one that answers does, like any); a device
+/// dsync's line. A service node whose PC refuses the ask has no clock
+/// either: dsync does not run there (#259). One that does not answer at all
+/// is no lost lock (its PC may be off: the Clock page and its tile say so),
+/// so a travelling node that is away never alarms; a device
 /// whose service poll has not run yet is not judged, and a node on a newer
 /// schema is not misread. A device's follower in holdover (no PTP heard)
 /// lost its lock once that lasts [`HOLDOVER_LOST_MS`]; before, it is listed
@@ -237,7 +238,8 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
     let services = c.services.iter().filter_map(|n| {
         let newer = n.schema.is_some_and(|s| s > DSYNC_SCHEMA);
         let (state, why) = n.health();
-        (state == "bad" && n.error.is_none() && !newer).then_some(LostClock {
+        let told = n.error.is_none() || n.stopped();
+        (state == "bad" && told && !newer).then_some(LostClock {
             device: false,
             node: &n.node,
             why,

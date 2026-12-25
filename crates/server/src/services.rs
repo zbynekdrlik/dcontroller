@@ -449,7 +449,7 @@ impl Services {
         let names = Names::default();
         Services {
             slots: RwLock::new(ids.iter().map(|id| Slot::new(id)).collect()),
-            agent: ureq::AgentBuilder::new()
+            agent: crate::noanswer::agent()
                 .resolver(names.clone())
                 .user_agent(&user_agent())
                 .build(),

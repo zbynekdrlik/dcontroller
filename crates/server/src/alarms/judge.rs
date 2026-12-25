@@ -137,7 +137,7 @@ fn restarts(r: &Reads, look: &mut Look) {
 /// OBS's own trouble on a box where it runs (its service answers, health
 /// bad): its own alarm, which takes nothing; one about an input whose line
 /// or camera has an alarm already is a part of that one (camera-box's words
-/// name it: `Kamera 2: …`, `Program zo strih-snv: …`, `Vstup <name>: …`).
+/// name it: `Kamera cam2: …` or `Kamera 2: …`, `Program zo strih-snv: …`, `Vstup <name>: …`).
 fn obs_trouble(r: &Reads, look: &mut Look) {
     for (node, s) in api::service::programs(Some(&r.video), &r.services) {
         let key = format!("obs:{node}");
@@ -182,7 +182,7 @@ fn input_of<'a>(problem: &str, node: &str, r: &'a Reads) -> Option<&'a api::Vide
         .iter()
         .filter(|c| same(&c.node, node) && c.direction == "in");
     if let Some(n) = who.strip_prefix("Kamera ") {
-        inputs.find(|c| same(&c.source, &format!("cam{n}")))
+        inputs.find(|c| same(&c.source, n) || same(&c.source, &format!("cam{n}")))
     } else if let Some(from) = who.strip_prefix("Program zo ") {
         inputs.find(|c| same(&c.source, from))
     } else {
@@ -800,8 +800,8 @@ fn vswitcher_alone(n: &api::VideoNode, r: &Reads) -> Option<(String, String)> {
 
 /// OBS on an OBS box whose node answers (#259: the node's port is
 /// camera-box's follower, which answers on while OBS is down): its own
-/// service (`app: obs`, `service::programs`) silent or bad, or, without
-/// one, every input of it that counts frames ([`STILL_INPUTS`] or more)
+/// service (`app: obs`, `service::programs`) silent, or, without one (or
+/// before it is asked), every input of it that counts frames ([`STILL_INPUTS`] or more)
 /// standing still. Its words and its service's id (empty: none).
 fn obs_down(n: &api::VideoNode, app: &str, r: &Reads) -> Option<(String, String)> {
     let program = api::service::programs(Some(&r.video), &r.services)
@@ -814,9 +814,13 @@ fn obs_down(n: &api::VideoNode, app: &str, r: &Reads) -> Option<(String, String)
             Some(e) if e != svc::NOT_ASKED => {
                 return Some((format!("{app} on {} does not run", n.name), id));
             }
-            // Any other trouble of its own is said apart and takes nothing
-            // (`obs_trouble`, #259).
-            _ => {}
+            // Not asked yet: its inputs tell.
+            Some(_) => {}
+            // It answers, so it runs: any other trouble of its own is said
+            // apart and takes nothing (`obs_trouble`), and inputs that stand
+            // still are their lines' or their sources' (strih's OBS off took
+            // both of stream's, #259).
+            None => return None,
         }
     }
     let inputs: Vec<&api::VideoConn> = r
@@ -1131,7 +1135,11 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) -> bool {
     });
     for c in v.drawn().chain(sound) {
         let (still, lost) = (format!("still:{}", c.id), format!("lost:{}", c.id));
-        if let Some(g) = gone.iter().find(|g| g.line(c)) {
+        if let Some(g) = gone
+            .iter()
+            .find(|g| g.line(c))
+            .or_else(|| taken(c, r, gone))
+        {
             look.insert(still, Verdict::Part(g.key.clone()));
             look.insert(lost, Verdict::Part(g.key.clone()));
             continue;
@@ -1211,6 +1219,24 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) -> bool {
     unstored
 }
 
+/// The box that is gone and took `c`, an input whose node names no source of
+/// it (an NDI one), with the others: `c` stands still, and so does every
+/// input of its box, each of a named source from a box that is gone (#259).
+fn taken<'a>(c: &api::VideoConn, r: &Reads, gone: &'a [Gone]) -> Option<&'a Gone> {
+    if !c.source.is_empty() || c.received != Some(0) {
+        return None;
+    }
+    let others = r.video.connections.iter().filter(|o| {
+        same(&o.node, &c.node) && o.direction == "in" && o.kind != "dante" && !o.source.is_empty()
+    });
+    let mut whose = None;
+    for o in others {
+        let g = gone.iter().find(|g| g.line(o))?;
+        whose = whose.or(Some(g));
+    }
+    whose
+}
+
 /// How long a read of now may wait for its row, s: a slow round of the
 /// video reader is half a minute.
 const ROW_WAITS_S: i64 = 60;
@@ -1274,7 +1300,7 @@ fn clocks(r: &Reads, look: &mut Look) {
         format!("{kind}:{node}")
     };
     // Only what is read now: a node silent or whose reader stands still
-    // says nothing.
+    // says nothing. One that refuses says so now, however old its answer.
     let heard = api::Clocks {
         now: r.clocks.now,
         nodes: r.clocks.nodes.clone(),
@@ -1282,7 +1308,7 @@ fn clocks(r: &Reads, look: &mut Look) {
             .clocks
             .services
             .iter()
-            .filter(|n| n.error.is_none() && secs(n.age_s) <= STUCK)
+            .filter(|n| n.stopped() || (n.error.is_none() && secs(n.age_s) <= STUCK))
             .cloned()
             .collect(),
     };
@@ -1367,8 +1393,10 @@ fn no_longer(key: &str, entries: &[Entry], r: &Reads) -> Option<&'static str> {
             .then_some("no longer asked"),
         "clock-service" => match r.clocks.services.iter().find(|n| n.node == name) {
             None => (r.ran >= START).then_some("no longer asked"),
-            Some(n) => (n.may_be_off && n.error.as_deref().is_some_and(|e| e != svc::NOT_ASKED))
-                .then_some("not there"),
+            Some(n) => (n.may_be_off
+                && !n.stopped()
+                && n.error.as_deref().is_some_and(|e| e != svc::NOT_ASKED))
+            .then_some("not there"),
         },
         _ => None,
     }

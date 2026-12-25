@@ -1256,6 +1256,11 @@ impl DsyncNode {
         self.error.as_deref().is_some_and(service::no_host) && self.lasting().0 == "bad"
     }
 
+    /// Its PC runs and dsync does not ([`service::refused`], #259).
+    pub fn stopped(&self) -> bool {
+        self.error.as_deref().is_some_and(service::refused)
+    }
+
     /// `ok`, `warn` or `bad`, and why, from what the node says and dsync's
     /// own alarm line; `none` for a travelling node that is away.
     pub fn health(&self) -> (&'static str, String) {
@@ -1266,6 +1271,9 @@ impl DsyncNode {
                     "its status is schema {n}, newer than this dcontroller reads ({DSYNC_SCHEMA}): update dcontroller"
                 ),
             );
+        }
+        if self.stopped() {
+            return ("bad", "dsync does not run".to_owned());
         }
         if self.error.is_some() && self.may_be_off {
             return (

@@ -266,7 +266,7 @@ impl ureq::Resolver for Names {
 
 /// The HTTP client of the reader.
 fn agent_with(names: Names) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    crate::noanswer::agent()
         .timeout(WAIT)
         .resolver(names)
         .build()
@@ -313,7 +313,8 @@ pub fn take(
 /// three rounds with every one of `nodes` silent, asked one after another.
 /// Less, and a rig that is off as a whole would start every count anew.
 fn gap(nodes: usize) -> Duration {
-    let waits = WAIT.saturating_mul(u32::try_from(nodes).unwrap_or(u32::MAX));
+    let waits =
+        crate::noanswer::CONNECT_WAIT.saturating_mul(u32::try_from(nodes).unwrap_or(u32::MAX));
     READ_EVERY.saturating_add(waits).saturating_mul(3)
 }
 
@@ -619,9 +620,9 @@ mod tests {
 
     #[test]
     fn a_rig_off_as_a_whole_is_still_counted_from_read_to_read() {
-        // Every node silent: a round takes a wait each.
+        // Every node silent: a round takes a wait for a connection each.
         for n in [1, 8, 20] {
-            let round = READ_EVERY + WAIT * n;
+            let round = READ_EVERY + crate::noanswer::CONNECT_WAIT * n;
             assert!(gap(n as usize) >= round * 2, "{n} nodes");
         }
     }

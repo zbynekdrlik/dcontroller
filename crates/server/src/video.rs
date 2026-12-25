@@ -963,7 +963,7 @@ fn run(
     history: &crate::history::Store,
     stop: &AtomicBool,
 ) {
-    let agent = ureq::AgentBuilder::new().timeout(WAIT).build();
+    let agent = crate::noanswer::agent().timeout(WAIT).build();
     let mut listed: Vec<Listed> = Vec::new();
     let mut discovered: Option<Instant> = None;
     let mut counters: HashMap<String, Counters> = HashMap::new();
