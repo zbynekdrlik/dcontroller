@@ -110,10 +110,12 @@ pub fn framed(g: &Graph, i: usize) -> Option<usize> {
 }
 
 /// A leg drawn as no line (#280): to its own box inside its service's
-/// frame, or to the Dante device that stands under its service.
+/// frame, or to the Dante device that stands under its service. One to the
+/// box of another service's leg (what it takes of its output, #329) is a
+/// line.
 pub fn hidden_leg(g: &Graph, e: &super::super::Edge) -> bool {
     e.leg.is_some()
-        && (framed(g, e.to).is_some()
+        && ((framed(g, e.to).is_some() && g.nodes[e.to].of == Some(e.from))
             || (matches!(g.nodes[e.to].kind, NodeKind::Device | NodeKind::Missing)
                 && machine_of(g, e.to).is_some()
                 && machine_of(g, e.to) == machine_of(g, e.from)
@@ -125,7 +127,8 @@ pub fn hidden_leg(g: &Graph, e: &super::super::Edge) -> bool {
 /// in every view): each Dante device's service (`Node.lead`), each
 /// service's lines about its legs to other boxes and each device's about
 /// its service's legs into it in trouble (`Node.leg_lines`), each leg's
-/// own box's leg and worst state (`Node.leg`).
+/// own box's leg and worst state (`Node.leg`; its service's own legs, never
+/// those of a service that takes its output).
 pub fn settle(g: &mut Graph) {
     for i in 0..g.nodes.len() {
         g.nodes[i].lead = None;
@@ -137,7 +140,7 @@ pub fn settle(g: &mut Graph) {
             let legs: Vec<&super::super::Edge> = g
                 .edges
                 .iter()
-                .filter(|e| e.leg.is_some() && e.to == i)
+                .filter(|e| e.leg.is_some() && e.to == i && g.nodes[i].of == Some(e.from))
                 .collect();
             let worst = legs.iter().map(|e| e.state).max();
             g.nodes[i].leg = legs.first().zip(worst).map(|(e, w)| (e.sel.clone(), w));
