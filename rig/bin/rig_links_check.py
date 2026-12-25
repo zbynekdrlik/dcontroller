@@ -25,6 +25,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -37,12 +38,15 @@ import vswitcher  # noqa: E402
 HERE = Path(os.environ.get("RIG_MEDIABOX_SCRIPTS") or Path(__file__).resolve().parent).resolve()
 # The pins that count are camera-box main's, read live; HERE's are the fallback (dcontroller#259 step 4)
 PINS_URL = "https://raw.githubusercontent.com/zbynekdrlik/camera-box/main/scripts"
-PINS_TIMEOUT_S = 4         # for each of the five files; the first that does not read ends the live read
+PINS_TIMEOUT_S = 4         # for each of the six files; the first that does not read ends the live read
 PIN_FILES = {"obs": ("obs-release.pin", r"^OBS_RELEASE_TAG=(\S+)"),
              "dsync": ("dantesync-version-gate.sh", r"DANTESYNC_VERSION_PIN:-([0-9.]+)\}"),
              "vcapture": ("capture-release.pin", r"^CAPTURE_RELEASE_TAG=(\S+)"),
              "intercom-cambox": ("cambox-intercom-release.pin", r"^INTERCOM_CAMBOX_RELEASE_TAG=(\S+)"),
              "intercom-hub": ("intercom-release.pin", r"^INTERCOM_RELEASE_TAG=(\S+)")}
+# An app that has another pin on a strih that vswitcher cuts (camera-box#1658). camera-box makes the two one again
+# later: a file that is not there means that the app's own pin counts
+VSWITCHER_PIN_FILES = {"intercom-hub": ("intercom-vswitcher-release.pin", r"^INTERCOM_RELEASE_TAG=(\S+)")}
 CAMERA_HOST = 60           # camN is .6N on the cameras' net
 FPS = 30
 MIN_FRAMES = 0.98          # of the expected pictures over the window (two reads are never exactly the window apart)
@@ -118,10 +122,17 @@ def _sound(side, a, b, fails):
             fails.append(f"{side} sound: {d} {what}")
 
 
+def _beside_vswitcher(app):
+    """The name of APP's pin on a strih that vswitcher cuts."""
+    return f"{app} beside {vswitcher.APP}"
+
+
 def _versions(label, side, pins, want, fails):
     got, stopped = side.get("versions"), side.get("stopped") or {}
     for app in want:
         v, pin = (got or {}).get(app), pins.get(app)
+        if cuts(side) == vswitcher.APP:
+            pin = pins.get(_beside_vswitcher(app), pin)
         if app in stopped:
             fails.append(f"{label} {app}: not running ({stopped[app]})")
         elif not v:
@@ -185,12 +196,21 @@ def _pin_text(path):
 
 
 def _pins_of(text_of):
-    found = {}
-    for app, (path, pattern) in PIN_FILES.items():
+    def tag(app, path, pattern):
         m = re.search(pattern, text_of(path), re.MULTILINE)
         if not m:
             raise ValueError(f"{path} names no version of {app}")
-        found[app] = m.group(1)
+        return m.group(1)
+
+    found = {app: tag(app, *of) for app, of in PIN_FILES.items()}
+    for app, of in VSWITCHER_PIN_FILES.items():
+        try:
+            found[_beside_vswitcher(app)] = tag(app, *of)
+        except FileNotFoundError:
+            continue
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
     return found
 
 
