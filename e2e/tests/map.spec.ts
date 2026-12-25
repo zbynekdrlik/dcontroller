@@ -1148,6 +1148,22 @@ test("a box says the name it answers to and its address, a service its page, and
   await opened.close();
   await expect(page).toHaveURL(/#map$/);
 
+  // A drawing replaced between the press and the release (a new read came)
+  // costs no click: what was pressed is chosen, and a press beside is none.
+  const redraw = () => map.evaluate((el) => void (el.innerHTML = el.innerHTML));
+  const at = (await box.locator("rect").first().boundingBox())!;
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height - 3);
+  await page.mouse.down();
+  await redraw();
+  await page.mouse.up();
+  await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
+  const wrap = (await map.boundingBox())!;
+  await page.mouse.move(wrap.x + 4, wrap.y + 4);
+  await page.mouse.down();
+  await redraw();
+  await page.mouse.up();
+  await expect(page).toHaveURL(/#map$/);
+
   // The ways to it when the published name fails (owner, 25.12.2026: "to
   // potrebujem len v 0.1% situacii"): in the chosen box's closed Details.
   const ways = page.getByTestId("map-ways");
