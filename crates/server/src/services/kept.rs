@@ -90,7 +90,7 @@ mod tests {
             Some("songplayer".to_owned()),
             Some("2.1.0".to_owned()),
             "songs-snv".to_owned(),
-            vec!["10.77.9.26".to_owned(), "10.77.7.26".to_owned()],
+            vec!["10.77.7.26".to_owned(), "10.77.9.26".to_owned()],
         );
         let s = first(&again);
         assert_eq!(who(&s), songs_snv);
@@ -146,5 +146,21 @@ mod tests {
                 .unwrap()
                 .contains("songs-snv")
         );
+    }
+
+    #[test]
+    fn a_file_not_written_is_written_with_the_next_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        // Its directory cannot be made: a file has its name.
+        std::fs::write(&state, "").unwrap();
+        let (at, f) = serve();
+        says(&f, songs("2.1.0", &[]));
+        let s = Services::new(std::slice::from_ref(&at)).kept_beside(&state.join("history.db"));
+        s.read_all();
+        std::fs::remove_file(&state).unwrap();
+        s.read_all();
+        let holds = std::fs::read_to_string(state.join("services-seen.json")).unwrap();
+        assert!(holds.contains("songs-snv"));
     }
 }

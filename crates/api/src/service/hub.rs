@@ -103,6 +103,10 @@ mod tests {
         for via in [None, Some("service"), Some("service_down")] {
             assert!(!past_hub(&device("10.77.7.107:4440", via), &[hub()]));
         }
+        // A hub known by its last word (#345), not asked yet.
+        let mut last = hub();
+        (last.error, last.age_s, last.health) = (Some(super::super::NOT_ASKED.into()), None, None);
+        assert!(!past_hub(&own, &[last]));
         // A PC without a hub: no service, a hub of another PC, another
         // service on its PC.
         assert!(!past_hub(&own, &[]));
