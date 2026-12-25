@@ -551,30 +551,47 @@ pub fn MapPage() -> impl IntoView {
             placed.with(|p| map::svg_with(g, p, chosen.as_ref(), &show))
         })
     };
-    // One click rule for every kind of box and line (#213): a click
-    // chooses what it is on (a line, its label, a box of any kind); the
-    // same thing again, or a click beside, lets go. The page never scrolls
-    // for it.
-    let click = move |ev: leptos::ev::MouseEvent| {
-        let Some(target) = ev
-            .target()
-            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-        else {
-            return;
-        };
-        // A service's page opens in a tab of its own and chooses nothing.
-        if target.closest("svg.map a").ok().flatten().is_some() {
-            return;
-        }
-        let picked = target
-            .closest("svg.map g.node, svg.map [data-edge]")
+    // What an element of the drawing is: the box or line it is part of.
+    let mark_at = |el: &web_sys::Element| {
+        el.closest("svg.map g.node, svg.map [data-edge]")
             .ok()
             .flatten()
             .and_then(|el| {
                 el.get_attribute("data-sel")
                     .or_else(|| el.get_attribute("data-edge"))
             })
-            .and_then(|hash| map::Sel::from_hash(&hash));
+            .and_then(|hash| map::Sel::from_hash(&hash))
+    };
+    let element = |t: Option<web_sys::EventTarget>| t?.dyn_into::<web_sys::Element>().ok();
+    // A service's page opens in a tab of its own and chooses nothing.
+    let on_page = |el: &web_sys::Element| el.closest("svg.map a").ok().flatten().is_some();
+    // What the button went down on. A read can replace the drawing before it
+    // comes up again; the browser's click is then on the frame around it.
+    let pressed = StoredValue::new_local(None::<(web_sys::Element, map::Sel)>);
+    let press = move |ev: leptos::ev::PointerEvent| {
+        pressed.set_value(element(ev.target()).filter(|t| !on_page(t)).and_then(|t| {
+            let sel = mark_at(&t)?;
+            Some((t, sel))
+        }));
+    };
+    // One click rule for every kind of box and line (#213): a click
+    // chooses what it is on (a line, its label, a box of any kind); the
+    // same thing again, or a click beside, lets go. The page never scrolls
+    // for it.
+    let click = move |ev: leptos::ev::MouseEvent| {
+        let Some(target) = element(ev.target()) else {
+            return;
+        };
+        if on_page(&target) {
+            return;
+        }
+        let picked = mark_at(&target).or_else(|| {
+            pressed.with_value(|p| {
+                p.as_ref()
+                    .filter(|(el, _)| !el.is_connected())
+                    .map(|(_, sel)| sel.clone())
+            })
+        });
         let now = m.chosen.get_untracked();
         let hash = match picked {
             Some(p) if now.as_ref().is_some_and(|c| c.same(&p)) => "#map".to_owned(),
@@ -847,7 +864,7 @@ pub fn MapPage() -> impl IntoView {
         </section>
         <section class="panel" data-testid="map-panel"
             style=move || if m.view.get() == MapView::Schema { "" } else { "display:none" }>
-            <div class="map-wrap" data-testid="map" data-use="1" data-drag="1" node_ref=map_ref on:click=click
+            <div class="map-wrap" data-testid="map" data-use="1" data-drag="1" node_ref=map_ref on:pointerdown=press on:click=click
                 on:pointerover=move |ev| point(&ev, ev.target())
                 on:pointerout=move |ev| point(&ev, ev.related_target())
                 on:pointerleave=move |ev| point(&ev, None)
