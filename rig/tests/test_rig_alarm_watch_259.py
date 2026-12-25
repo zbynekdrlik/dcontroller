@@ -641,6 +641,22 @@ def test_the_alarms_of_our_own_trial_wake_nobody_and_page_nobody(known):
     assert len(known.told()) == 2
 
 
+def test_an_alarm_of_a_trial_no_look_saw_before_the_rig_was_given_back_wakes_nobody(known):
+    """It began and ended between two looks, 30 s apart, and the lease was free at the second one."""
+    known.lease(held(ago=600))
+    known.look()
+    known.lease()
+    a = alarm(ago=70)
+    known.serve(ended=[dict(a, end=a["start"] + 15, reason="over")])
+    r = known.look()
+    assert (r.returncode, known.told()) == (0, []), r.stderr
+    # What begins once the rig is given back is an alarm like any other, also a short one.
+    b = alarm("clock:mixer", "dstack", ago=0)
+    known.serve(ended=[dict(b, end=b["start"] + 15, reason="over"), *known.docs["snv"]["ended"]])
+    known.look()
+    assert known.receivers() == ["dstack"]
+
+
 def test_a_trial_keeps_back_nothing_but_what_began_in_it_at_its_venue(known):
     told = alarm("clock:mixer", "dstack", ago=1200, words="mixer has no clock")
     known.start(told)

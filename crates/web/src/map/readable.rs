@@ -432,6 +432,31 @@ fn lines_of_two_sources_never_lie_over_each_other() {
 }
 
 #[test]
+fn a_box_sends_by_one_place_a_side_and_a_bundle_ends_in_one_arrow() {
+    // Also where one of the lines stays in its box's own column, which has
+    // no height of its own next to it (review of 25.12.2026).
+    for (rig, g) in rigs(400).iter().enumerate() {
+        let p = layout(g);
+        for (k, (e, geo)) in g.edges.iter().zip(&p.edges).enumerate() {
+            for (o, other) in g.edges.iter().zip(&p.edges).skip(k + 1) {
+                if e.from == e.to || o.from == o.to {
+                    continue;
+                }
+                let (at, to) = (pieces(&geo.d), pieces(&other.d));
+                let (a, b) = (at[0].0, to[0].0);
+                if e.from == o.from && a.0 == b.0 {
+                    assert_eq!(a.1, b.1, "rig {rig}: {} | {}", geo.d, other.d);
+                }
+                let (a, b) = (at.last().unwrap().1, to.last().unwrap().1);
+                if geo.bundle == other.bundle && e.to == o.to && a.0 == b.0 {
+                    assert_eq!(a.1, b.1, "rig {rig}: {} | {}", geo.d, other.d);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn every_line_ends_at_its_box_however_many_it_has() {
     // A box is as high as the side with the most lines needs.
     for (rig, g) in rigs(60).iter().enumerate() {
