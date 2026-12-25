@@ -116,10 +116,11 @@ def test_a_pin_file_with_a_bad_entry_is_refused(tmp_path, text, words):
 
 def test_the_repos_pins_name_the_bundle_and_the_probe_tools():
     pins = ra.load_pins()
-    assert set(pins) == {"mediabox-helpers", "probe-tools"}
+    assert set(pins) == {"mediabox-helpers", "probe-tools", "intercom-phone"}
     assert pins["mediabox-helpers"].url.endswith("/mediabox-helpers.tar.gz")
     assert pins["mediabox-helpers"].add == (), "the bundle has every file the rig tools read (since v1.8.42)"
     assert pins["probe-tools"].url.endswith("/vcapture-probe-tools-linux-amd64.tar.gz")
+    assert pins["intercom-phone"].url.endswith("/intercom-phone-linux-amd64.tar.gz")
 
 
 def test_the_tests_copies_are_the_pinned_bundles():
