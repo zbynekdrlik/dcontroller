@@ -166,6 +166,14 @@ mod tests {
         );
         // The name alone is said with its address.
         assert_eq!(lines(&a, "mbc.lan", ""), ["mbc.lan · 10.0.7.32"]);
+        // The DNS gives both its addresses one name: the control one is said
+        // with it, the Dante one on its own line.
+        let mut both = venue();
+        both.names.insert("10.0.7.22".into(), "cut.lan".into());
+        assert_eq!(
+            lines(&both, "cut.lan", "10.0.7.22"),
+            ["cut.lan · 10.0.9.22", "Dante 10.0.7.22"]
+        );
         // A device alone; one the venue has no name for.
         assert_eq!(lines(&a, "", "10.0.7.16"), ["rack.lan · 10.0.7.16"]);
         assert_eq!(lines(&a, "", "10.0.7.99"), ["10.0.7.99"]);
@@ -256,6 +264,86 @@ mod tests {
             super::super::layout(&g).nodes[0].h
         };
         assert!(p.nodes[0].h > bare + 2.0 * super::super::text::SMALL_H);
+    }
+
+    #[test]
+    fn a_program_that_is_a_video_node_of_its_pcs_name_has_its_page() {
+        use super::super::{Node, Program, State};
+        let mut g = rig();
+        // The OBS's box: the PC's name, the OBS service in it, its Dante
+        // device under it; the PC has a page of its own.
+        g.nodes[1] = Node {
+            of: Some(0),
+            program: Some(Program {
+                id: "10.0.9.22:8920".into(),
+                app: "obs".into(),
+                version: None,
+                health: State::Ok,
+                words: String::new(),
+            }),
+            ..Node::new("cut", NodeKind::Video, [String::new(), String::new()])
+        };
+        g.nodes[2] = Node {
+            of: Some(0),
+            lead: Some("cut".into()),
+            ..Node::new("cut-obs", NodeKind::Device, [String::new(), String::new()])
+        };
+        let ui = page("10.0.9.22:8920", "", "http://cut.lan:8920/");
+        let desk = page("cut", "Desk", "http://cut.lan/");
+        let a = Addresses {
+            pages: vec![ui.clone(), desk.clone()],
+            ..venue()
+        };
+        with(&mut g, &Devices::default(), &a);
+        assert_eq!(g.nodes[0].pages, std::slice::from_ref(&desk));
+        assert_eq!(g.nodes[1].pages, std::slice::from_ref(&ui));
+        assert_eq!(g.nodes[2].pages, [ui]);
+    }
+
+    #[test]
+    fn a_long_page_address_stays_inside_its_box_whole() {
+        let mut g = rig();
+        let long = "https://companion.example.org:8000/tablet/stage/left";
+        let a = Addresses {
+            pages: vec![
+                page("cut", "Companion", long),
+                page("10.0.9.22:8920", "", long),
+                page("rack", "Companion", long),
+            ],
+            ..venue()
+        };
+        with(&mut g, &Devices::default(), &a);
+        let p = super::super::layout(&g);
+        let s = super::super::svg(&g, &p, None);
+        let room = super::super::BOX_W - 24.0;
+        // On the machine, its service's row, its program's row, the device.
+        let links: Vec<&str> = s.split("<a href=").skip(1).collect();
+        assert_eq!(links.len(), 4);
+        for l in links {
+            let l = &l[..l.find("</a>").unwrap()];
+            let lines: Vec<&str> = l
+                .split("<text ")
+                .skip(1)
+                .map(|t| &t[t.find('>').unwrap() + 1..t.find("</text>").unwrap()])
+                .collect();
+            for t in &lines {
+                let w = super::super::text::width(t, super::super::text::SMALL_PX);
+                assert!(w <= room, "{t}: {w}");
+            }
+            let whole = lines.concat().replace(" ·", "").replace(' ', "");
+            assert!(whole.ends_with(&long["https://".len()..]), "{lines:?}");
+        }
+        // And the box is as high as its lines.
+        let short = {
+            let mut g = rig();
+            let a = Addresses {
+                pages: vec![page("rack", "", "http://rack.lan/")],
+                ..venue()
+            };
+            with(&mut g, &Devices::default(), &a);
+            super::super::layout(&g).nodes[4].h
+        };
+        assert!(p.nodes[4].h > short, "{} {short}", p.nodes[4].h);
     }
 
     #[test]

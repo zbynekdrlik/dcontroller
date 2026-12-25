@@ -104,6 +104,12 @@ type Said = Arc<RwLock<Result<Vec<&'static str>, ResponseCode>>>;
 
 /// A DNS server on loopback and a resolver that asks only it.
 fn dns() -> (Said, TokioResolver) {
+    dns_that_refuses(None)
+}
+
+/// The same, in trouble whenever it is asked about `refused` (as its
+/// reverse zone names it).
+fn dns_that_refuses(refused: Option<&'static str>) -> (Said, TokioResolver) {
     let said: Said = Arc::new(RwLock::new(Ok(Vec::new())));
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = sock.local_addr().unwrap().port();
@@ -114,7 +120,11 @@ fn dns() -> (Said, TokioResolver) {
             let ask = Message::from_vec(&buf[..n]).unwrap();
             let q = ask.queries[0].clone();
             let mut a = ask.into_response();
+            let asked = q.name().to_ascii();
             match &*names.read().unwrap() {
+                _ if refused.is_some_and(|r| asked.starts_with(r)) => {
+                    a.metadata.response_code = ResponseCode::ServFail;
+                }
                 Ok(all) if all.is_empty() => a.metadata.response_code = ResponseCode::NXDomain,
                 Ok(all) => {
                     for n in all {
@@ -178,6 +188,20 @@ async fn a_name_is_read_kept_while_the_dns_is_down_and_dropped_when_it_goes() {
     a.read_names(&dns, &k, start + EVERY * 5).await;
     assert_eq!(names_of(&a, &k), named);
     assert_eq!(names_of(&a, &Known::default()), []);
+}
+
+#[tokio::test]
+async fn an_address_the_dns_is_in_trouble_with_leaves_the_others_their_names() {
+    let (said, dns) = dns_that_refuses(Some("1.7.0.10."));
+    let k = Known {
+        ips: ["10.0.7.1", "10.0.7.32"].map(|a| a.parse().unwrap()).into(),
+        ..Known::default()
+    };
+    let a = Addresses::default();
+    *said.write().unwrap() = Ok(vec!["mbc.lan."]);
+    a.read_names(&dns, &k, Instant::now()).await;
+    let named = [("10.0.7.32".to_owned(), "mbc.lan".to_owned())];
+    assert_eq!(names_of(&a, &k), named);
 }
 
 /// A web server on loopback that gives every ask `head` and a body.

@@ -360,6 +360,26 @@ mod tests {
     }
 
     #[test]
+    fn the_line_pointed_at_says_its_latency_whatever_box_is_chosen() {
+        // Pointing is how a latency is read (#345): the labels of a chosen
+        // box's lines never take the last room from it. Room for one label,
+        // which every line wants.
+        let g = dense(16, 5);
+        let mut p = layout(&g);
+        p.nodes = vec![r(0.0, 0.0, 600.0, 91.0), r(0.0, 109.0, 600.0, 4000.0)];
+        (p.width, p.height) = (600.0, 4000.0);
+        for e in &mut p.edges {
+            e.spots = at(300.0, 100.0, 60.0);
+        }
+        let chosen = Sel::Device { name: "d00".into() };
+        let of_it = |e: &Edge| [e.from, e.to].contains(&super::super::node_of(&g, "d00").unwrap());
+        let k = g.edges.iter().position(|e| !of_it(e)).unwrap();
+        let line = g.edges[k].sel.hash();
+        assert!(of(&g, &p, Some(&chosen), None, Some(&line))[k].is_some());
+        assert!(of(&g, &p, Some(&chosen), None, None)[k].is_none());
+    }
+
+    #[test]
     fn no_label_lies_over_a_places_name() {
         // SNV 25.12.2026: a trouble label over the boxes lay on "FOH1".
         let mut g = dense(16, 5);
