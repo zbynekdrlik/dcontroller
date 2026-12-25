@@ -137,7 +137,8 @@ pub fn now(s: &Service) -> (State, &'static str, String) {
 }
 
 /// One service's legs into the graph: a line from its box (`from`) to what
-/// each reaches, else to a small box of the leg's own under the service
+/// each reaches, else to the output of another service it takes
+/// ([`output`]), else to a small box of the leg's own under the service
 /// (one per name: two legs to one phone share it). Coloured by the leg's
 /// state ([`leg_state`]), an arrow per way; drawn like every other line,
 /// labelled with its latency when the service names it (#213) and no style
@@ -179,7 +180,8 @@ fn with_legs(
             }
             Drawn::Own => {}
         }
-        let (to, own) = match leg_target(g, services, from, &l.to) {
+        let to = leg_target(g, services, from, &l.to);
+        let (to, own) = match to.or_else(|| output(g, services, s, &l)) {
             Some(i) => (i, false),
             None if l.off => continue,
             None => (own_box(g, from, &l), true),
@@ -396,6 +398,27 @@ fn merge(e: &mut Edge, s: &Service, state: State, weak: Option<String>, l: &Link
     if !said.is_empty() {
         e.title.push_str(&format!(" · {who}: {}", said.join(" · ")));
     }
+}
+
+/// The output of another service that leg `l` of `s` takes (#329:
+/// SongPlayer's NDI program into vswitcher): what comes to one service
+/// (`up`) under the name and kind another sends it by (`down`) is one
+/// connection. The box of the sender's leg, made when missing.
+fn output(g: &mut Graph, services: &[Service], s: &Service, l: &Link) -> Option<usize> {
+    if l.arrows() != (true, false) {
+        return None;
+    }
+    let sent = |k: &Link| {
+        k.arrows() == (false, true)
+            && k.to.eq_ignore_ascii_case(&l.to)
+            && k.kind.eq_ignore_ascii_case(&l.kind)
+            && !k.off
+    };
+    let mut senders = services.iter().filter(|o| o.id != s.id);
+    let (sender, leg) =
+        senders.find_map(|o| Some((&o.id, o.links().into_iter().find(|k| sent(k))?)))?;
+    let from = map::service_node_of(g, sender)?;
+    Some(own_box(g, from, &leg))
 }
 
 /// The leg's own box under its service, made when missing.
