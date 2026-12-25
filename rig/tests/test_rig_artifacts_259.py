@@ -126,9 +126,9 @@ def test_the_tests_copies_are_the_pinned_bundles():
     """rig/tests/camera_box_copy/ stands in for the bundle's in the load's and the mode's tests (rig/bin/PROVENANCE.md):
     when pins.toml moves to another bundle, refresh the copies from it and their hashes here."""
     pins = ra.load_pins()
-    assert "/download/v1.8.42/" in pins["mediabox-helpers"].url
+    assert "/download/v2.1.0/" in pins["mediabox-helpers"].url
     copies = ROOT / "rig" / "tests" / "camera_box_copy"
-    for name, sha in (("camera-set.sh", "00ca6201289377b72d17a9a3f6251f85fb99771819c45f3c5bfd521ab82b12e2"),
+    for name, sha in (("camera-set.sh", "06f7c8a1779ab13c57e2cd6f79517148652dffe521dec5504c526eb98930b954"),
                       ("optical-chain-health.sh", "938c694ec087766db858b92b9801b52e6d6f4d7388148d0a0bc1bf653c953856"),
                       ("rig-mode-state.sh", "0abb320fd8595f9ec4ad37832e63acff8551531f7113f2dd35e0c01b914794fb")):
         assert _sha((copies / name).read_bytes()) == sha, name
