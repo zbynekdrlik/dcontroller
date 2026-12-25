@@ -22,6 +22,9 @@
 #   e2e_production_load_stop DIR  -> stops everything DIR/e2e-load.state records, writes DIR/e2e-load.txt
 #       (each generator's own totals) and prints it. Fail-open (rc 0) and idempotent.
 #
+# issue 1656: with vswitcher the phones' picture is in the call and the hub has no MJPEG. E2E_LOAD_PHONE_BIN = the
+# program `intercom-phone` of the intercom release: it then runs on the stream box in the place of phones.sh, and the
+# report has its line per phone (`phone=1 pictures=... skipped=... reconnects=...`).
 # Knobs: E2E_PRODUCTION_LOAD (1; 0 = off, a loud line that the run does not model the event),
 # PREFLIGHT_EXCLUDED_CAMS (cameras left out; dcontroller#259: none by name), E2E_LOAD_DISPLAY_CAMS, E2E_LOAD_PHONES (default: cameras minus monitors), E2E_LOAD_SETTLE_S (15).
 # Credentials: CAM_PW (cambox root), STREAM_USER / STREAM_PW, always through SSHPASS (never an argv).
@@ -125,6 +128,8 @@ e2e_production_load_start() {
   # fails the start by that line (owner 18.12.2026, PP).
   local mjpeg="${E2E_LOAD_MJPEG_URL:-http://${strih}:8790/interkom.mjpeg}"
   local panel="${E2E_LOAD_PANEL_URL:-http://${strih}:8770}"
+  local phone_bin="${E2E_LOAD_PHONE_BIN:-}" hub="${E2E_LOAD_HUB_URL:-http://${strih}:8790}" how="on the hub MJPEG"
+  local -a phone_cmd
   if [ "${E2E_PRODUCTION_LOAD:-1}" = 0 ]; then
     echo "[5/8 load] issue 1569: production load OFF (E2E_PRODUCTION_LOAD=0) -- this run does NOT model the event load"
     return 0
@@ -146,7 +151,12 @@ e2e_production_load_start() {
     echo "ERROR: [5/8 load] issue 1569: no ndi-recv-probe in $probe_dir -- the cambox monitors cannot be loaded" >&2
     return 1
   fi
-  echo "[5/8 load] issue 1569: the event load for ${secs}s -- cambox monitors on ${displays:-none} ('$src'), ${phones} phone(s) on the hub MJPEG (phones on ${mjpeg}), the shading panel + active shading over: ${cams} (panel ${panel})"
+  phone_cmd=(bash "$st_dir/e2e-load-phones.sh" "$phones" "$secs" "$mjpeg")
+  if [ -n "$phone_bin" ]; then
+    [ -x "$phone_bin" ] || { echo "ERROR: [5/8 load] no phone program at $phone_bin (issue 1656)" >&2; return 1; }
+    phone_cmd=("$st_dir/e2e-load-phone" --hub "$hub" --phones "$phones" --seconds "$secs"); how="in the call of the hub"; mjpeg="$hub"
+  fi
+  echo "[5/8 load] issue 1569: the event load for ${secs}s -- cambox monitors on ${displays:-none} ('$src'), ${phones} phone(s) ${how} (phones on ${mjpeg}), the shading panel + active shading over: ${cams} (panel ${panel})"
   : > "$state"
   for c in $displays; do
     ip="$(_e2e_load_cam_ip "$c")" || return 1
@@ -163,8 +173,12 @@ e2e_production_load_start() {
     _e2e_load_scp "${STREAM_PW:-}" "$_E2E_LOAD_LIB/../e2e-load/$c.sh" "${st_dest}:${st_dir}/e2e-load-$c.sh" \
       || { echo "ERROR: [5/8 load] could not copy the $c loop to the stream box" >&2; return 1; }
   done
+  if [ -n "$phone_bin" ] && [ "$phones" != 0 ]; then
+    _e2e_load_scp "${STREAM_PW:-}" "$phone_bin" "${st_dest}:${st_dir}/e2e-load-phone" \
+      || { echo "ERROR: [5/8 load] could not copy the phone program to the stream box" >&2; return 1; }
+  fi
   # shellcheck disable=SC2086  # the camera names are single words by construction (camera-set.sh)
-  { [ "$phones" = 0 ] || E2E_LOAD_RUNNER=background _e2e_load_start_text "$st_dir" phones "$secs" bash "$st_dir/e2e-load-phones.sh" "$phones" "$secs" "$mjpeg"
+  { [ "$phones" = 0 ] || E2E_LOAD_RUNNER=background _e2e_load_start_text "$st_dir" phones "$secs" "${phone_cmd[@]}"
     E2E_LOAD_RUNNER=background _e2e_load_start_text "$st_dir" shading "$secs" bash "$st_dir/e2e-load-shading.sh" "$secs" "$panel" $cams
   } | _e2e_load_ssh "${STREAM_PW:-}" "$st_dest" \
     || { echo "ERROR: [5/8 load] could not start the phone / shading loops on the stream box" >&2; return 1; }
@@ -205,7 +219,7 @@ e2e_production_load_stop() {
         out="$( { for n in phones shading; do
                     _e2e_load_kill_text "$st_dir/e2e-load-$n.pid"
                   done
-                  printf 'sleep 1; for n in phones shading; do grep -ah "^$n:" %q/e2e-load-$n.log 2>/dev/null; rm -f %q/e2e-load-$n.pid %q/e2e-load-$n.sh; done; true\n' "$st_dir" "$st_dir" "$st_dir"
+                  printf 'sleep 1; for n in phones shading; do grep -ahE "^($n:|phone=)" %q/e2e-load-$n.log 2>/dev/null; rm -f %q/e2e-load-$n.pid %q/e2e-load-$n.sh; done; rm -f %q/e2e-load-phone; true\n' "$st_dir" "$st_dir" "$st_dir" "$st_dir"
                 } | _e2e_load_ssh "${STREAM_PW:-}" "${STREAM_USER:-newlevel}@${name}" 2>&1)" || out="(no answer)"
         printf 'stream box %s:\n%s\n' "$name" "$out" >> "$report" ;;
     esac
