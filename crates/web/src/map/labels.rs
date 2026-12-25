@@ -328,8 +328,11 @@ mod tests {
     }
 
     #[test]
-    fn a_label_with_no_room_is_dropped_and_a_trouble_label_never() {
-        // Every place within reach of the spot is under one big box.
+    fn a_label_with_no_place_off_the_boxes_is_dropped_whatever_its_line() {
+        // Every place within reach of the spot is under one big box. A
+        // trouble label was drawn there all the same, cut by the box over it
+        // (SNV 25.12.2026, "no windo", #345): its line keeps its colour, the
+        // strip says the words.
         let wall = [r(0.0, 0.0, 600.0, 400.0)];
         let spots = [
             at(100.0, 200.0, 40.0),
@@ -343,7 +346,28 @@ mod tests {
             600.0,
             400.0,
         );
-        assert_eq!(kept, [None, Some(r(280.0, 191.0, 40.0, HEIGHT)), None]);
+        assert_eq!(kept, [None, None, None]);
+    }
+
+    #[test]
+    fn no_label_lies_over_a_places_name() {
+        // SNV 25.12.2026: a trouble label over the boxes lay on "FOH1".
+        let mut g = dense(16, 5);
+        g.places = (0..16)
+            .map(|i| (format!("d{i:02}"), format!("Place {}", i % 3)))
+            .collect();
+        let p = layout(&g);
+        assert_eq!(p.titles.len(), 3);
+        for n in &g.nodes {
+            for l in of(&g, &p, None, Some(&n.name), None).iter().flatten() {
+                for (x, name) in &p.titles {
+                    assert!(
+                        !l.hits(&r(*x, 10.0, 10.0 * name.len() as f64, 17.0)),
+                        "{l:?} on {name}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
