@@ -4619,6 +4619,22 @@ mod tests {
         d.absent[0].device = dev("obs-pc", 0, &[Some("gone")]);
         let g = build(&d, None, Span::H1);
         assert_eq!(g.nodes.iter().filter(|n| n.name == "gone").count(), 1);
+        // A name only a switched-off receiver still asks for is no device of
+        // the rig: no box and no line (owner, 25.12.2026: "neviem co tam robi
+        // toto foh-abl-yamaha-accelerator", a card renamed while the
+        // listening PC in another room was off).
+        d.absent[0].device = dev("obs-pc", 0, &[Some("old-card"), Some("player")]);
+        let g = build(&d, None, Span::H1);
+        assert!(node_of(&g, "old-card").is_none());
+        let pc = node_of(&g, "obs-pc").unwrap();
+        assert_eq!(g.edges.iter().filter(|e| e.to == pc).count(), 1);
+        // A receiver that is on and asks for it waits for a sound: it stays.
+        d.devices.push(dev("listener", 0, &[Some("old-card")]));
+        let g = build(&d, None, Span::H1);
+        assert!(node_of(&g, "old-card").is_some());
+        let pc = node_of(&g, "obs-pc").unwrap();
+        assert_eq!(g.edges.iter().filter(|e| e.to == pc).count(), 2);
+        d.devices.pop();
         // An absent device that is listed again is the listed one.
         d.absent[0].device.name = "player".into();
         let g = build(&d, None, Span::H1);
