@@ -77,7 +77,7 @@ class Record:
     done: bool = False       # the end was taken, too
     paged: bool = False
     gone: int | None = None  # since when the box does not list it
-    trial: bool = False      # it began in a trial that still ran when it was last looked at
+    trial: bool = False      # it began in our trial that still runs
 
     def due(self) -> bool:
         return not self.done and not self.trial and (self.to is None or self.end is not None)
@@ -92,6 +92,7 @@ class Venue:
     wrong: dict = field(default_factory=dict)   # {own key: since when}, before it is an alarm
     well: dict = field(default_factory=dict)    # {own key: since when it is good again}, before that is its end
     records: list = field(default_factory=list)
+    trial: int | None = None                    # since when our trial ran there, as the last look had it
 
 
 def new_venue(now: int, cursor: dict | None) -> Venue:
@@ -115,6 +116,7 @@ def restore(raw) -> Venue:
     """The venue `stored` wrote; ValueError, KeyError, TypeError or AttributeError when it does not read."""
     v = Venue(**dict(raw, cursor=cursor_of(raw["cursor"]), records=[Record(**r) for r in raw["records"]]))
     fine = (_is(v.since, int) and _is(v.production, str, None) and _is(v.blind, bool) and _is(v.wrong, dict)
+            and _is(v.trial, int, None)
             and _is(v.well, dict) and all(_is(t, int) for t in [*v.wrong.values(), *v.well.values()])
             and all(all(_is(x, str) for x in (r.source, r.key, r.words, r.last, r.project, r.reason))
                     and all(_is(x, int, None) for x in (r.start, r.end, r.gone))
@@ -276,17 +278,18 @@ def trial_since(doc, atoms) -> int | None:
     return min((int(t.timestamp()) for t in since if t is not None), default=None)
 
 
-def keep(v: Venue, since: int | None) -> list:
-    """Hold back what began in the trial that runs SINCE then (None: no trial). -> the alarms it made, as told by the
-    journal."""
-    kept = []
+def keep(v: Venue, since: int | None, heard: bool) -> list:
+    """Hold back what began in the trial that runs SINCE then (None: no trial). What is over at the first answer
+    (HEARD) after a trial was its own too: no look may have seen it. -> the alarms it made, for the journal."""
+    kept, began = [], v.trial if since is None else since
+    if heard or since is not None:
+        v.trial = since
     for r in v.records:
         if r.source != "box" or r.to is not None or r.done:
             continue
-        ours = since is not None and r.start >= since
         if r.end is None:
-            r.trial = ours
-        elif ours or r.trial:
+            r.trial = since is not None and r.start >= since
+        elif began is not None and r.start >= began:
             r.done = True
         if r.trial or r.done:
             kept.append(r)

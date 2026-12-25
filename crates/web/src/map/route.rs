@@ -525,9 +525,10 @@ impl Heights {
             .filter(move |p| cols[p.node] == c && p.side == side)
     }
 
-    /// No little steps: a port nearly level with where all its lines come
-    /// from or go to next (the other box, or the column they pass) moves
-    /// level with it, where the box and the gap have the room.
+    /// No little steps: a port nearly level with where all its lines across
+    /// come from or go to next (the other box, or the column they pass)
+    /// moves level with it, where the box and the gap have the room; its
+    /// lines within the column move along, a port is one place.
     fn straighten(
         &mut self,
         g: &Graph,
@@ -553,17 +554,20 @@ impl Heights {
             let mine: Vec<usize> = (0..g.edges.len())
                 .filter(|&k| {
                     sides[k].is_some_and(|s| {
-                        s.0 != s.1
-                            && ((out(k, s) && self.ends[k].0 == y)
-                                || (into(k, s) && self.ends[k].1 == y))
+                        (out(k, s) && self.ends[k].0 == y) || (into(k, s) && self.ends[k].1 == y)
                     })
                 })
                 .collect();
-            let next = |k: &usize| beside(&self.ends, *k, node);
-            let Some(to) = mine.first().map(next) else {
+            let across = || {
+                let far = mine
+                    .iter()
+                    .filter(|&&k| sides[k].is_some_and(|s| s.0 != s.1));
+                far.map(|&k| beside(&self.ends, k, node))
+            };
+            let Some(to) = across().next() else {
                 continue;
             };
-            let near = (to - y).abs() <= STEP && mine.iter().map(next).all(|n| n == to);
+            let near = (to - y).abs() <= STEP && across().all(|n| n == to);
             if to == y || !near || !self.free(i, to, cols, rects, passes) {
                 continue;
             }

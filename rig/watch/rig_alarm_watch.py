@@ -127,6 +127,7 @@ class Look:
 
     def __init__(self, path: str, venues: dict, rig: dict, now: int):
         self.path, self.venues, self.rig, self.now, self.ok = path, venues, rig, now, True
+        self.heard: set = set()  # the venues whose box answered this look
         self.links = {name: box.link() for name, box in rig.items()}
         self.until = time.monotonic() + SEND_BUDGET_S
 
@@ -148,6 +149,7 @@ class Look:
             else:
                 print(line, flush=True)
             return
+        self.heard.add(name)
         print(line, flush=True)
         try:
             decision.changed(v, box.get("/api/changes"), self.now)
@@ -163,7 +165,7 @@ class Look:
             print(f"the rig lease was not read, nothing is kept back: {type(exc).__name__}: {exc}", flush=True)
             since = {}
         for name, v in self.venues.items():
-            if kept := decision.keep(v, since.get(name)):
+            if kept := decision.keep(v, since.get(name), name in self.heard):
                 print(f"kept: a trial of the alarms made it: {_names([(name, r) for r in kept])}", flush=True)
 
     def send(self, to: str, items: list, why_not: dict) -> str:
