@@ -7,7 +7,7 @@
 use dcontroller_api::service::{Service, ServiceMachine};
 use dcontroller_api::{DeviceShow, MachineJoin, MapShow};
 
-use super::super::show::{self, Reveal};
+use super::super::show;
 use super::super::{
     Graph, Layer, Span, build, layout, machine_node_of, only, place_of, placed_as, placed_under,
     rows_of, svg, with_video,
@@ -87,7 +87,7 @@ fn drawn_in(g: &Graph, layer: Layer, name: &str) -> String {
             device: "foh-abl-yamaha-accelerator".into(),
             show: MapShow::Always,
         };
-        v = show::apply(&v, &[always], Reveal::default()).graph;
+        v = show::apply(&v, &[always], false).graph;
     }
     let s = svg(&v, &layout(&v), None);
     let at = s

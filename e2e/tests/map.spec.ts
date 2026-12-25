@@ -635,11 +635,11 @@ test("a device is dragged on the map: to a new place, into another place, up and
     await expect.poll(stored).toEqual([`${DEVICE}@Stage`]);
     await expect(map.locator(".col-title")).toHaveText(["Stage", "no place set"]);
     // On a rig with places, a device that is off and that nobody placed is
-    // left out (#345); its chip counts the two and draws them again.
-    const offline = page.getByTestId("map-reveal-offline");
-    await expect(offline).toHaveText("2 offline");
+    // left out (#345); the button counts the two and draws them too.
+    const hidden = page.getByTestId("map-hidden");
+    await expect(hidden).toHaveText("2 hidden");
     await expect(node(LOOSE)).toHaveCount(0);
-    await offline.click();
+    await hidden.click();
     await expect(node(LOOSE)).toHaveClass(/\bmissing\b/);
     await expect(node(ELSE)).toHaveClass(/\bmissing\b/);
     // A drag is not a click: no device was chosen.
@@ -670,7 +670,7 @@ test("a device is dragged on the map: to a new place, into another place, up and
     await page.reload();
     await expect(node(DEVICE)).toBeVisible({ timeout: 40_000 });
     await expect.poll(async () => (await box(node(BRIDGE))).y < (await box(node(DEVICE))).y).toBe(true);
-    await offline.click();
+    await hidden.click();
 
     // The places themselves: a place is taken by its name and put before
     // another. A second place first, by the field's route.
@@ -744,10 +744,10 @@ test("the box of a device that is not on the network is dragged to a place like 
   try {
     expect((await subscribe({ channel: "Mic", device: OFF })).status()).toBe(200);
     expect((await place(DEVICE, "Stage")).status()).toBe(200);
-    // Off and with no place on a rig that has them: drawn by its chip (#345).
-    const offline = page.getByTestId("map-reveal-offline");
-    await expect(offline).toHaveText("1 offline", { timeout: 40_000 });
-    await offline.click();
+    // Off and with no place on a rig that has them: drawn by the button (#345).
+    const hidden = page.getByTestId("map-hidden");
+    await expect(hidden).toHaveText("1 hidden", { timeout: 40_000 });
+    await hidden.click();
     await expect(node(OFF)).toHaveClass(/\bmissing\b/, { timeout: 40_000 });
     await expect(map.locator('[data-testid="map-area"][data-place="Stage"]')).toHaveCount(1, { timeout: 30_000 });
     // The pointer over the middle of its box is over the box.
@@ -1166,5 +1166,34 @@ test("a box says the name it answers to and its address, a service its page, and
   await clickBox(service);
   await expect.poll(hrefs, { timeout: 60_000 }).toEqual([`http://${known.names[ip]}:18790/`, `http://${ip}:18790/`]);
   await expect(service.getByTestId("map-page")).toHaveCount(0);
+  expect(msgs).toEqual([]);
+});
+
+// Owner, 25.12.2026 (#345): "neviem naco je ta duplicita ze nazov pc je
+// mbc-snv a hned pod tym je napisane mbc-snv.lan".
+test("a box that answers to its own name in the network says it once, as its title", async ({ page }) => {
+  test.setTimeout(90_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const devices = (await page.request.get("/api/devices").then((r) => r.json())).devices;
+  const ip = devices.find((d: any) => d.name === DEVICE).address.split(":")[0];
+  let name = `${DEVICE}.lan`;
+  await page.route("**/api/addresses", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.names[ip] = name;
+    await route.fulfill({ response, json });
+  });
+  await page.goto("/#map");
+  const box = page.getByTestId("map").locator(`[data-testid="map-node"][data-node="${DEVICE}"]`);
+  await expect(box.locator("text.name")).toHaveText([name], { timeout: 30_000 });
+  await expect(box.getByTestId("map-node-at")).toHaveText([ip]);
+  // Known by another name: both are said, on the page's next read.
+  name = "desk-e2e.lan";
+  await expect(box.locator("text.name")).toHaveText([DEVICE], { timeout: 30_000 });
+  await expect(box.getByTestId("map-node-at")).toHaveText([`${name} · ${ip}`]);
   expect(msgs).toEqual([]);
 });

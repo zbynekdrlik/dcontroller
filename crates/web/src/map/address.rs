@@ -62,8 +62,32 @@ pub fn with(g: &mut Graph, d: &Devices, a: &Addresses) {
             _ => (Vec::new(), page(n.service().unwrap_or(&n.name))),
         };
         let n = &mut g.nodes[i];
-        (n.at, n.pages) = (at, pages);
+        (n.title, n.at) = titled(&n.name, at);
+        n.pages = pages;
     }
+}
+
+/// The title a box takes from its address lines (owner, 25.12.2026: "preco
+/// rovno nazov pc nie je mbc-snv.lan"): the name it answers to, when that is
+/// its own name and the venue's domain, is said once, as the title.
+fn titled(name: &str, mut at: Vec<String>) -> (Option<String>, Vec<String>) {
+    let own = |t: &&str| {
+        t.split_once('.')
+            .is_some_and(|(host, _)| host.eq_ignore_ascii_case(name))
+    };
+    let title = at
+        .iter()
+        .flat_map(|l| l.split(" · "))
+        .find(own)
+        .map(str::to_owned);
+    if let Some(t) = &title {
+        for l in &mut at {
+            let rest: Vec<&str> = l.split(" · ").filter(|x| x != t).collect();
+            *l = rest.join(" · ");
+        }
+        at.retain(|l| !l.is_empty());
+    }
+    (title, at)
 }
 
 /// A page of a box and its ways inside the rig's network.
@@ -283,26 +307,31 @@ mod tests {
             ..Devices::default()
         };
         with(&mut g, &d, &a);
-        assert_eq!(g.nodes[0].at, ["cut.lan · 10.0.9.22", "Dante 10.0.7.22"]);
+        // The name it answers to is its own and the venue's domain: its
+        // title, not said again under it.
+        assert_eq!(g.nodes[0].title.as_deref(), Some("cut.lan"));
+        assert_eq!(g.nodes[0].at, ["10.0.9.22", "Dante 10.0.7.22"]);
         assert_eq!(g.nodes[0].pages, [desk]);
         assert_eq!(g.nodes[1].pages, std::slice::from_ref(&ui));
         // The Audio view has only the program's device: the same page.
         assert_eq!(g.nodes[2].pages, [ui]);
         // The PC's page is not said twice.
         assert_eq!(g.nodes[3].pages, []);
-        assert_eq!(g.nodes[4].at, ["rack.lan · 10.0.7.16"]);
+        assert_eq!(g.nodes[4].title.as_deref(), Some("rack.lan"));
+        assert_eq!(g.nodes[4].at, ["10.0.7.16"]);
         // Drawn: the address under the name, each page a link of its own,
         // everything inside its box.
         let p = super::super::layout(&g);
         let s = super::super::svg(&g, &p, None);
         for words in [
             r#"data-testid="map-node-at" x=""#,
-            ">cut.lan · 10.0.9.22</text>",
+            r#">cut.lan</text><text class="at" data-testid="map-node-at""#,
+            ">10.0.9.22</text>",
             ">Dante 10.0.7.22</text>",
             r#"<a href="http://cut.lan/" target="_blank" rel="noopener noreferrer""#,
             ">Desk · cut.lan</text>",
             ">cut.lan:8920</text>",
-            ">rack.lan · 10.0.7.16</text>",
+            r#">rack.lan</text><text class="at" data-testid="map-node-at""#,
         ] {
             assert!(s.contains(words), "{words}: {s}");
         }
@@ -313,6 +342,54 @@ mod tests {
             super::super::layout(&g).nodes[0].h
         };
         assert!(p.nodes[0].h > bare + 2.0 * super::super::text::SMALL_H);
+    }
+
+    /// Owner, 25.12.2026: "neviem naco je ta duplicita ze nazov pc je mbc-snv
+    /// a hned pod tym je napisane mbc-snv.lan".
+    #[test]
+    fn only_a_boxs_own_name_becomes_its_title() {
+        let at = |lines: &[&str]| lines.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        for (name, lines, title, left) in [
+            (
+                "mbc-snv",
+                at(&["mbc-snv.lan · 10.0.7.32"]),
+                Some("mbc-snv.lan"),
+                at(&["10.0.7.32"]),
+            ),
+            (
+                "MBC-snv",
+                at(&["mbc-snv.lan · 10.0.7.32"]),
+                Some("mbc-snv.lan"),
+                at(&["10.0.7.32"]),
+            ),
+            // Another name for the same box: both are said.
+            (
+                "mbc-snv",
+                at(&["mbc.lan · 10.0.7.32"]),
+                None,
+                at(&["mbc.lan · 10.0.7.32"]),
+            ),
+            (
+                "mbc",
+                at(&["mbc-snv.lan · 10.0.7.32"]),
+                None,
+                at(&["mbc-snv.lan · 10.0.7.32"]),
+            ),
+            // The name alone leaves no empty line.
+            (
+                "mbc-snv",
+                at(&["mbc-snv.lan"]),
+                Some("mbc-snv.lan"),
+                at(&[]),
+            ),
+            ("mbc-snv", at(&[]), None, at(&[])),
+        ] {
+            assert_eq!(
+                titled(name, lines),
+                (title.map(str::to_owned), left),
+                "{name}"
+            );
+        }
     }
 
     #[test]

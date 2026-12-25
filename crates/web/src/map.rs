@@ -361,6 +361,12 @@ pub struct Node {
     /// and its addresses, a line each; its web pages.
     pub at: Vec<String>,
     pub pages: Vec<dcontroller_api::Page>,
+    /// The name it answers to on the network when that is its own name with
+    /// the venue's domain (`strih-snv.lan`): the box's title, said once.
+    pub title: Option<String>,
+    /// Hidden by its setting and drawn because the page's "N hidden" is on
+    /// (`show::apply`): it stands out, the rest steps back.
+    pub shown_hidden: bool,
 }
 
 /// The rig service a video node's box is too ([`Node::program`]).
@@ -434,6 +440,8 @@ impl Node {
             ready: Vec::new(),
             at: Vec::new(),
             pages: Vec::new(),
+            title: None,
+            shown_hidden: false,
         }
     }
 }
@@ -2785,12 +2793,17 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     // The labels that fit, trouble first (#206).
     let kept = labels::of(g, p, chosen, hover, show.line.as_deref());
     let mut s = format!(
-        r#"<svg class="map{}{}{}{}{}" style="min-width:{:.0}px" viewBox="0 0 {:.0} {:.0}" role="img" aria-label="Devices and their connections">"#,
+        r#"<svg class="map{}{}{}{}{}{}" style="min-width:{:.0}px" viewBox="0 0 {:.0} {:.0}" role="img" aria-label="Devices and their connections">"#,
         if chosen.is_some() { " has-sel" } else { "" },
         if device.is_some() { " has-device" } else { "" },
         if dense { " dense" } else { "" },
         if show.problems { " problems" } else { "" },
         if hover.is_some() { " focus-on" } else { "" },
+        if g.nodes.iter().any(|n| n.shown_hidden) {
+            " shows-hidden"
+        } else {
+            ""
+        },
         p.least,
         p.width,
         p.height
@@ -2886,7 +2899,12 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
             _ => String::new(),
         };
         let look = format!(
-            "{class}{shade}{}{}{}{}{}",
+            "{class}{shade}{}{}{}{}{}{}",
+            if g.nodes[e.from].shown_hidden || g.nodes[e.to].shown_hidden {
+                " was-hidden"
+            } else {
+                ""
+            },
             if on(e) { " sel" } else { "" },
             if of(e) { " of" } else { "" },
             if pointed(e) { " focus" } else { "" },
