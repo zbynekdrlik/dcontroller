@@ -145,23 +145,61 @@ fn a_line_past_a_column_runs_between_its_boxes_never_behind_one() {
         .position(|e| e.from == rack && e.to == amp)
         .unwrap();
     let desks = ["desk-with-a-rather-long-name", "desk-b"].map(|n| p.nodes[at(&g, n)]);
-    // Straight across the column of the desks, at a height off both.
+    // Level across the column of the desks, at a height off both.
     let points: Vec<(f64, f64)> = p.edges[k]
         .d
         .split([' ', 'M', 'C', 'L'])
         .filter_map(|t| t.split_once(','))
         .map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))
         .collect();
+    let (left, right) = (desks[0].x, desks[0].x + BOX_W);
     let across: Vec<f64> = points
-        .iter()
-        .filter(|(x, _)| (*x - desks[0].x).abs() < 0.1 || (*x - desks[0].x - BOX_W).abs() < 0.1)
-        .map(|(_, y)| *y)
+        .windows(2)
+        .filter(|w| w[0].0 <= left && w[1].0 >= right && w[0].1 == w[1].1)
+        .map(|w| w[0].1)
         .collect();
-    assert_eq!(across.len(), 2, "{}", p.edges[k].d);
-    assert_eq!(across[0], across[1]);
+    assert_eq!(across.len(), 1, "{}", p.edges[k].d);
+    assert!(points.iter().all(|q| q.0 <= left || q.0 >= right));
     for r in desks {
         assert!(across[0] < r.y || across[0] > r.y + r.h, "{across:?} {r:?}");
     }
+}
+
+#[test]
+fn a_line_nearly_level_with_its_box_has_no_little_step() {
+    // SNV's Video, 25.12.2026: `cam3` → `strih-snv` passed the column
+    // between them 7 px beside its own box's height.
+    let boxes = [
+        ("aux", "Stage"),
+        ("cam", "Stage"),
+        ("top", "FOH"),
+        ("low", "FOH"),
+        ("obs", "Rack"),
+    ];
+    let d = Devices {
+        devices: vec![
+            dev("aux", 2, &[]),
+            dev("cam", 2, &[]),
+            dev("top", 2, &[]),
+            dev("low", 2, &[]),
+            dev("obs", 0, &[Some("cam")]),
+        ],
+        ..Devices::default()
+    };
+    let l = Links {
+        links: vec![sum("cam", "obs", 1000, 100, 0, 0)],
+        ..Links::default()
+    };
+    let mut g = build(&d, Some(&l), Span::H1);
+    g.places = boxes.map(|(n, p)| (n.into(), p.into())).to_vec();
+    let top = at(&g, "top");
+    g.nodes[top].badge = Some(("clock lost".into(), false));
+    let p = layout(&g);
+    let (a, b) = pieces(&p.edges[0].d)[0];
+    let r = p.nodes[at(&g, "cam")];
+    assert!(a.1 == b.1 && b.0 > p.nodes[top].x + BOX_W, "{a:?} {b:?}");
+    assert!(a.1 > r.y + 4.0 && a.1 < r.y + r.h - 4.0, "{a:?} {r:?}");
+    assert!(a.1 != ((r.mid_y()) / 12.0).round() * 12.0, "{a:?}");
 }
 
 #[test]
@@ -278,11 +316,9 @@ fn start(d: &str) -> (f64, f64) {
     (x.trim().parse().unwrap(), y.trim().parse().unwrap())
 }
 
-#[test]
-fn every_line_ends_at_its_box_however_many_it_has() {
-    // Boxes of one column joined by arcs, others from the columns beside
-    // it, at many latencies (each its own arrow): a box is as high as the
-    // side with the most of them needs.
+/// Rigs drawn at random (a fixed seed): up to 20 boxes in up to four
+/// places, joined at many latencies (each its own arrow), some in trouble.
+fn rigs(count: usize) -> Vec<Graph> {
     let mut seed = 7u64;
     let mut pick = |m: usize| {
         seed = seed
@@ -290,7 +326,7 @@ fn every_line_ends_at_its_box_however_many_it_has() {
             .wrapping_add(1_442_695_040_888_963_407);
         ((seed >> 33) as usize) % m
     };
-    for rig in 0..60 {
+    let mut rig = || {
         let n = 6 + pick(14);
         let names: Vec<String> = (0..n).map(|i| format!("dev{i}")).collect();
         let mut all = Vec::new();
@@ -320,7 +356,86 @@ fn every_line_ends_at_its_box_however_many_it_has() {
             .iter()
             .map(|x| (x.clone(), format!("P{}", pick(4))))
             .collect();
-        let p = layout(&g);
+        g
+    };
+    (0..count).map(|_| rig()).collect()
+}
+
+/// A path's level and upright pieces, its bends left out.
+fn pieces(d: &str) -> Vec<((f64, f64), (f64, f64))> {
+    let mut at = (0.0, 0.0);
+    let mut out = Vec::new();
+    for part in d
+        .split_inclusive(' ')
+        .collect::<String>()
+        .split(['M', 'L', 'C'])
+    {
+        let points: Vec<(f64, f64)> = part
+            .split_whitespace()
+            .filter_map(|t| t.split_once(','))
+            .map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap()))
+            .collect();
+        match points[..] {
+            [to] => {
+                out.push((at, to));
+                at = to;
+            }
+            [.., to] => at = to,
+            [] => {}
+        }
+    }
+    out.remove(0);
+    out
+}
+
+#[test]
+fn lines_of_two_sources_never_lie_over_each_other() {
+    // They cross, at a right angle, or end in one arrow: whose line it is
+    // can be followed with a finger.
+    for (rig, g) in rigs(60).iter().enumerate() {
+        let p = layout(g);
+        for (k, (e, geo)) in g.edges.iter().zip(&p.edges).enumerate() {
+            for (o, other) in g.edges.iter().zip(&p.edges).skip(k + 1) {
+                if e.from == o.from || e.from == e.to || o.from == o.to {
+                    continue;
+                }
+                for (a, b) in pieces(&geo.d) {
+                    assert!(a.0 == b.0 || a.1 == b.1, "rig {rig}: {}", geo.d);
+                    for (c, d) in pieces(&other.d) {
+                        let along = |a: f64, b: f64, c: f64, d: f64| {
+                            a.max(b).min(c.max(d)) - a.min(b).max(c.min(d))
+                        };
+                        let level = a.1 == b.1
+                            && c.1 == d.1
+                            && (a.1 - c.1).abs() < 3.0
+                            && along(a.0, b.0, c.0, d.0) > 1.0;
+                        let upright = a.0 == b.0
+                            && c.0 == d.0
+                            && (a.0 - c.0).abs() < 9.0
+                            && along(a.1, b.1, c.1, d.1) > 1.0;
+                        let one_arrow = geo.bundle == other.bundle && a.1 == c.1;
+                        assert!(
+                            !upright && (!level || one_arrow),
+                            "rig {rig}: {} → {} {} over {} → {} {}",
+                            g.nodes[e.from].name,
+                            g.nodes[e.to].name,
+                            geo.d,
+                            g.nodes[o.from].name,
+                            g.nodes[o.to].name,
+                            other.d
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_line_ends_at_its_box_however_many_it_has() {
+    // A box is as high as the side with the most lines needs.
+    for (rig, g) in rigs(60).iter().enumerate() {
+        let p = layout(g);
         for (e, geo) in g.edges.iter().zip(&p.edges) {
             if e.from == e.to {
                 continue;
