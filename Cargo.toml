@@ -3,6 +3,6 @@ resolver = "3"
 members = ["crates/api", "crates/buildver", "crates/server", "crates/web"]
 
 [workspace.package]
-version = "1.1.5"
+version = "1.1.6"
 edition = "2024"
 license = "GPL-3.0-or-later"
