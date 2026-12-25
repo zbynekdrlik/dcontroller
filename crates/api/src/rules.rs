@@ -211,9 +211,10 @@ impl Service {
 /// no usable time (its follower not locked, the PC's service it polls not
 /// locked or not answering it), and a service node that answers and says
 /// it is not locked, has dsync's own clock alarm on, or a phase error at
-/// dsync's line. A service node that does not answer is no lost lock (it
-/// may be off: the Clock page and its tile say so), so a travelling node
-/// that is away never alarms (one that answers does, like any); a device
+/// dsync's line. A service node whose PC refuses the ask has no clock
+/// either: dsync does not run there (#259). One that does not answer at all
+/// is no lost lock (its PC may be off: the Clock page and its tile say so),
+/// so a travelling node that is away never alarms; a device
 /// whose service poll has not run yet is not judged, and a node on a newer
 /// schema is not misread. A device's follower in holdover (no PTP heard)
 /// lost its lock once that lasts [`HOLDOVER_LOST_MS`]; before, it is listed
@@ -237,7 +238,8 @@ pub fn lost_clocks(c: &Clocks) -> Vec<LostClock<'_>> {
     let services = c.services.iter().filter_map(|n| {
         let newer = n.schema.is_some_and(|s| s > DSYNC_SCHEMA);
         let (state, why) = n.health();
-        (state == "bad" && n.error.is_none() && !newer).then_some(LostClock {
+        let told = n.error.is_none() || n.stopped();
+        (state == "bad" && told && !newer).then_some(LostClock {
             device: false,
             node: &n.node,
             why,
@@ -356,6 +358,47 @@ mod tests {
             lock_alarm(&c, label).unwrap(),
             "dsync clock lost its lock: mbc-snv (follower not locked), sp2 (dsync service: no reply), foh.lan (PTP not locked (mode ACQ)), far.lan (phase error 51.0 µs (dsync alarms at 50)), alarm.lan (clock alarm: holdover), trip (PTP not locked (mode LOCK))"
         );
+    }
+
+    /// #259, SNV 25.12.2026: cam5's dsync stopped for two minutes in a
+    /// production, and nothing said so: every camera may be off.
+    #[test]
+    fn a_dsync_that_does_not_run_on_a_pc_that_runs_is_a_trouble_of_any_node() {
+        let node = |may_be_off, error: &str| DsyncNode {
+            node: "10.77.9.65:8898".into(),
+            may_be_off,
+            error: Some(error.into()),
+            ptp_phase_locked: Some(true),
+            mode: Some("NANO".into()),
+            ..DsyncNode::default()
+        };
+        let refused = "Connection Failed: Connect error: Connection refused (os error 111)";
+        for may_be_off in [true, false] {
+            let n = node(may_be_off, refused);
+            assert_eq!(n.health(), ("bad", "dsync does not run".to_owned()));
+            assert!(n.ill() && !n.gone());
+            let c = Clocks {
+                services: vec![n],
+                ..Clocks::default()
+            };
+            assert_eq!(
+                lock_alarm(&c, label).as_deref(),
+                Some("dsync clock lost its lock: 10.77.9.65 (dsync does not run)")
+            );
+        }
+        // Off, or nobody can tell: as before.
+        for error in [
+            "Connection Failed: Connect error: No route to host (os error 113)",
+            "Connection Failed: Connect error: connection timed out",
+            "not asked yet",
+        ] {
+            assert_eq!(node(true, error).health().0, "none", "{error}");
+            let c = Clocks {
+                services: vec![node(true, error), node(false, error)],
+                ..Clocks::default()
+            };
+            assert_eq!(lost_clocks(&c).len(), 0, "{error}");
+        }
     }
 
     /// #345, SNV 21.-24.12.2026: 126 of 160 troubles of the dsync nodes

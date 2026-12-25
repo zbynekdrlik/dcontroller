@@ -59,3 +59,37 @@ test("a dsync clock that lost its lock is an alarm on every page, gone once it l
   await expect(page.getByTestId("dsync-alarm")).toHaveCount(0, { timeout: 15_000 });
   expect(msgs).toEqual([]);
 });
+
+// A PC that runs without its dsync refuses the ask at once (#259, trial of
+// 25.12.2026: cam5's stood two minutes and nothing said so), unlike one that
+// is silent (`DSYNC.down`).
+const run = (on: boolean) => fetch(`http://${DSYNC.up}/run?node=${DSYNC.old}&on=${on ? 1 : 0}`).then((r) => r.json());
+
+test("a dsync that does not run on a PC that runs is an alarm on every page, gone once it runs", async ({ page }) => {
+  test.setTimeout(240_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const alarm = page.getByTestId("dsync-alarm");
+  await page.goto("/#routing");
+  try {
+    await run(false);
+    await expect(alarm).toHaveText(`dsync clock lost its lock: ${DSYNC.old} (dsync does not run)`, { timeout: 120_000 });
+    await nav(page, "map");
+    const clock = page.getByTestId("map-tiles-top").getByTestId("tile-clock");
+    await expect(clock).toContainText(`dsync not running: ${DSYNC.old}`, { timeout: 30_000 });
+    await nav(page, "clock");
+    const node = page.locator(`[data-testid="dsync-service"][data-name="${DSYNC.old}"]`);
+    await expect(node).toHaveAttribute("data-state", "bad");
+    await expect(node.getByTestId("dsync-service-state")).toHaveText("dsync does not run");
+  } finally {
+    await run(true);
+  }
+  await expect(page.locator(`[data-testid="dsync-service"][data-name="${DSYNC.old}"]`)).toHaveAttribute("data-state", "ok", {
+    timeout: 30_000,
+  });
+  await expect(alarm).toHaveCount(0, { timeout: 15_000 });
+  expect(msgs).toEqual([]);
+});

@@ -766,3 +766,16 @@ fn a_silent_machine_service_is_not_asked_for_the_venue_as_well() {
     );
     assert_eq!(open.came.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn a_service_that_answers_no_connection_holds_its_ask_for_seconds_only() {
+    // 25.12.2026: a box whose packets were dropped was said silent after
+    // 118 s, each ask stood 30 s (the HTTP client's own wait).
+    let (at, _held) = crate::noanswer::black_hole();
+    let s = Services::new(&[]);
+    let t = Instant::now();
+    let said = send(&s.agent, "GET", &format!("http://{at}/"), WAIT, &[], None).unwrap_err();
+    let took = t.elapsed();
+    assert!(took >= Duration::from_millis(3500), "{took:?}: {said}");
+    assert!(took < Duration::from_secs(6), "{took:?}: {said}");
+}

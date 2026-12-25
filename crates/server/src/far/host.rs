@@ -88,7 +88,8 @@ impl ServerHost {
         ServerHost {
             // A fresh connection per ask: a pooled one the server reset
             // fails before anything is sent, which is no answer withheld.
-            agent: ureq::AgentBuilder::new()
+            // The server is on this box: it answers a connection at once.
+            agent: crate::noanswer::agent()
                 .timeout_connect(CONNECT_WAIT)
                 .timeout(wait)
                 .max_idle_connections(0)

@@ -217,7 +217,7 @@ pub fn pc_name(d: &Devices, node: &str) -> String {
 
 /// What is wrong with the rig's clock (#345), for the Map's strip: no Dante
 /// clock leader or several, devices that do not follow it, PCs whose dsync
-/// is not locked or does not answer for a minute (a device's own dsync
+/// is not locked, does not run or does not answer for a minute (a device's own dsync
 /// clock is its box's word), each as `pc` names it. A clock on its backup
 /// (NTP only, a fallback) still gives time: the Clock page says it, the
 /// Map does not. `None`: nothing.
@@ -258,7 +258,10 @@ pub fn trouble(
         pcs("dsync newer than dcontroller reads", &|n| {
             n.error.is_none() && newer(n)
         }),
-        pcs("dsync not answering", &|n| n.error.is_some()),
+        pcs("dsync not running", &DsyncNode::stopped),
+        pcs("dsync not answering", &|n| {
+            n.error.is_some() && !n.stopped()
+        }),
     ]
     .into_iter()
     .flatten()
@@ -402,6 +405,33 @@ mod tests {
             Some("laptop:8898")
         );
         assert_eq!(trouble(&[], Some(&c), &label), None);
+    }
+
+    #[test]
+    fn a_pc_that_runs_without_dsync_is_named_so_one_that_may_be_off_too() {
+        // cam5, 25.12.2026: its dsync stopped, the strip and the page said
+        // a travelling node was away (#259).
+        let c = Clocks {
+            services: vec![DsyncNode {
+                node: "cam5.lan:8898".into(),
+                may_be_off: true,
+                error: Some("Connect error: Connection refused (os error 111)".into()),
+                unwell_ms: Some(dcontroller_api::HELD_MS),
+                ..DsyncNode::default()
+            }],
+            ..Clocks::default()
+        };
+        assert_eq!(
+            trouble(&[], Some(&c), &label),
+            Some(("dsync not running: cam5.lan".to_owned(), "bad"))
+        );
+        assert_eq!(
+            service_summary(&c),
+            (
+                "0 of 1 service node locked · in trouble: cam5.lan:8898".to_owned(),
+                true
+            )
+        );
     }
 
     #[test]

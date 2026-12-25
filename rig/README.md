@@ -74,9 +74,9 @@ It starts with `systemctl --user enable --now rig-lease-watch.timer` after the i
 | the mDNS meter's starts and ends among `/api/changes` | `dstack` |
 
 - **Once**: one look sends one receiver one message, however much it has to say; nothing while an alarm lasts. One that is over before anybody was told is one line. A rig switched off after an event is no alarm.
-- **The pace** is shared with the lease watch (`~/.local/state/rig-watch/pace.json`, under a lock): together at most 3 tries per receiver in 10 minutes, half of what a session takes. A receiver that had its share: what is open goes to `dcontroller` now, what is over waits.
+- **The pace** is shared with the lease watch (`~/.local/state/rig-watch/pace.json`, under a lock): together at most 3 tries per receiver in 10 minutes, half of what a session takes. A receiver that had its share: what is open goes to `dcontroller` now, what is over waits. A message that only says what is over leaves the last of the three to a start, so it waits after two.
 - **The state**, `~/.local/state/rig-alarm-watch/state.json`, is written before each send; a lost one tells what is open once more, and what ended within the last 15 minutes.
-- **The journal** (`journalctl --user -u rig-alarm-watch`): one line per venue and look, one per delivery, one `ERROR` per cause and exit 1 while something is with nobody.
+- **The journal** (`journalctl --user -u rig-alarm-watch`): one line per venue and look, one per delivery, one `ERROR` per cause and exit 1 while something is with nobody (an end that only waits for its turn is a "waits for" line and no error).
 - **The owner's phone** is off. `RIG_ALARM_WATCH_PAGES="stream-box production clocks network"` (any of them) in a drop-in of the service (`systemctl --user edit rig-alarm-watch.service`, `[Service] Environment=…`) turns on the alarms that stop a production, each once, by `airuleset.py notify --dedup-key page:…`. Only once camera-box's own pager of the same failure is off: two pages for one fault are worse than one.
 
 It starts with `systemctl --user enable --now rig-alarm-watch.timer` after the install, and only after the old relay is off (`systemctl --user disable --now dcontroller-mdns-relay.timer`): its cursor is taken over once.
