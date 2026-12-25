@@ -853,7 +853,7 @@ fn obs_down(n: &api::VideoNode, app: &str, r: &Reads) -> Option<Down> {
         .map(|(_, s)| s);
     if let Some(s) = program {
         let how = match s.error.as_deref() {
-            Some(e) if e != svc::NOT_ASKED => Some("does not run"),
+            Some(e) if e != svc::NOT_ASKED => Some("does not answer"),
             None if s.off() && s.health.as_deref() != Some("bad") && secs(s.age_s) <= STUCK => {
                 Some("is off")
             }

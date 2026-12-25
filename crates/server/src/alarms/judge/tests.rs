@@ -915,7 +915,7 @@ fn a_strih_that_vswitcher_cuts_is_judged_as_an_obs_box_by_its_own_name() {
             Verdict::Wrong(w) => (w.words.as_str(), w.project.as_str()),
             _ => ("", ""),
         }),
-        Some(("vswitcher on strih-snv does not run", "vswitcher"))
+        Some(("vswitcher on strih-snv does not answer", "vswitcher"))
     );
     assert_eq!(
         part(&l, &format!("still:{LINE2}")),
@@ -1005,7 +1005,13 @@ fn an_obs_that_does_not_run_on_a_box_that_answers_is_the_boxs_one_alarm() {
     let l = look(&r);
     assert_eq!(
         wrongs(&l),
-        [("silent:strih-snv", "OBS on strih-snv does not run", "obs")]
+        [(
+            "silent:strih-snv",
+            // Its status is silent: OBS may be down or its whole box away
+            // (trial of 25.12.2026: "does not run" of an OBS that ran on).
+            "OBS on strih-snv does not answer",
+            "obs"
+        )]
     );
     for key in [
         &format!("still:{LINE2}"),

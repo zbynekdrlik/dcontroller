@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { DSYNC, nav, problem, root, run } from "../env";
+import { DSYNC, lineAt, nav, problem, root, run } from "../env";
 import { spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -367,7 +367,12 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   const good = states.filter((s) => s === "ok" || s === "unknown").length;
   expect(good).toBeGreaterThan(0);
   await expect(map.locator('[data-testid="map-edge"].quiet')).toHaveCount(good);
-  await expect(map.locator('[data-testid="map-edge"].quiet').first()).toHaveCSS("opacity", "0.1");
+  // They step back as one drawing (#345: one source's lines lie over each
+  // other, each faint by itself they would add up).
+  const back = map.locator("svg.map g.lines.far");
+  await expect(back).toHaveCSS("opacity", "0.1");
+  await expect(back.locator('[data-testid="map-edge"]')).toHaveCount(good);
+  await expect(back.locator('[data-testid="map-edge"].quiet')).toHaveCount(good);
   // Their labels step back with them (#206: a label is no longer inside its
   // line, it carries the line's look itself).
   {
@@ -378,22 +383,12 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
     // Pointing at a quiet line lights it and its label together, though
     // the label lies in its own layer: a point on the line that is its own.
     const hash = (await quiet.first().getAttribute("data-edge"))!;
-    const at = await map.locator(`[data-testid="map-edge"][data-edge="${hash}"] path.hit`).evaluate((p) => {
-      const path = p as SVGPathElement;
-      const m = path.getScreenCTM()!;
-      for (const t of [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8]) {
-        const q = path.getPointAtLength(path.getTotalLength() * t);
-        const [x, y] = [q.x * m.a + q.y * m.c + m.e, q.y * m.d + q.x * m.b + m.f];
-        if (document.elementFromPoint(x, y)?.closest("g.edge") === path.closest("g.edge")) return { x, y };
-      }
-      return null;
-    });
-    expect(at).not.toBeNull();
-    await page.mouse.move(at!.x, at!.y);
+    const at = await lineAt(map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`));
+    await page.mouse.move(at.x, at.y);
     const lit = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
     await expect(lit).toHaveClass(/\bhov\b/);
     await expect(lit).toHaveCSS("opacity", "1");
-    await expect(map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`)).toHaveCSS("opacity", "1");
+    await expect(back.locator(`[data-edge="${hash}"]`)).toHaveCount(0);
     await page.mouse.move(0, 0);
     await expect(lit).toHaveCSS("opacity", "0.1");
   }
@@ -423,7 +418,7 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   await page.mouse.move(0, 0);
   const lit = await map
     .locator('[data-testid="map-edge"].quiet')
-    .evaluateAll((es) => es.filter((e) => getComputedStyle(e).opacity !== "0.1").map((e) => e.getAttribute("data-edge")));
+    .evaluateAll((es) => es.filter((e) => getComputedStyle(e.closest("g.lines")!).opacity !== "0.1").map((e) => e.getAttribute("data-edge")));
   expect(lit).toEqual([]);
   await node(DEVICE).click();
   await expect(page).toHaveURL(/#map$/);

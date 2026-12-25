@@ -22,27 +22,22 @@ Every decision is one line in the journal. Exit 1 when the lease was not read, t
 report is with nobody or the owner's line was not changed.
 
 Environment (the defaults are dev1's; the tests set their own):
-  RIG_LEASE_WATCH_URL       the lease answer, default http://127.0.0.1:8890/rig-lease.json
   RIG_LEASE_WATCH_STATE     the state, default <user state dir>/rig-lease-watch/reported.json
-  the pace, the two commands and the checkout: rig_watch_common.py
+  the lease answer, the pace, the two commands and the checkout: rig_watch_common.py
 """
 from __future__ import annotations
 
 import dataclasses
 import http.client
-import json
 import os
 import sys
 import time
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ on sys.path)
 import rig_lease_watch_decision as decision  # noqa: E402
 import rig_lease_sidecar as rsc  # noqa: E402
 
-DEFAULT_URL = "http://127.0.0.1:8890/rig-lease.json"
-READ_TIMEOUT_S = 10
 OWNER_SLUG = "rig-lease-overdue"
 OWNER = "the owner"  # the tries of the owner's line are counted beside the receivers'
 
@@ -56,11 +51,6 @@ class State:
 
 def state_path() -> str:
     return common.state_file("RIG_LEASE_WATCH_STATE", "rig-lease-watch", "reported.json")
-
-
-def read_lease(url: str):
-    with urllib.request.urlopen(url, timeout=READ_TIMEOUT_S) as r:
-        return json.load(r)
 
 
 def load(path: str) -> State:
@@ -118,12 +108,12 @@ def to_the_owner(line: str, state: State, path: str, now: int) -> str:
 
 
 def main() -> int:
-    url, path, now = os.environ.get("RIG_LEASE_WATCH_URL") or DEFAULT_URL, state_path(), int(time.time())
+    path, now = state_path(), int(time.time())
     before = load(path)
     try:
-        decided = decision.decide(read_lease(url), before.taken)
+        decided = decision.decide(common.read_lease(), before.taken)
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        common.fail(f"the rig lease was not read from {url}: {type(exc).__name__}: {exc}")
+        common.fail(f"the rig lease was not read from {common.lease_url()}: {type(exc).__name__}: {exc}")
         return 1
     for line in decided.lines:
         print(line, flush=True)

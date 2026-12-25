@@ -392,7 +392,20 @@ svg.map :is(.edge, .lbl).unknown { color: var(--muted); }
 svg.map .edge path.line { fill: none; stroke: currentColor; stroke-width: 2.2; }
 /* The only dotted line: one not measured (#213); every other line solid. */
 svg.map .edge.unknown path.line { stroke-dasharray: 2 5; }
-svg.map .edge path.hit { fill: none; stroke: transparent; stroke-width: 18; }
+svg.map .edge path.hit { fill: none; stroke: transparent; stroke-width: 14; }
+/* Where a source's trunk branches (#345); lines that only cross have none. */
+svg.map .turn { pointer-events: none; }
+svg.map .turn.ok { fill: var(--ok); }
+svg.map .turn.warn { fill: var(--warn); }
+svg.map .turn.bad { fill: var(--bad); }
+svg.map .turn.unknown { fill: var(--muted); }
+/* What steps back while other lines are looked at (`map::Depth`): the lines
+   as one drawing, for those of one source lie over each other; each label by
+   itself. A label far back takes no click: it lies over every line (#206),
+   and the line seen under it must get it. */
+svg.map :is(.lines, .lbl).aside { opacity: 0.6; }
+svg.map :is(.lines, .lbl).far { opacity: 0.1; }
+svg.map .lbl.far { pointer-events: none; }
 svg.map marker.arrow.ok path { fill: var(--ok); }
 svg.map marker.arrow.warn path { fill: var(--warn); }
 svg.map marker.arrow.bad path { fill: var(--bad); }
@@ -405,8 +418,6 @@ svg.map .lbl text .trouble.warn { fill: var(--warn); }
 svg.map .lbl text .trouble.bad { fill: var(--bad); }
 svg.map .edge:is(:hover, .hov) path.line, svg.map .edge.sel path.line { stroke-width: 4.5; }
 svg.map .lbl.sel rect { fill: var(--surface-3); stroke-width: 2; }
-svg.map.has-sel :is(.edge, .lbl):not(.sel) { opacity: 0.6; }
-svg.map.has-sel :is(.edge, .lbl):not(.sel):is(:hover, .hov) { opacity: 1; }
 svg.map.has-sel .node.rel rect { stroke: var(--accent); }
 .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; font-size: 0.8rem; color: var(--muted); margin-top: 0.5rem; }
 .legend i { display: inline-block; width: 22px; height: 3px; vertical-align: middle; margin-right: 0.35rem; border-radius: 2px; }
@@ -426,15 +437,11 @@ svg.map.has-sel .node.rel rect { stroke: var(--accent); }
 .act:hover { border-color: var(--accent); }
 svg.map.dense .edge path.line { stroke-width: 1.6; }
 svg.map.dense .edge:is(:hover, .hov) path.line, svg.map.dense .edge.sel path.line { stroke-width: 4; }
-/* "Problems only" (#122): the good lines and the calm devices step back;
+/* "Problems only" (#122): the calm devices step back with the good lines;
    a pointed or chosen one comes back. */
-svg.map.problems :is(.edge, .lbl).quiet { opacity: 0.1; }
-svg.map.problems :is(.edge, .lbl).quiet:is(:hover, .hov), svg.map.problems :is(.edge, .lbl).quiet.sel { opacity: 1; }
 svg.map .node.calm { opacity: 0.3; }
 svg.map .node.calm:hover, svg.map .node.calm.sel, svg.map .node.calm.rel { opacity: 1; }
 /* A chosen device: only its connections and their other ends stay bright. */
-svg.map.has-device :is(.edge, .lbl):not(.of):not(.sel) { opacity: 0.1; }
-svg.map.has-device :is(.edge, .lbl).of { opacity: 1; }
 svg.map.has-device .node:not(.sel):not(.rel) { opacity: 0.3; }
 svg.map .area { fill: rgb(255 255 255 / 2.5%); stroke: var(--border); stroke-dasharray: 6 5; }
 /* A box being dragged (`drag.rs`): its name at the pointer, the place it
@@ -466,20 +473,9 @@ input.find { background: var(--surface); border: 1px solid var(--border); border
 input.find:focus { outline: none; border-color: var(--accent); }
 .seg.solo { border: 1px solid var(--border); background: var(--surface); }
 .seg.solo.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
-svg.map.focus-on :is(.edge, .lbl):not(.focus):not(.sel) { opacity: 0.12; }
-svg.map.focus-on :is(.edge, .lbl).focus { opacity: 1; }
 svg.map.focus-on .edge.focus path.line { stroke-width: 3.2; }
 svg.map .node.sel rect { stroke: var(--accent); stroke-width: 2.4; }
-svg.map.has-device :is(.edge, .lbl):not(.of) { opacity: 0.12; }
-svg.map.has-device :is(.edge, .lbl).of { opacity: 1; }
 svg.map.has-device .edge.of path.line { stroke-width: 3; }
-/* Problems only beats a chosen device: its good lines stay back too (owner 5.12). */
-svg.map.problems :is(.edge, .lbl).quiet:not(.sel):not(:hover):not(.hov) { opacity: 0.1; }
-/* A label stepped back takes no click: it lies over every line (#206), and
-   the line seen under it must get the click. (A pointed box's dimming needs
-   none: the pointer is on the box.) */
-svg.map.problems .lbl.quiet:not(.sel):not(.hov),
-svg.map.has-device .lbl:not(.of):not(.sel) { pointer-events: none; }
 table.grid tr.click { cursor: pointer; }
 /* The panel under the Map (#213: one layout for every choice). The page
    never scrolls by itself for a choice; the panel holds a window's height,

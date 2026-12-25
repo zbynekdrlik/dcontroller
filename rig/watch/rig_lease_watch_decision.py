@@ -109,7 +109,7 @@ def _hold(h: dict) -> Report:
     run, since, until = _run(h), h.get("acquired_at"), h.get("expected_release_at")
     parts = h.get("resources")
     parts = ", ".join(map(str, parts)) if isinstance(parts, list) else None
-    project = _project(h)
+    project = common.project_of(h)
     facts = (f"Rig lease overdue: {project or 'an unknown holder'} (run {h.get('run_id') or '?'}) holds "
              f"{parts or 'the whole rig'} since {_local(since)} (local time)")
     owner = f"{project or 'neznámy držiteľ'} drží {parts or 'celý rig'} od {_local(since)}, koniec "
@@ -134,7 +134,7 @@ def _ask(a: dict) -> Report:
     wants = "extend its hold of the rig to" if kind == "extend" else "hold the rig for"
     window = a.get("window")
     hours = f", only {window.split()[0]}" if isinstance(window, str) and window.strip() else ""
-    facts = (f"Rig lease ask: {_project(a) or 'an unknown project'} (run {a.get('run_id') or '?'}) wants to {wants} "
+    facts = (f"Rig lease ask: {common.project_of(a) or 'an unknown project'} (run {a.get('run_id') or '?'}) wants to {wants} "
              f"{_minutes(hold_s)} (refused {_local(at)} local time; without a booking it may hold it for "
              f"{_minutes(a.get('ceiling_s'))}{hours}).")
     asks = {GRANTER: "Please answer it: grant a booking (rig_lease_booking.py grant on dev1) or refuse it.",
@@ -149,11 +149,6 @@ def _messages(facts: str, entry: dict, asks: dict, where: str) -> tuple:
     reason = f'Its reason: "{entry["reason"]}".' if entry.get("reason") else "It gave no reason."
     look = f"Look at `{where}` in http://dev1:8890/rig-lease.json (the rig server)."
     return tuple((to, f"{facts} {reason} {do} {look}") for to, do in asks.items())
-
-
-def _project(entry: dict) -> str:
-    """The peer channel's name of the project behind ENTRY's repo (the same as the repo's), "" when it names none."""
-    return str(entry.get("repo") or "").rsplit("/", 1)[-1].strip()
 
 
 def _minutes(seconds) -> str:

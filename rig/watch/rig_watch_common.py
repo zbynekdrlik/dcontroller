@@ -7,6 +7,7 @@ so all watches TOGETHER ask one receiver at most TRIES times in 10 minutes: the 
 before each send. A try counts even when it failed: a hung session has taken the text and never says so.
 
 Environment (the defaults are dev1's; the tests set their own):
+  RIG_LEASE_WATCH_URL       the lease answer, default http://127.0.0.1:8890/rig-lease.json
   RIG_WATCH_PACE            the shared pace, default <user state dir>/rig-watch/pace.json
   RIG_PEER_CHANNEL          peer_channel.py, default ~/devel/airuleset/peer_channel.py
   RIG_AIRULESET             airuleset.py, default ~/devel/airuleset/airuleset.py
@@ -14,10 +15,12 @@ Environment (the defaults are dev1's; the tests set their own):
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -29,6 +32,8 @@ US = "dcontroller"
 TRIES, TRIES_WINDOW_S = 3, 600
 TOO_OFTEN = f"tried {TRIES} times in the last {TRIES_WINDOW_S // 60} minutes"
 KEPT = f"the last message in {TRIES_WINDOW_S // 60} minutes is a start's"
+LEASE_URL = "http://127.0.0.1:8890/rig-lease.json"
+READ_TIMEOUT_S = 10
 PEER_TIMEOUT_S = 30  # a hung session holds peer_channel.py for 12 s
 NOTIFY_TIMEOUT_S = 60
 
@@ -44,6 +49,20 @@ def path_of(variable: str, *default: str) -> str:
 def state_file(variable: str, *default: str) -> str:
     home = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
     return os.environ.get(variable) or os.path.join(home, *default)
+
+
+def lease_url() -> str:
+    return os.environ.get("RIG_LEASE_WATCH_URL") or LEASE_URL
+
+
+def read_lease():
+    with urllib.request.urlopen(lease_url(), timeout=READ_TIMEOUT_S) as r:
+        return json.load(r)
+
+
+def project_of(entry: dict) -> str:
+    """The peer channel's name of the project behind ENTRY's repo (the same as the repo's), "" when it names none."""
+    return str(entry.get("repo") or "").rsplit("/", 1)[-1].strip()
 
 
 def write_state(path: str, data: dict) -> None:
