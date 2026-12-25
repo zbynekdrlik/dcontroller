@@ -915,7 +915,7 @@ fn a_strih_that_vswitcher_cuts_is_judged_as_an_obs_box_by_its_own_name() {
             Verdict::Wrong(w) => (w.words.as_str(), w.project.as_str()),
             _ => ("", ""),
         }),
-        Some(("vswitcher on strih-snv does not run", "vswitcher"))
+        Some(("vswitcher on strih-snv does not answer", "vswitcher"))
     );
     assert_eq!(
         part(&l, &format!("still:{LINE2}")),
