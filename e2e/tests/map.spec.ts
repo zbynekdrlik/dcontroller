@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { DSYNC, FAR, NAMES, nav, pointAt, problem, root, run } from "../env";
+import { DSYNC, FAR, NAMES, clickBox, nav, pointAt, problem, root, run } from "../env";
 import { spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -825,7 +825,7 @@ test("a device switched off keeps its box on the map until it is forgotten", asy
     await expect(box).toContainText("not on the network");
     await expect(box).toContainText(/last seen (just now|\d+ min ago)/);
     await expect(box).toHaveAttribute("data-place", "Backstage");
-    await box.locator("rect").first().click({ force: true });
+    await clickBox(box);
     await expect(page).toHaveURL(new RegExp(`#map/device/${OFF}$`));
     const detail = page.getByTestId("map-dev-absent");
     await expect(detail).toContainText("Not on the network");

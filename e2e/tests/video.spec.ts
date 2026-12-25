@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { QUALITY, VIDEO, nav, pointAt, problem } from "../env";
+import { QUALITY, VIDEO, clickBox, nav, pointAt, problem } from "../env";
 
 // The video network on the Map (#124 phase 1): camera-box's node list and
 // nodes, stood in by global-setup.ts after its draft contract
@@ -397,7 +397,7 @@ test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its
   const obs = map.locator(`[data-testid="map-node"][data-node="${VIDEO.obs}"]`);
   await expect(obs).toBeVisible();
   await expect(obs.locator('[data-testid="map-node-out"]')).toHaveCount(0);
-  await obs.locator("rect").first().click({ force: true });
+  await clickBox(obs);
   await expect(page.getByTestId("map-title")).toHaveText(VIDEO.obs);
   const encoder = page.getByTestId("map-fig-encoder");
   await expect(encoder.locator(".k")).toHaveText(VIDEO.pgmInput);
@@ -430,7 +430,7 @@ test("a video node left out of the Map: its box and lines go, the Video view lis
     await expect(page.getByTestId("map-left-out")).toHaveCount(0);
 
     // Its panel (#213: the layout every box has), and the way off the Map.
-    await cam.locator("rect").first().click({ force: true });
+    await clickBox(cam);
     await expect(page.getByTestId("map-what")).toContainText("cambox");
     await expect(page.getByTestId("map-video-node")).toBeVisible();
     await page.getByTestId("map-leave-out").click();

@@ -65,6 +65,9 @@ fn the_cameras_of_a_strih_come_from_the_vswitcher_that_is_on_there() {
             "/api/v1/cameras" => r#"[{"camera": "cam2", "way": "jpeg-xs", "signal": "ok",
                 "received": 500, "damaged": 0, "lost": 0, "dropped": 0, "repeated": 0}]"#
                 .to_owned(),
+            "/api/v1/performance" => r#"{"cameras": [{"camera": "cam2", "reserveMs": 19,
+                "quality": {"bitsPerPixel": 6, "lowestInHour": 4}}]}"#
+                .to_owned(),
             _ => return None,
         })
     });
@@ -98,6 +101,7 @@ fn the_cameras_of_a_strih_come_from_the_vswitcher_that_is_on_there() {
     assert_eq!(seen[0].node, "strih-a");
     assert_eq!(seen[0].conn.id, "jxs:strih-a:JXS cam2 src");
     assert_eq!(seen[0].conn.frames_received.as_u64(), Some(500));
+    assert_eq!(seen[0].conn.bpp.as_f64(), Some(6.0));
 }
 
 #[test]
