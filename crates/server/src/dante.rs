@@ -793,7 +793,9 @@ impl State {
     }
 
     /// Replaces the RX channels of `device` (still listed with the same
-    /// records) with a fresh read, as after a change.
+    /// records) with a fresh read, as after a change. A subscription that
+    /// changed is watched as when an ordinary read finds it: its flow is
+    /// seldom up yet at the read-back (#368).
     pub fn set_rx(&mut self, device: &Device, rx: Vec<api::RxChannel>) {
         let Some(e) = self.devices.get_mut(&device.name.to_ascii_lowercase()) else {
             return;
@@ -801,8 +803,18 @@ impl State {
         if e.device != *device {
             return;
         }
-        if let Some(c) = e.channels.as_mut() {
-            c.rx = rx;
+        let Some(c) = e.channels.as_mut() else {
+            return;
+        };
+        let after = api::Channels {
+            tx: std::mem::take(&mut c.tx),
+            rx,
+        };
+        let moved = carriage::moved(Some(c), &after);
+        *c = after;
+        if !moved.is_empty() {
+            let me = device.name.clone();
+            self.watch(moved.into_iter().chain([me]), Instant::now());
         }
     }
 
@@ -1721,6 +1733,43 @@ mod tests {
         );
         assert_eq!(found.iter().filter(|c| c.kind == STATUS).count(), 1);
         assert_eq!(found[0].message, "stopped receiving: Unresolved");
+    }
+
+    /// #368: SNV, 25.12.2026: a channel set at 18:03:11 stood by 18:03:15
+    /// and said pending until its ordinary read at 18:03:31.
+    #[test]
+    fn a_read_back_after_our_own_change_has_both_ends_read_fast() {
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        let (band, mics, desk) = (dev("band", 7), dev("mics", 8), dev("desk", 9));
+        let now = Instant::now();
+        for d in [&band, &mics, &desk] {
+            s.apply(Change::Added(d.clone()));
+            let read = Read {
+                channels: rxs("connected", "Subscribed", (d == &band).then_some("mics")),
+                settings: None,
+                info: None,
+                clock: None,
+                network: None,
+                port_mode: None,
+                flows: None,
+            };
+            s.record(d, Ok(read), now, 1);
+        }
+        // Whatever the first reads had read fast is over.
+        for e in s.devices.values_mut() {
+            (e.watch_until, e.due) = (None, Some(now + REFRESH));
+        }
+        // Read back as it was: nothing starts, nothing to look at.
+        s.set_rx(&band, rxs("connected", "Subscribed", Some("mics")).rx);
+        assert!(s.due(Instant::now() + carriage::FAST).is_empty());
+
+        s.set_rx(&band, rxs("pending", "Unresolved", Some("desk")).rx);
+        let names = |due: Vec<Device>| due.into_iter().map(|d| d.name).collect::<Vec<_>>();
+        assert_eq!(
+            names(s.due(Instant::now() + carriage::FAST)),
+            ["band", "desk", "mics"],
+            "the receiver, the source it took and the one it left"
+        );
     }
 
     #[test]
