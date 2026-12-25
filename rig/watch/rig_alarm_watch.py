@@ -12,6 +12,9 @@ again at every look, within the pace. A message that only says what is over leav
 The state is written before the first send and after each one taken: a look killed in a send may tell that once more, it
 never swallows it.
 
+What dcontroller's own trial of the alarms makes is told to nobody (decision.keep, from the rig lease). A lease that
+does not read keeps nothing back; that it does not read is the lease watch's to say.
+
 The owner's phone (decision.PAGES, `airuleset.py notify --dedup-key page:...`) is off until RIG_ALARM_WATCH_PAGES names
 the kinds that may page.
 
@@ -26,7 +29,7 @@ Environment (the defaults are dev1's; the tests set their own):
   RIG_ALARM_WATCH_STATE       the state, default <user state dir>/rig-alarm-watch/state.json
   RIG_ALARM_WATCH_PAGES       the kinds that page the owner, split by spaces, default none
   RIG_ALARM_WATCH_OLD_CURSOR  the replaced relay's cursor, default <user state dir>/dcontroller/mdns-relay.json
-  the pace, the two commands and the checkout: rig_watch_common.py
+  the lease answer, the pace, the two commands and the checkout: rig_watch_common.py
 """
 from __future__ import annotations
 
@@ -45,6 +48,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "bin")]
 import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ on sys.path)
 import rig_alarm_watch_decision as decision  # noqa: E402
 import rig_http  # noqa: E402
+import rig_lease_resources as rlr  # noqa: E402
 import rig_lease_sidecar as rsc  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
@@ -67,6 +71,7 @@ def unreachable(exc: BaseException) -> bool:
 class Box:
     url: str             # its page
     address: str | None  # where it is dialled when its name leads elsewhere
+    lease: str           # its venue's group in the lease's table
 
     def get(self, path: str):
         return rig_http.get_json(self.url + path, READ_TIMEOUT_S, self.address)
@@ -92,7 +97,7 @@ def boxes() -> dict:
         url = facts["readiness_url"]
         if not url.endswith(READINESS):
             raise store.StoreError(f"{path}: [{name}] readiness_url does not end with {READINESS}")
-        out[name] = Box(url.removesuffix(READINESS), facts["readiness_address"])
+        out[name] = Box(url.removesuffix(READINESS), facts["readiness_address"], facts["lease"])
     return out
 
 
@@ -122,6 +127,7 @@ class Look:
 
     def __init__(self, path: str, venues: dict, rig: dict, now: int):
         self.path, self.venues, self.rig, self.now, self.ok = path, venues, rig, now, True
+        self.heard: set = set()  # the venues whose box answered this look
         self.links = {name: box.link() for name, box in rig.items()}
         self.until = time.monotonic() + SEND_BUDGET_S
 
@@ -143,11 +149,24 @@ class Look:
             else:
                 print(line, flush=True)
             return
+        self.heard.add(name)
         print(line, flush=True)
         try:
             decision.changed(v, box.get("/api/changes"), self.now)
         except NOT_READ as exc:
             self.fail(f"{name}: its changes were not read, the mDNS alarms wait: {type(exc).__name__}: {exc}")
+
+    def keep(self) -> None:
+        """Hold back what dcontroller's own trial made."""
+        try:
+            doc, table = common.read_lease(), rlr.load_table()
+            since = {name: decision.trial_since(doc, rlr.resolve([box.lease], table)) for name, box in self.rig.items()}
+        except NOT_READ as exc:
+            print(f"the rig lease was not read, nothing is kept back: {type(exc).__name__}: {exc}", flush=True)
+            since = {}
+        for name, v in self.venues.items():
+            if kept := decision.keep(v, since.get(name), name in self.heard):
+                print(f"kept: a trial of the alarms made it: {_names([(name, r) for r in kept])}", flush=True)
 
     def send(self, to: str, items: list, why_not: dict) -> str:
         """"" once TO took ITEMS as one message, else why it did not."""
@@ -231,6 +250,7 @@ def main() -> int:
         look.fail(f"RIG_ALARM_WATCH_PAGES: {exc}: nothing pages")
     for name in rig:
         look.read(name)
+    look.keep()
     try:
         look.save()
         if cursor:

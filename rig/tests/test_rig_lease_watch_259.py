@@ -675,6 +675,6 @@ def test_the_timer_runs_the_one_check_every_minute_and_only_it_is_enabled():
     assert "Unit" not in timer["Timer"], "a timer starts the service of its own name"
     assert service["Service"]["Type"] == "oneshot" and "Install" not in service
     # Every receiver there is today (the rig's three holders and dcontroller) hung, and notify as well.
-    worst = watch.READ_TIMEOUT_S + 4 * common.PEER_TIMEOUT_S + common.NOTIFY_TIMEOUT_S
+    worst = common.READ_TIMEOUT_S + 4 * common.PEER_TIMEOUT_S + common.NOTIFY_TIMEOUT_S
     assert int(service["Service"]["TimeoutStartSec"]) > worst
     assert service["Service"]["ExecStart"].endswith("/opt/rig-live/current/watch/rig_lease_watch.py")
