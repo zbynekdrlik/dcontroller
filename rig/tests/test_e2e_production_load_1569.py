@@ -354,6 +354,42 @@ def test_start_runs_every_generator_and_stop_ends_them(tmp_path):
     assert not (cam / "ndi-recv-probe").exists() and not (out / "e2e-load.state").exists()
 
 
+FAKE_PHONE = r"""#!/usr/bin/env bash
+echo "asked: $*" >&2
+trap 'echo "phone=1 pictures=300 skipped=0 longest_pause_ms=40 video_kbps=4000 lost_packets=0 packets=9 sound=9 reconnects=0"; exit 0' TERM
+while :; do sleep 0.2; done
+"""
+
+
+def test_a_hub_without_an_mjpeg_gets_the_phone_program(tmp_path):
+    """camera-box issue 1656: with vswitcher the phones' picture is in the call of the hub."""
+    env, probe_dir, _, st, out = _rig(tmp_path)
+    phone = tmp_path / "intercom-phone"
+    phone.write_text(FAKE_PHONE)
+    phone.chmod(0o755)
+    env.update(E2E_LOAD_DISPLAY_CAMS="none", E2E_LOAD_PHONES="1", E2E_LOAD_PHONE_BIN=str(phone),
+               E2E_LOAD_MJPEG_URL="http://127.0.0.1:1/interkom.mjpeg")
+    try:
+        r = _bash(CALLER, str(CAMSET), str(LIB), str(out), str(probe_dir), env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "1 phone(s) in the call of the hub (phones on http://127.0.0.9:8790)" in r.stdout, r.stdout
+        assert "asked: --hub http://127.0.0.9:8790 --phones 1 --seconds 120" in (st / "e2e-load-phones.log").read_text()
+        pid = _pid(st / "e2e-load-phones.pid")
+    finally:
+        stop = _bash('set -euo pipefail\n. "$1"\n. "$2"\ne2e_production_load_stop "$3"\n', str(CAMSET), str(LIB), str(out), env=env)
+    assert stop.returncode == 0 and _still_alive_after([pid], 15) == []
+    assert "phone=1 pictures=300 " in (out / "e2e-load.txt").read_text()
+    assert not (st / "e2e-load-phone").exists()
+
+
+def test_a_missing_phone_program_fails_before_touching_a_box(tmp_path):
+    env, probe_dir, _, _, out = _rig(tmp_path)
+    env["E2E_LOAD_PHONE_BIN"] = str(tmp_path / "nothing")
+    r = _bash(CALLER, str(CAMSET), str(LIB), str(out), str(probe_dir), env=env)
+    assert r.returncode == 1 and "no phone program at" in r.stderr, r.stdout + r.stderr
+    assert not (tmp_path / "ssh.log").exists()
+
+
 def test_only_the_cameras_the_caller_names_are_left_out_of_the_load(tmp_path):
     """dcontroller#259: in dcontroller's rig test cam2 films no QR, its cameraman watches like the others."""
     env, probe_dir, _, _, out = _rig(tmp_path)

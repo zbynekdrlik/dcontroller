@@ -24,8 +24,8 @@ below the test's. The steps of the test, in order, each one entry of the report 
                runs all the same (22.12.2026: stage TVs that were off hid what the rig loses). Not read = the end
   load         nothing starts while the stream PC may serve an event: its OBS streams or records, or is not read, or
                its restreamer has an event live (= an error). Then the event load (rig/lib/e2e-production-load.sh,
-               camera-box issue 1569), none on a camera that is not ready: cambox monitors on the intercom NDI, phones on the hub's MJPEG, the shading
-               panel with active shading
+               camera-box issue 1569), none on a camera that is not ready: cambox monitors on the intercom NDI,
+               phones on the hub's MJPEG or in its call, the shading panel with active shading
   grade        the stream PC read again the same way (rig/bin/obs_outputs.py, restreamer's status): in use = an error,
                the grade does not start and nothing of OBS is stopped. The test scene goes on program
                (rig/bin/obs_scene.py take; not possible = an error). Then rig/bin/rig_links_check.py
@@ -123,6 +123,7 @@ RESTREAMER = "restreamer on the stream PC"
 EVENT_IS_LIVE = f"{RESTREAMER} has an event live: the test's stream would go out: "
 RESTREAMER_PORT = 8910    # its rig-service status (contract v2), on every stream PC
 VCAPTURE_PORT = 8896  # a camera's video service
+HUB_PORT = 8790        # the intercom hub on the strih
 # The states of vcapture's monitor that receive the intercom's picture: the whole of it, or its four tiles under the
 # camera's own (the third layout, vstack#119).
 INTERCOM_SHOWN = ("receiving", "camera_info")
@@ -486,14 +487,17 @@ _FPS = re.compile(r"(?:=|rate:)\s*([0-9]+(?:\.[0-9]+)?)\s*fps")
 _WINDOWS = re.compile(r" windows=(\d+) empty=(\d+) first_empty_at=(\d+|-) last_read_ago=(\d+)$")  # the lib's _e2e_load_rates_text
 MONITOR_SILENT_S = 20  # the probe writes a read every 5 s; the stop waits up to 10 s for it to end
 _BYTES = re.compile(r"^phones: viewer (\d+) connections=(\d+) bytes=(\d+)")
+_IN_CALL = re.compile(r"^phone=(\d+) pictures=(\d+) .*\blongest_pause_ms=(\d+) .*\breconnects=(\d+)$")  # intercom-phone's line
+PHONE_FPS = 25  # of 30: camera-box's measure of a phone in the load (its scripts/vswitcher_e2e_judge.py)
 _SHADING = re.compile(r"^shading: previews=(\d+) preview_errors=(\d+) steps=(\d+) step_errors=(\d+)")
 _NO_STEP = re.compile(r"^shading: no step on (\S+): (.+)")
 _FAILED_ON = re.compile(r"^shading: (\d+) failed on (\S+)")
 
 
-def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ())) -> Step:
+def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()), secs: float = 0) -> Step:
     """The load's totals at its stop (the lib's e2e-load.txt): every monitor a frame rate above 0, every phone
-    viewer bytes above 0, the shading panel previews above 0, its active shading at least one step and none failed.
+    viewer bytes above 0, a phone in the hub's call its pictures over the SECS the load ran at least and one call for
+    all of them, the shading panel previews above 0, its active shading at least one step and none failed.
     A generator missing from the totals fails; each camera that got no step is named with its reason. WATCHED: the
     fails and notes of the cameramen's own monitors."""
     fails, notes = list(watched[0]), list(watched[1])
@@ -512,11 +516,20 @@ def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()
         else:
             notes.append(f"{cam} monitor: {m.group(1)} fps")
     viewers = {int(m.group(1)): int(m.group(3)) for m in map(_BYTES.match, lines) if m}
+    calls = {k: rest for k, *rest in ([int(x) for x in m.groups()] for m in map(_IN_CALL.match, lines) if m)}
     for k in range(1, phones + 1):
+        if k in calls:
+            pictures, _, again = calls[k]
+            if again or not pictures or pictures < PHONE_FPS * secs:
+                fails.append(f"phone {k} got {pictures} pictures in at least {secs:.0f} s, {again} reconnects")
+            continue
         got = viewers.get(k)
         if not got:
             fails.append(f"phone {k} got no picture: {'no line in the totals' if got is None else '0 bytes'}")
-    if phones:
+    if calls:
+        notes.append(f"{phones} phone(s) in the call: {', '.join(str(calls[k][0]) for k in sorted(calls))} pictures, "
+                     f"the longest pause {max(pause for _, pause, _ in calls.values())} ms")
+    elif phones:
         notes.append(f"{phones} phone(s): {sum(viewers.values())} bytes")
     m = next((m for m in map(_SHADING.match, lines) if m), None)
     if m is None or int(m.group(1)) == 0:
@@ -690,10 +703,10 @@ class RigTest:
                        "started": store.utc(ports.now()),
                        "ended": None, "verdict": None, "steps": []}
         self.test_camera = None  # the venue's test camera while the rig stands in TEST, else None
-        self.boxes, self.scripts, self.probe, self.work = None, None, None, None
+        self.boxes, self.scripts, self.probe, self.phone, self.work = None, None, None, None, None
         self.lease, self.lease_held, self.beater = None, False, None
         self.abort = threading.Event()
-        self.load_tried, self.load_started = False, ""
+        self.load_tried, self.load_started, self.load_since = False, "", None
         self.screens = ()  # the cameras whose cameraman has a monitor at the event
         self.watching = {}  # the monitors that are their own load: camera -> (frames presented, when) at its start
         self.unready = ()  # something the event needs was not ready: the verdict is fail, whatever the load gives
@@ -732,6 +745,7 @@ class RigTest:
         try:
             self.scripts = self.ports.artifact("mediabox-helpers") / "scripts"
             self.probe = self.ports.artifact("probe-tools")
+            self.phone = self.ports.artifact("intercom-phone") / "intercom-phone"
         except (rig_artifacts.ArtifactError, KeyError) as exc:
             return Step("prepare", False, [f"a pinned input is missing: {exc}"])
         lines += [TOOLS_ARE, f"mediabox helpers: {self.scripts}", f"probe tools: {self.probe}"]
@@ -744,6 +758,7 @@ class RigTest:
                      f"stream {b['stream']}")
         logins = {self.facts["cam_login"], self.facts["stream_login"]}
         for path, what in [(self.probe / "ndi-recv-probe", "ndi-recv-probe in the probe tools"),
+                           (self.phone, "the phone program"),
                            (self.scripts / "camera-set.sh", "camera-set.sh in the helper bundle"),
                            (self.scripts / "obs_phase2.py", "obs_phase2.py in the helper bundle"),
                            (self.scripts / "stream_dev_scene.py", "stream_dev_scene.py in the helper bundle"),
@@ -826,6 +841,18 @@ class RigTest:
                 stand_ins.append(cam)
         return {"E2E_LOAD_DISPLAY_CAMS": " ".join(stand_ins) or "none", "E2E_LOAD_PHONES": str(len(cams) - len(monitors))}
 
+    def _phones(self) -> dict:
+        """The lib's knob for how the phones watch: from version 2 on the strih's hub gives the picture in the call and
+        has no MJPEG (it stands beside vswitcher), so they are intercom-phone. A hub that does not answer leaves the
+        MJPEG's viewers, whose own first look says that there is no picture."""
+        url = f"http://{self.boxes['strih']}:{HUB_PORT}/api/state"
+        try:
+            major = int(str(self.ports.http_json(url, READ_TIMEOUT_S).get("version")).split(".")[0])
+        except (OSError, http.client.HTTPException, ValueError, AttributeError) as exc:
+            print(f"rig-test: the intercom hub's version was not read ({url}): {type(exc).__name__}: {exc}", file=sys.stderr)
+            return {}
+        return {"E2E_LOAD_PHONE_BIN": str(self.phone)} if major >= 2 else {}
+
     def _watched(self) -> tuple:
         """-> (fails, notes): what the monitors that were their own load showed since its start."""
         fails, notes = [], []
@@ -846,7 +873,7 @@ class RigTest:
 
     def _load_env(self) -> dict:
         b = self.boxes
-        return dict(os.environ, **self._viewers(), RIG_MEDIABOX_SCRIPTS=str(self.scripts), CAMERA_ACTIVE_SET=" ".join(b["cameras"]),
+        return dict(os.environ, **self._viewers(), **self._phones(), RIG_MEDIABOX_SCRIPTS=str(self.scripts), CAMERA_ACTIVE_SET=" ".join(b["cameras"]),
                     PREFLIGHT_EXCLUDED_CAMS=" ".join(self._without_load()), E2E_LOAD_INTERKOM_SOURCE=f"{b['ndi_prefix']} (interkom)",
                     RIG_TEST_CAMERA_NET=b["camera_net"])
 
@@ -870,7 +897,7 @@ class RigTest:
         except subprocess.TimeoutExpired:
             return Step("load", False, [f"the load's start did not end in {LOAD_TIMEOUT_S} s"]), False
         if r.rc == 0:
-            self.load_started = r.out
+            self.load_started, self.load_since = r.out, self.ports.monotonic()
             return Step("load", True, self._left_out() + _tail(r.out, 40)), False
         if r.rc == 2:
             return Step("load", False, _tail(r.out + r.err) + ["the load could not be started (rc 2: an input or a "
@@ -1179,6 +1206,7 @@ class RigTest:
         _CLEANING = True
         try:
             watched = self._watched() if self.load_started else ([], [])  # before the clean-up stops the load
+            ran = self.ports.monotonic() - self.load_since if self.load_started else 0
             cleaned = self.clean_up()
             ok = cleaned is None or self.add(cleaned).ok
             if self.load_started:
@@ -1188,7 +1216,7 @@ class RigTest:
                 except OSError as exc:
                     text = ""
                     print(f"rig-test: no load totals: {exc}", file=sys.stderr)
-                ok = self.add(load_totals(text, monitors, phones, watched)).ok and ok
+                ok = self.add(load_totals(text, monitors, phones, watched, ran)).ok and ok
             return ok
         except Exception as exc:  # noqa: BLE001 - the report still gets its verdict
             traceback.print_exc()

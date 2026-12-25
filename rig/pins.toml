@@ -13,3 +13,9 @@ sha256 = "ac7a97ab9ebbfbbf4920d908ca637ad0c0d4de69c7a1f8f598d2c42dd409b808"
 # vstack's measuring tools (vstack#72): ndi-recv-probe is the cambox monitors' NDI receive of the event load.
 url = "https://github.com/zbynekdrlik/vstack/releases/download/v2.0.4/vcapture-probe-tools-linux-amd64.tar.gz"
 sha256 = "ee6fc218241b9e45b8eb74fe329d189056ff06d511177336a2f6fbf7dff6e54b"
+
+[intercom-phone]
+# the crew's phones in the event load, for a strih whose intercom hub gives them the picture in the call (v2, beside
+# vswitcher; camera-box issue 1656). Its version need not be the hub's.
+url = "https://github.com/zbynekdrlik/intercom/releases/download/v2.0.4/intercom-phone-linux-amd64.tar.gz"
+sha256 = "cdcb8775e3759b0424c8b8e328895cd43c3d6e488df2764f6ae0906886fb5fa3"
