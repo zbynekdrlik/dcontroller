@@ -1064,8 +1064,11 @@ fn run(
                 grew
             });
             let read = match cuts {
-                Some(s) => ask(&agent, &vswitcher::url(s))
-                    .and_then(|b| vswitcher::read(&b, &l.name, s, &cameras, t)),
+                Some(s) => ask(&agent, &vswitcher::url(s)).and_then(|b| {
+                    // Without its quality a line goes on as it is.
+                    let quality = ask(&agent, &vswitcher::quality_url(s)).unwrap_or_default();
+                    vswitcher::read(&b, &quality, &l.name, s, &cameras, t)
+                }),
                 None => ask(&agent, &l.url).and_then(|b| parse_node(&b)),
             };
             let mut st = latest.write().unwrap_or_else(|e| e.into_inner());
