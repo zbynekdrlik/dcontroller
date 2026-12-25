@@ -5,8 +5,8 @@
 //! what is wrong. The line pointed at or chosen, and every line of the box
 //! pointed at or chosen, says its latency (a bridge its hold; a rig
 //! service's leg has none, #206) where it fits: on the canvas, off every
-//! box and off every label already kept; the lines in trouble go first and
-//! always keep theirs. Pure: the layout gives each line its [`Spots`], the
+//! box, place's name and label already kept; the lines in trouble go first,
+//! and lie over another label before they are dropped. Pure: the layout gives each line its [`Spots`], the
 //! drawing asks [`of`] which labels to draw.
 
 use std::borrow::Borrow;
@@ -15,6 +15,9 @@ use super::{Edge, Graph, Placed, Rect, Sel, State, esc};
 
 /// A label's height.
 pub const HEIGHT: f64 = 18.0;
+
+/// A letter of a place's name (`.col-title`: capitals, spaced).
+const TITLE_LETTER: f64 = 10.0;
 
 /// Where a line's label may sit, best first (each a centre), and its width.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,7 +32,10 @@ pub struct Spots {
 /// A line's claim on room for its label: the first served first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
-    /// In trouble (warn or bad): always shown.
+    /// The line the mouse points at (#345: how a latency is read): shown
+    /// wherever no box cuts it, never under another label.
+    Pointed,
+    /// In trouble (warn or bad): shown wherever no box cuts it.
     Trouble,
     /// A line of the box pointed at or chosen, or the chosen line.
     Focus,
@@ -44,9 +50,10 @@ const NEAR: usize = 3;
 
 /// The labels kept, per line (`None`: not drawn). `ranks[k]` is line `k`'s
 /// claim; within a rank the widest goes first (it has the fewest places),
-/// then the graph's order. A trouble label with no free place is drawn all
-/// the same: where it covers no box (another label may lie under it), else
-/// on its first spot.
+/// then the graph's order. A trouble label with no free place is drawn
+/// where it covers no box (another label may lie under it); with none, no
+/// label: a box would cut it (#345), its line keeps its colour and the
+/// strip says the words.
 pub fn place<S: Borrow<Spots>>(
     spots: &[S],
     ranks: &[Rank],
@@ -64,9 +71,9 @@ pub fn place<S: Borrow<Spots>>(
     let mut kept: Vec<Option<Rect>> = vec![None; spots.len()];
     for k in order {
         let Spots { at, w, short } = spots[k].borrow();
-        let Some(&first) = at.first() else {
+        if at.is_empty() {
             continue;
-        };
+        }
         // A label stays on the schema: an arc at the edge has its own
         // beside it, not half past the edge.
         let boxed = |w: f64, (x, y): (f64, f64)| Rect {
@@ -93,12 +100,13 @@ pub fn place<S: Borrow<Spots>>(
         let mut found = tries(whole, NEAR, &free)
             .or_else(|| tries(short?, all, &free))
             .or_else(|| tries(whole, all, &free));
-        if found.is_none() && ranks[k] == Rank::Trouble {
+        if found.is_none() && ranks[k] <= Rank::Trouble {
             // The boxes are drawn over the lines: a label under one would
             // not be seen.
-            found = tries(whole, all, &clear)
-                .or_else(|| tries(short?, all, &clear))
-                .or_else(|| Some(boxed(short.map_or(*w, |s| s.1), first)));
+            let pointed = (0..kept.len()).find(|&j| ranks[j] == Rank::Pointed);
+            let pointed = pointed.and_then(|j| kept[j]);
+            let over = |r: &Rect| clear(r) && !pointed.is_some_and(|p| p.hits(r));
+            found = tries(whole, all, &over).or_else(|| tries(short?, all, &over));
         }
         kept[k] = found;
     }
@@ -185,7 +193,12 @@ pub fn of(
         w: 0.0,
         short: None,
     };
-    let ranks = ranks(g, chosen, hover);
+    let mut ranks = ranks(g, chosen, hover);
+    for (rank, e) in ranks.iter_mut().zip(&g.edges) {
+        if line.is_some_and(|l| l == e.sel.hash()) {
+            *rank = Rank::Pointed;
+        }
+    }
     let say = say(g, chosen, hover, line);
     // The lines that end in one arrow carry one label (#345): the chosen
     // line's, else that of a line pointed at or of a chosen box, else the
@@ -231,7 +244,15 @@ pub fn of(
             }
         })
         .collect();
-    place(&spots, &ranks, &p.nodes, p.width, p.height)
+    // Off the places' names over the boxes too.
+    let mut taken = p.nodes.clone();
+    taken.extend(p.titles.iter().map(|(x, name)| Rect {
+        x: *x,
+        y: 10.0,
+        w: TITLE_LETTER * name.chars().count() as f64,
+        h: 17.0,
+    }));
+    place(&spots, &ranks, &taken, p.width, p.height)
 }
 
 /// A kept label as SVG: the line's label, and the audio it lost. It lies
@@ -328,8 +349,11 @@ mod tests {
     }
 
     #[test]
-    fn a_label_with_no_room_is_dropped_and_a_trouble_label_never() {
-        // Every place within reach of the spot is under one big box.
+    fn a_label_with_no_place_off_the_boxes_is_dropped_whatever_its_line() {
+        // Every place within reach of the spot is under one big box. A
+        // trouble label was drawn there all the same, cut by the box over it
+        // (SNV 25.12.2026, "no windo", #345): its line keeps its colour, the
+        // strip says the words.
         let wall = [r(0.0, 0.0, 600.0, 400.0)];
         let spots = [
             at(100.0, 200.0, 40.0),
@@ -343,7 +367,45 @@ mod tests {
             600.0,
             400.0,
         );
-        assert_eq!(kept, [None, Some(r(280.0, 191.0, 40.0, HEIGHT)), None]);
+        assert_eq!(kept, [None, None, None]);
+    }
+
+    #[test]
+    fn the_line_pointed_at_says_its_latency_whatever_box_is_chosen() {
+        // Pointing is how a latency is read (#345): the labels of a chosen
+        // box's lines never take the last room from it. Room for one label,
+        // which every line wants.
+        let g = dense(16, 5);
+        let mut p = layout(&g);
+        p.nodes = vec![r(0.0, 0.0, 600.0, 91.0), r(0.0, 109.0, 600.0, 4000.0)];
+        (p.width, p.height) = (600.0, 4000.0);
+        for e in &mut p.edges {
+            e.spots = at(300.0, 100.0, 60.0);
+        }
+        let chosen = Sel::Device { name: "d00".into() };
+        let of_it = |e: &Edge| [e.from, e.to].contains(&super::super::node_of(&g, "d00").unwrap());
+        let k = g.edges.iter().position(|e| !of_it(e)).unwrap();
+        let line = g.edges[k].sel.hash();
+        assert!(of(&g, &p, Some(&chosen), None, Some(&line))[k].is_some());
+        assert!(of(&g, &p, Some(&chosen), None, None)[k].is_none());
+    }
+
+    #[test]
+    fn no_label_lies_over_a_places_name() {
+        // SNV 25.12.2026: a trouble label over the boxes lay on "FOH1".
+        let mut g = dense(16, 5);
+        g.places = (0..16)
+            .map(|i| (format!("d{i:02}"), format!("Place {}", i % 3)))
+            .collect();
+        let mut p = layout(&g);
+        let bad = g.edges.iter().position(|e| e.state == State::Bad).unwrap();
+        // Its line's one place: on the second place's name.
+        let (x, name) = p.titles[1].clone();
+        p.edges[bad].spots = at(x + 20.0, 18.0, 60.0);
+        p.edges[bad].bundle = usize::MAX;
+        let title = r(x, 10.0, 10.0 * name.len() as f64, 17.0);
+        let l = of(&g, &p, None, None, None)[bad];
+        assert!(l.is_none_or(|l| !l.hits(&title)), "{l:?} on {title:?}");
     }
 
     #[test]

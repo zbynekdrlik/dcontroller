@@ -11,7 +11,8 @@
 //!    `docs/rig-service-contract.md` §2, §4): a service's `machine.name`
 //!    (for one a machine service lists that says none, the machine
 //!    service's); the parts at its `machine.addresses` (a Dante device
-//!    listed there now, a video node or an older service whose host is
+//!    listed there now, or an absent one last listed there with the MAC of
+//!    one that is, #345; a video node or an older service whose host is
 //!    one) take that word. A part with a word goes by it alone (its
 //!    address and its operator's join aside); a part with none is with it
 //!    when it is joined to it, or carries that name while joined to no
@@ -117,8 +118,6 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         _ => false,
     };
-    // One NIC: a MAC in common.
-    let one_nic = |a: &Part, b: &Part| a.macs.iter().any(|m| b.macs.contains(m));
     let word = words(parts);
     // A part that is a machine even alone: its services name one, or it is
     // joined to a name that is not its own (#260, every PC reads as a PC:
@@ -699,16 +698,28 @@ pub fn host_of(d: &Devices, parts: &[Part], host: &str) -> Option<usize> {
         .position(|p| p.kind != Kind::Service && p.listed && (named(&p.name) || at_ip(&p.name)))
 }
 
+/// One network card: a MAC in common.
+fn one_nic(a: &Part, b: &Part) -> bool {
+    a.macs.iter().any(|m| b.macs.contains(m))
+}
+
 /// The machine word each part follows (contract v2, #260): a rig service's
 /// own ([`Part::said`]); a part at an address a service says its machine
-/// has (a Dante device listed there now, a video node or an older service
-/// whose host is one), that service's. `None` for a part with none.
+/// has (a Dante device listed there now, or last listed there on the card
+/// of one that is; a video node or an older service whose host is one),
+/// that service's. `None` for a part with none.
 fn words(parts: &[Part]) -> Vec<Option<&str>> {
+    // An absent device has the address it was last listed at while a device
+    // listed there now is on the same network card.
+    let there = |p: &Part| {
+        let same = |q: &Part| q.listed && q.dante == p.dante && one_nic(p, q);
+        p.listed || parts.iter().any(same)
+    };
     parts
         .iter()
         .map(|p| {
             p.said.as_deref().or_else(|| {
-                let dante = p.dante.as_deref().filter(|_| p.listed);
+                let dante = p.dante.as_deref().filter(|_| there(p));
                 let at = |a: &String| [dante, p.host.as_deref()].contains(&Some(a.as_str()));
                 parts
                     .iter()

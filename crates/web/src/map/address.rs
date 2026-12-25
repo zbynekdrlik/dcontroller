@@ -5,6 +5,7 @@
 
 use dcontroller_api::{Addresses, Devices, Page};
 
+use super::machines::rows::lead_of;
 use super::views::machine_of;
 use super::{Graph, NodeKind};
 
@@ -27,21 +28,21 @@ pub fn with(g: &mut Graph, d: &Devices, a: &Addresses) {
                     .unwrap_or((n.lines[0].as_str(), ""));
                 (lines(a, hosts, dante), page(&n.name))
             }
-            // A row: its page, else that of its program: the service it
-            // stands under, else the one of its PC whose app its name
-            // begins with (`songplayer-snv`: the Audio view has only the
-            // device). One that carries the machine's name leaves the page
-            // to the machine's head.
+            // A row: the page of the service it is, else of its name, else
+            // that of its program: the row it stands under, else the
+            // service of its PC whose app its name begins with
+            // (`songplayer-snv`: the Audio view has only the device). The
+            // name its machine has too is the machine's page, on its head.
             (_, Some(m)) => {
-                let own = if m.eq_ignore_ascii_case(&n.name) {
-                    Vec::new()
-                } else {
-                    page(n.service().unwrap_or(&n.name))
-                };
-                let of = |id: &str| if id.is_empty() { Vec::new() } else { page(id) };
-                let lead = of(n.lead.as_deref().unwrap_or(""));
-                let app = of(program(g, i).unwrap_or(""));
-                let first = [own, lead, app].into_iter().find(|p| !p.is_empty());
+                let name = (!m.eq_ignore_ascii_case(&n.name)).then_some(n.name.as_str());
+                let lead = machine_of(g, i)
+                    .and_then(|m| lead_of(g, m, i))
+                    .and_then(|l| g.nodes[l].service());
+                let first = [n.service(), name, lead, program(g, i)]
+                    .into_iter()
+                    .flatten()
+                    .map(page)
+                    .find(|p| !p.is_empty());
                 (Vec::new(), first.unwrap_or_default())
             }
             (NodeKind::Device, None) => {
@@ -100,19 +101,27 @@ fn lines(a: &Addresses, hosts: &str, dante: &str) -> Vec<String> {
             v.push(t);
         }
     };
+    let dante = all(dante);
     let (mut names, mut ips): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     for t in all(hosts) {
         if is_ip(&t) {
             once(&mut ips, t);
         } else {
-            // A name's own address, when it is known.
-            if let Some((ip, _)) = a.names.iter().find(|(_, n)| n.eq_ignore_ascii_case(&t)) {
+            // A name's own addresses, when they are known: its Dante one
+            // has its own line, unless it is the only one.
+            let of: Vec<&String> = (a.names.iter())
+                .filter(|(_, n)| n.eq_ignore_ascii_case(&t))
+                .map(|(ip, _)| ip)
+                .collect();
+            let control: Vec<&String> = (of.iter().copied())
+                .filter(|ip| !dante.contains(ip))
+                .collect();
+            for ip in if control.is_empty() { of } else { control } {
                 once(&mut ips, ip.clone());
             }
             once(&mut names, t);
         }
     }
-    let dante = all(dante);
     // The name the venue gives the address, when no service said one.
     if names.is_empty() {
         for name in ips.iter().chain(&dante).filter_map(|ip| a.names.get(ip)) {
@@ -166,6 +175,14 @@ mod tests {
         );
         // The name alone is said with its address.
         assert_eq!(lines(&a, "mbc.lan", ""), ["mbc.lan · 10.0.7.32"]);
+        // The DNS gives both its addresses one name: the control one is said
+        // with it, the Dante one on its own line.
+        let mut both = venue();
+        both.names.insert("10.0.7.22".into(), "cut.lan".into());
+        assert_eq!(
+            lines(&both, "cut.lan", "10.0.7.22"),
+            ["cut.lan · 10.0.9.22", "Dante 10.0.7.22"]
+        );
         // A device alone; one the venue has no name for.
         assert_eq!(lines(&a, "", "10.0.7.16"), ["rack.lan · 10.0.7.16"]);
         assert_eq!(lines(&a, "", "10.0.7.99"), ["10.0.7.99"]);
@@ -256,6 +273,86 @@ mod tests {
             super::super::layout(&g).nodes[0].h
         };
         assert!(p.nodes[0].h > bare + 2.0 * super::super::text::SMALL_H);
+    }
+
+    #[test]
+    fn a_program_that_is_a_video_node_of_its_pcs_name_has_its_page() {
+        use super::super::{Node, Program, State};
+        let mut g = rig();
+        // The OBS's box: the PC's name, the OBS service in it, its Dante
+        // device under it; the PC has a page of its own.
+        g.nodes[1] = Node {
+            of: Some(0),
+            program: Some(Program {
+                id: "10.0.9.22:8920".into(),
+                app: "obs".into(),
+                version: None,
+                health: State::Ok,
+                words: String::new(),
+            }),
+            ..Node::new("cut", NodeKind::Video, [String::new(), String::new()])
+        };
+        g.nodes[2] = Node {
+            of: Some(0),
+            lead: Some("cut".into()),
+            ..Node::new("cut-obs", NodeKind::Device, [String::new(), String::new()])
+        };
+        let ui = page("10.0.9.22:8920", "", "http://cut.lan:8920/");
+        let desk = page("cut", "Desk", "http://cut.lan/");
+        let a = Addresses {
+            pages: vec![ui.clone(), desk.clone()],
+            ..venue()
+        };
+        with(&mut g, &Devices::default(), &a);
+        assert_eq!(g.nodes[0].pages, std::slice::from_ref(&desk));
+        assert_eq!(g.nodes[1].pages, std::slice::from_ref(&ui));
+        assert_eq!(g.nodes[2].pages, [ui]);
+    }
+
+    #[test]
+    fn a_long_page_address_stays_inside_its_box_whole() {
+        let mut g = rig();
+        let long = "https://companion.example.org:8000/tablet/stage/left";
+        let a = Addresses {
+            pages: vec![
+                page("cut", "Companion", long),
+                page("10.0.9.22:8920", "", long),
+                page("rack", "Companion", long),
+            ],
+            ..venue()
+        };
+        with(&mut g, &Devices::default(), &a);
+        let p = super::super::layout(&g);
+        let s = super::super::svg(&g, &p, None);
+        let room = super::super::BOX_W - 24.0;
+        // On the machine, its service's row, its program's row, the device.
+        let links: Vec<&str> = s.split("<a href=").skip(1).collect();
+        assert_eq!(links.len(), 4);
+        for l in links {
+            let l = &l[..l.find("</a>").unwrap()];
+            let lines: Vec<&str> = l
+                .split("<text ")
+                .skip(1)
+                .map(|t| &t[t.find('>').unwrap() + 1..t.find("</text>").unwrap()])
+                .collect();
+            for t in &lines {
+                let w = super::super::text::plain_width(t);
+                assert!(w <= room, "{t}: {w}");
+            }
+            let whole = lines.concat().replace(" ·", "").replace(' ', "");
+            assert!(whole.ends_with(&long["https://".len()..]), "{lines:?}");
+        }
+        // And the box is as high as its lines.
+        let short = {
+            let mut g = rig();
+            let a = Addresses {
+                pages: vec![page("rack", "", "http://rack.lan/")],
+                ..venue()
+            };
+            with(&mut g, &Devices::default(), &a);
+            super::super::layout(&g).nodes[4].h
+        };
+        assert!(p.nodes[4].h > short, "{} {short}", p.nodes[4].h);
     }
 
     #[test]

@@ -373,6 +373,68 @@ fn a_service_that_names_its_machine_goes_by_its_word_before_a_join_and_an_addres
     assert_eq!(names, ["10.77.7.115", "10.77.7.30", "strih-snv"]);
 }
 
+/// SNV, 25.12.2026 (#345): OBS on the strih was closed while its intercom
+/// ran; its Dante device, off the network, stood in a box of its own called
+/// `10.77.7.22` beside `strih-snv`.
+#[test]
+fn a_closed_apps_device_stays_with_its_pc_that_a_service_names() {
+    let mac = |mut d: Device, mac: &str| {
+        d.network = Some(vec![crate::NetPort {
+            mac: mac.into(),
+            ..crate::NetPort::default()
+        }]);
+        d
+    };
+    let gone = |device: Device| crate::Absent {
+        device,
+        last_seen: 1000,
+        ago_s: 196,
+        elsewhere: None,
+    };
+    let strih = |absent: Vec<Device>, here: Vec<Device>| {
+        let d = Devices {
+            devices: here,
+            absent: absent.into_iter().map(gone).collect(),
+            ..Devices::default()
+        };
+        let hub = service(
+            "10.77.9.22:8790",
+            Some(("strih-snv", &["10.77.9.22", "10.77.7.22"])),
+            None,
+        );
+        machines_of(&parts_of(&d, None, &[hub]), &[])
+    };
+    let (pc, other) = ("00:24:27:15:e4:da", "00:1d:c1:bb:00:02");
+    let intercom = || mac(device("strih-snv-intercom", "10.77.7.22"), pc);
+    let obs = || mac(device("strih-snv-obs", "10.77.7.22"), "00:24:27:15:E4:DA");
+    let vswitcher = || mac(device("strih-snv-vswitcher", "10.77.7.22"), pc);
+    assert_eq!(
+        strih(vec![obs(), vswitcher()], vec![intercom()]),
+        [(
+            "strih-snv".to_owned(),
+            true,
+            [
+                "strih-snv-intercom",
+                "strih-snv-obs",
+                "strih-snv-vswitcher",
+                "10.77.9.22:8790",
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        )]
+    );
+    // Another network card, or none read: the address may have been
+    // another box's, so no part of the PC.
+    for stranger in [
+        mac(device("old", "10.77.7.22"), other),
+        device("old", "10.77.7.22"),
+    ] {
+        let machines = strih(vec![stranger], vec![intercom()]);
+        assert_eq!(machines.len(), 1, "{machines:?}");
+        assert_eq!(machines[0].2, ["strih-snv-intercom", "10.77.9.22:8790"]);
+    }
+}
+
 #[test]
 fn a_machine_its_services_name_takes_no_other_name_from_here() {
     let (d, v, s) = snv_v2();

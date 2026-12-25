@@ -36,6 +36,13 @@ pub fn width(text: &str, digit_px: f64) -> f64 {
     text.chars().map(digits).sum::<f64>() * digit_px
 }
 
+/// The same for small text in the regular weight (an address, a page): its
+/// letters are narrower than bold ones, its digits as wide.
+pub fn plain_width(text: &str) -> f64 {
+    let one = |c: char| digits(c) * if c.is_alphabetic() { 0.9 } else { 1.0 };
+    text.chars().map(one).sum::<f64>() * SMALL_PX
+}
+
 /// `text` in lines of at most `room`, whole: a line ends at a space, else
 /// after a sign inside a long word (a name's `-`, an address's `.` or
 /// `/`), else where the room ends. Always at least one line.
@@ -103,6 +110,21 @@ mod tests {
         ] {
             let est = width(t, NAME_PX * 15.0 / 16.0);
             assert!(est >= px && est <= px * 1.2, "{t}: {est} for {px}");
+        }
+    }
+
+    #[test]
+    fn a_small_plain_text_is_as_wide_as_its_letters() {
+        // Drawn at 12 px in the regular weight, in px (25.12.2026).
+        for (t, px) in [
+            ("fohmixer · fohmixer.newlevel.media", 199.9),
+            ("Companion · companion-snv.lan:8000", 212.0),
+            ("AbleSet · fohabl.lan", 108.5),
+            ("stage-rack-tascam-snv.lan · 10.77.7.16", 212.9),
+            ("0000000000", 68.6),
+        ] {
+            let est = plain_width(t);
+            assert!(est >= px && est <= px * 1.15, "{t}: {est} for {px}");
         }
     }
 
