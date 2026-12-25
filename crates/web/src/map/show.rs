@@ -53,6 +53,12 @@ pub fn hidden_hover(sources: &[(String, String)]) -> String {
     format!("{} · not drawn", each.join("; "))
 }
 
+/// Box `i`, the box it hangs from, and so on to the top.
+fn with_owners(g: &Graph, i: usize) -> impl Iterator<Item = usize> + '_ {
+    // A loop in `of` (none is built) ends after as many steps as boxes.
+    std::iter::successors(Some(i), |&k| g.nodes[k].of).take(g.nodes.len())
+}
+
 /// `g` (one view) as the drawing shows it with the owner's `shows`; with
 /// `all` ("N hidden" is on) what they hide is drawn too, marked. A box attached to one left out (an ASIO side) goes
 /// with it; a machine's part left out is no row of its frame, and a
@@ -109,16 +115,7 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
     let emptied =
         |m: usize| g.nodes[m].kind == NodeKind::Machine && rows_of(g, m).into_iter().all(gone);
     let left_out = |i: usize| {
-        let mut at = Some(i);
-        // A loop in `of` (none is built) stops after as many steps as boxes.
-        for _ in 0..g.nodes.len() {
-            let Some(k) = at else { break };
-            if gone(k) || emptied(k) || machine_of(g, k).is_some_and(emptied) {
-                return true;
-            }
-            at = g.nodes[k].of;
-        }
-        false
+        with_owners(g, i).any(|k| gone(k) || emptied(k) || machine_of(g, k).is_some_and(emptied))
     };
     let keep: Vec<bool> = (0..g.nodes.len()).map(|i| !left_out(i)).collect();
     let mut drawn = sub(g, &keep, |_| true);
@@ -140,7 +137,8 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
             }
         }
         drawn.nodes[at].hidden_sources = sources;
-        drawn.nodes[at].shown_hidden = hidden[i];
+        // What hangs from a hidden box came with it, so it is marked too.
+        drawn.nodes[at].shown_hidden = with_owners(g, i).any(|k| hidden[k]);
         at += 1;
     }
     Drawn {

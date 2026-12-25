@@ -1191,6 +1191,11 @@ test("a box that answers to its own name in the network says it once, as its tit
   const box = page.getByTestId("map").locator(`[data-testid="map-node"][data-node="${DEVICE}"]`);
   await expect(box.locator("text.name")).toHaveText([name], { timeout: 30_000 });
   await expect(box.getByTestId("map-node-at")).toHaveText([ip]);
+  // The search finds it by the title that is written on it.
+  await page.getByTestId("map-find").fill(name.toUpperCase());
+  await expect(box).toHaveClass(/\bhit\b/);
+  await page.getByTestId("map-find").fill("");
+  await expect(box).not.toHaveClass(/\bhit\b/);
   // Known by another name: both are said, on the page's next read.
   name = "desk-e2e.lan";
   await expect(box.locator("text.name")).toHaveText([DEVICE], { timeout: 30_000 });
