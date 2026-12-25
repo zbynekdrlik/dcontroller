@@ -12,7 +12,7 @@ const GONE = "dc-e2e-show-gone";
 
 type Entry = { kind: string; what: string; rx_device: string; name_before: string | null; name_after: string | null; ok: boolean; user: string };
 
-test("a device's Map setting leaves its box out, "hidden" draws it marked, and every change is confirmed and logged", async ({ page }) => {
+test("a device's Map setting leaves its box out, the hidden button draws it marked, and every change is confirmed and logged", async ({ page }) => {
   test.setTimeout(180_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
