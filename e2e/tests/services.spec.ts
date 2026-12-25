@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav, root, scrollTo } from "../env";
+import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, lineAt, nav, root, scrollTo } from "../env";
 
 // A rig service on the Map (#197): its box on the Video view (#213: a
 // service that is no intercom is the Video view's), under its host's box
@@ -12,16 +12,11 @@ import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav, root, scrollTo } f
 // double (`global-setup.ts` `startService`).
 const ID = SERVICE.at;
 
-// A real click on a Map line, on the line itself (its middle): a leg has no
-// label (#206), and a curve's box has its centre off the curve.
+// A real click on a Map line, on the line itself: a leg has no label
+// (#206), and a line's box has its centre off the line.
 async function clickLine(page: Page, line: Locator) {
   await scrollTo(line);
-  const at = await line.locator("path.hit").evaluate((p) => {
-    const path = p as SVGPathElement;
-    const pt = path.getPointAtLength(path.getTotalLength() / 2);
-    const m = path.getScreenCTM()!;
-    return { x: pt.x * m.a + pt.y * m.c + m.e, y: pt.x * m.b + pt.y * m.d + m.f };
-  });
+  const at = await lineAt(line);
   await page.mouse.click(at.x, at.y);
 }
 const svc = (path: string, init?: RequestInit) => fetch(`http://${SERVICE.at}${path}`, init);

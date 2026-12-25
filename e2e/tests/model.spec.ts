@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { INTERCOM, SERVICE, VDISPLAY, VIDEO, scrollTo } from "../env";
+import { INTERCOM, SERVICE, VDISPLAY, VIDEO, lineAt, scrollTo } from "../env";
 
 // The Map's one interaction model (#213, owner 8.12.2026): every kind of
 // box (Dante device, absent device, ASIO side, video node, rig service,
@@ -60,33 +60,6 @@ async function free(page: Page): Promise<{ x: number; y: number }> {
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error("no free point on the drawing");
-}
-
-// A point on a line itself (a curve's box has its centre off the curve)
-// where nothing else lies over it (labels lie over every line, #206): the
-// middle first, then along it.
-async function lineMiddle(line: Locator): Promise<{ x: number; y: number }> {
-  for (let i = 0; i < 50; i++) {
-    const at = await line
-      .locator("path.hit")
-      .evaluate((p) => {
-        const path = p as SVGPathElement;
-        const edge = path.closest("[data-edge]")!;
-        const len = path.getTotalLength();
-        const m = path.getScreenCTM()!;
-        for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82]) {
-          const pt = path.getPointAtLength(len * t);
-          const x = pt.x * m.a + pt.y * m.c + m.e;
-          const y = pt.x * m.b + pt.y * m.d + m.f;
-          if (document.elementFromPoint(x, y)?.closest("[data-edge]") === edge) return { x, y };
-        }
-        return null;
-      })
-      .catch(() => null);
-    if (at) return at;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error("no free point on the line");
 }
 
 async function boxOf(l: Locator) {
@@ -363,7 +336,7 @@ test("every kind of line is chosen and let go the same way, carries its latency 
     await expect(line, l.kind).toHaveCount(1, { timeout: 40_000 });
     await scrollTo(line);
     const before = await scrollY(page);
-    const at = await lineMiddle(line);
+    const at = await lineAt(line);
     await page.mouse.click(at.x, at.y);
     await expect(page, l.kind).toHaveURL(new RegExp(`${l.hash.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`));
     await expect(line, l.kind).toHaveClass(/\bsel\b/);
@@ -371,7 +344,7 @@ test("every kind of line is chosen and let go the same way, carries its latency 
     await page.waitForTimeout(700);
     expect(await scrollY(page), `${l.kind}: the page stays where it is`).toBe(before);
     // A second click on the chosen line lets go.
-    const again = await lineMiddle(line);
+    const again = await lineAt(line);
     await page.mouse.click(again.x, again.y);
     await expect(page, `${l.kind}: second click`).toHaveURL(/#map$/);
     await expect.poll(() => chosenDrawn(page), { message: `${l.kind}: let go` }).toEqual([]);
@@ -380,7 +353,7 @@ test("every kind of line is chosen and let go the same way, carries its latency 
   // A leg's panel is the leg's: no settings form of its service there.
   await view(page, "intercom");
   const legLine = map.locator(`[data-testid="map-edge"][data-edge="${leg("phone")}"]`);
-  const at = await lineMiddle(legLine);
+  const at = await lineAt(legLine);
   await page.mouse.click(at.x, at.y);
   await expect(page).toHaveURL(new RegExp(`/${"phone"}$`));
   await expect(page.getByTestId("map-detail").getByTestId("svc-form")).toHaveCount(0);
