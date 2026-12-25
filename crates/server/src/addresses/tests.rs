@@ -1,0 +1,257 @@
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, UdpSocket};
+
+use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig, ResolverOpts};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::proto::op::{Message, ResponseCode};
+use hickory_resolver::proto::rr::rdata::PTR;
+use hickory_resolver::proto::rr::{Name, Record};
+
+use super::*;
+
+fn page_on(on: &str, url: &str) -> api::Page {
+    api::Page {
+        on: on.into(),
+        name: String::new(),
+        url: url.into(),
+    }
+}
+
+#[test]
+fn an_address_with_several_names_says_its_machines_own_whatever_their_order() {
+    let names = |all: &[&str]| all.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    let mut three = names(&["prsnv-lan.lan", "companion-snv.lan", "presenter-snv.lan"]);
+    for _ in 0..3 {
+        three.rotate_left(1);
+        assert_eq!(
+            pick(&three, Some("Companion-SNV"), &["presenter-snv.lan"]).as_deref(),
+            Some("companion-snv.lan")
+        );
+        // No machine says its name: the one a service is reached by, then
+        // the shortest.
+        assert_eq!(
+            pick(&three, None, &["presenter-snv.lan"]).as_deref(),
+            Some("presenter-snv.lan")
+        );
+        assert_eq!(pick(&three, None, &[]).as_deref(), Some("prsnv-lan.lan"));
+    }
+    // The DNS server's own machine talks of itself; an address with none.
+    assert_eq!(pick(&names(&["desk", "desk.local"]), None, &[]), None);
+    assert_eq!(pick(&[], Some("desk"), &[]), None);
+}
+
+#[test]
+fn the_config_names_a_box_and_a_web_address() {
+    assert_eq!(check(&[]), Ok(()));
+    assert_eq!(check(&[page_on("desk", "http://desk.lan:8490/")]), Ok(()));
+    assert_eq!(
+        check(&[page_on("desk", "https://desk.example.org")]),
+        Ok(())
+    );
+    for (on, url) in [
+        (" ", "http://desk.lan/"),
+        ("desk", "desk.lan"),
+        ("desk", "http://"),
+        ("desk", "http:///x"),
+        ("desk", "javascript:alert(1)"),
+        ("desk", "http://desk.lan/\"x"),
+        ("desk", "http://desk.lan/ x"),
+    ] {
+        assert!(check(&[page_on(on, url)]).is_err(), "{on:?} {url:?}");
+    }
+}
+
+#[test]
+fn every_address_of_the_devices_services_and_nodes_is_known() {
+    let d = api::Devices {
+        devices: vec![api::Device {
+            name: "desk".into(),
+            address: "10.0.7.16:4440".into(),
+            ..api::Device::default()
+        }],
+        ..api::Devices::default()
+    };
+    let service = |id: &str, error: Option<&str>| api::service::Service {
+        id: id.into(),
+        host: host_of(id).into(),
+        error: error.map(Into::into),
+        machine: Some(api::service::ServiceMachine {
+            name: "cutter".into(),
+            addresses: vec!["10.0.9.22".into(), "10.0.7.22".into()],
+        }),
+        ..api::service::Service::default()
+    };
+    let services = [
+        service("10.0.9.22:8790", None),
+        service("cutter.lan:8780", Some("no route")),
+    ];
+    let video = [api::VideoNode {
+        name: "cam".into(),
+        host: Some("10.0.9.62".into()),
+        ..api::VideoNode::default()
+    }];
+    let k = Known::of(&d, &services, &video);
+    let ips: Vec<String> = k.ips.iter().map(ToString::to_string).collect();
+    assert_eq!(ips, ["10.0.7.16", "10.0.7.22", "10.0.9.22", "10.0.9.62"]);
+    assert_eq!(k.machines[&"10.0.7.22".parse().unwrap()], "cutter");
+    // Only one that answers is asked for its page.
+    assert_eq!(k.services, ["10.0.9.22:8790"]);
+    assert_eq!(k.used, ["cutter.lan"]);
+}
+
+/// What the DNS double says of an address: names, or a refusal's code.
+type Said = Arc<RwLock<Result<Vec<&'static str>, ResponseCode>>>;
+
+/// A DNS server on loopback and a resolver that asks only it.
+fn dns() -> (Said, TokioResolver) {
+    let said: Said = Arc::new(RwLock::new(Ok(Vec::new())));
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = sock.local_addr().unwrap().port();
+    let names = Arc::clone(&said);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, from)) = sock.recv_from(&mut buf) {
+            let ask = Message::from_vec(&buf[..n]).unwrap();
+            let q = ask.queries[0].clone();
+            let mut a = ask.into_response();
+            match &*names.read().unwrap() {
+                Ok(all) if all.is_empty() => a.metadata.response_code = ResponseCode::NXDomain,
+                Ok(all) => {
+                    for n in all {
+                        let ptr = RData::PTR(PTR(Name::from_ascii(n).unwrap()));
+                        a.add_answer(Record::from_rdata(q.name().clone(), 0, ptr));
+                    }
+                }
+                Err(code) => a.metadata.response_code = *code,
+            }
+            sock.send_to(&a.to_vec().unwrap(), from).unwrap();
+        }
+    });
+    let mut udp = ConnectionConfig::udp();
+    udp.port = port;
+    let mut server = NameServerConfig::udp(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    server.connections = vec![udp];
+    let config = ResolverConfig::from_parts(None, Vec::new(), vec![server]);
+    let mut b = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
+    let opts: &mut ResolverOpts = b.options_mut();
+    opts.cache_size = 0;
+    opts.attempts = 0;
+    opts.timeout = Duration::from_millis(500);
+    (said, b.build().unwrap())
+}
+
+fn names_of(a: &Addresses, k: &Known) -> Vec<(String, String)> {
+    a.now(k).names.into_iter().collect()
+}
+
+#[tokio::test]
+async fn a_name_is_read_kept_while_the_dns_is_down_and_dropped_when_it_goes() {
+    let (said, dns) = dns();
+    let ip: Ipv4Addr = "10.0.7.32".parse().unwrap();
+    let k = Known {
+        ips: [ip].into(),
+        ..Known::default()
+    };
+    let a = Addresses::default();
+    let start = Instant::now();
+    *said.write().unwrap() = Ok(vec!["MBC.lan."]);
+    a.read_names(&dns, &k, start).await;
+    let named = [("10.0.7.32".to_owned(), "mbc.lan".to_owned())];
+    assert_eq!(names_of(&a, &k), named);
+    // Not asked again before its time.
+    *said.write().unwrap() = Ok(vec!["other.lan."]);
+    a.read_names(&dns, &k, start + EVERY / 2).await;
+    assert_eq!(names_of(&a, &k), named);
+    // The DNS in trouble says nothing of the name.
+    *said.write().unwrap() = Err(ResponseCode::ServFail);
+    a.read_names(&dns, &k, start + EVERY).await;
+    assert_eq!(names_of(&a, &k), named);
+    // Then the new one at the next round, and none when there is none.
+    *said.write().unwrap() = Ok(vec!["other.lan."]);
+    a.read_names(&dns, &k, start + EVERY + ROUND).await;
+    assert_eq!(names_of(&a, &k)[0].1, "other.lan");
+    *said.write().unwrap() = Ok(Vec::new());
+    a.read_names(&dns, &k, start + EVERY * 3).await;
+    assert_eq!(names_of(&a, &k), []);
+    // An address nobody has any more is not said.
+    *said.write().unwrap() = Ok(vec!["mbc.lan."]);
+    a.read_names(&dns, &k, start + EVERY * 5).await;
+    assert_eq!(names_of(&a, &k), named);
+    assert_eq!(names_of(&a, &Known::default()), []);
+}
+
+/// A web server on loopback that gives every ask `head` and a body.
+fn web(head: &'static str) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let mut buf = [0u8; 2048];
+            let _ = c.read(&mut buf);
+            let _ = write!(
+                c,
+                "HTTP/1.1 {head}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            );
+        }
+    });
+    at
+}
+
+#[test]
+fn a_service_that_answers_with_a_web_page_has_one_unless_the_config_names_it() {
+    let ui = web("200 OK\r\nContent-Type: text/html; charset=utf-8").to_string();
+    let api_only = web("200 OK\r\nContent-Type: application/json").to_string();
+    let none = web("404 Not Found\r\nContent-Type: text/html").to_string();
+    let gone = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().to_string()
+    };
+    let k = Known {
+        services: [&ui, &api_only, &none, &gone].map(Clone::clone).to_vec(),
+        ..Known::default()
+    };
+    let desk = page_on("desk", "http://desk.lan:8490/");
+    let a = Addresses::new(vec![desk.clone()]);
+    let now = Instant::now();
+    a.read_pages(&crate::noanswer::agent().build(), &k, now);
+    let own = page_on(&ui, &format!("http://{ui}/"));
+    assert_eq!(a.now(&k).pages, [desk.clone(), own]);
+    // One that did not answer is asked again at the next round, the others
+    // only in their time.
+    assert!(!a.found().pages.contains_key(&gone));
+    assert!(a.found().pages.contains_key(&none));
+    // One the page's list has no more has no page.
+    assert_eq!(a.now(&Known::default()).pages, [desk]);
+    // The config's word goes first.
+    let named = page_on(&ui, "https://ui.example.org/");
+    let b = Addresses::new(vec![named.clone()]);
+    b.read_pages(&crate::noanswer::agent().build(), &k, now);
+    assert_eq!(b.now(&k).pages, [named]);
+}
+
+#[test]
+fn a_page_is_said_by_the_machines_name_where_it_answers_there() {
+    let ui = web("200 OK\r\nContent-Type: text/html");
+    let k = |name: &str| {
+        let a = Addresses::default();
+        let got = vec![name.to_owned()];
+        a.found_mut().names.insert(
+            Ipv4Addr::LOCALHOST,
+            Read {
+                at: Instant::now(),
+                got,
+            },
+        );
+        let k = Known {
+            ips: [Ipv4Addr::LOCALHOST].into(),
+            services: vec![ui.to_string()],
+            ..Known::default()
+        };
+        a.read_pages(&crate::noanswer::agent().build(), &k, Instant::now());
+        a.now(&k).pages[0].url.clone()
+    };
+    // `localhost.` is a name with a dot that is loopback everywhere.
+    assert_eq!(k("localhost."), format!("http://localhost.:{}/", ui.port()));
+    // A name that leads nowhere: its address.
+    assert_eq!(k("nobody.invalid"), format!("http://{ui}/"));
+}

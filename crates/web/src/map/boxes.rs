@@ -167,7 +167,11 @@ pub(super) fn height(g: &Graph, i: usize, w: f64) -> f64 {
         .iter()
         .map(|l| wrap(&l.text, w - 2.0 * PAD_X, SMALL_PX).len())
         .sum();
-    PAD_TOP + names(&g.nodes[i], w).len() as f64 * NAME_H + small as f64 * SMALL_H + PAD_END
+    let reached = machines::reached(&g.nodes[i], w).len();
+    PAD_TOP
+        + names(&g.nodes[i], w).len() as f64 * NAME_H
+        + (small + reached) as f64 * SMALL_H
+        + PAD_END
 }
 
 /// How a drawing marks its boxes.
@@ -295,6 +299,8 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         ));
         y += NAME_H;
     }
+    words.push_str(&machines::reached_svg(n, r.w, x, y));
+    y += machines::reached(n, r.w).len() as f64 * SMALL_H;
     for l in lines(g, i) {
         let class = match l.state {
             State::Warn | State::Bad => format!("sub {}", l.state.class()),

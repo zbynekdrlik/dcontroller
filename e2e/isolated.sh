@@ -45,4 +45,9 @@ ip addr add 10.198.0.5/24 dev e2e1
 ip addr add 10.198.0.11/24 dev e2e1
 ip addr add 10.198.0.12/24 dev e2e1
 ip route add default via 10.199.0.254 dev e2e0 onlink
+# Names (#345): the suite's own DNS stand-in on loopback (`global-setup.ts`
+# `startDns`), in place of the host's, which nothing here reaches.
+mkdir -p "$(dirname "$0")/.run"
+echo "nameserver 127.0.0.1" > "$(dirname "$0")/.run/resolv.conf"
+mount --bind "$(dirname "$0")/.run/resolv.conf" /etc/resolv.conf
 exec "$@"

@@ -1,5 +1,6 @@
 //! dcontroller server: serves the built PWA and a small JSON API.
 
+pub mod addresses;
 pub mod alarms;
 pub mod asked;
 pub mod bridge;
@@ -135,6 +136,11 @@ pub struct Config {
     /// another version is said on the Map. Site facts: in the box's config.
     #[serde(default)]
     pub dstack_pins: Vec<dstackver::Entry>,
+    /// The pages of what is no rig service, or is elsewhere than its
+    /// service (#345), `[[pages]] on, name, url`: a machine's or a Dante
+    /// device's, shown on its box of the Map. Site facts.
+    #[serde(default)]
+    pub pages: Vec<dcontroller_api::Page>,
     /// The cameras whose tally light may run on WiFi (#292, owner
     /// 18.12.2026: "niektore tally budu cez wifi cam1 cam3 a cam4"),
     /// `tally_wifi = ["cam1", ...]`: a WiFi light is no warning for them.
@@ -209,6 +215,7 @@ impl Config {
                 .map_err(anyhow::Error::msg)?;
         }
         dstackver::check(&cfg.dstack_pins).map_err(anyhow::Error::msg)?;
+        addresses::check(&cfg.pages).map_err(anyhow::Error::msg)?;
         if let Some(sw) = &cfg.switches {
             switches::check(sw, cfg.dante_interface.as_deref()).map_err(anyhow::Error::msg)?;
         }
@@ -309,6 +316,8 @@ pub struct Shared {
     pub tls: Option<std::sync::Arc<tls::State>>,
     /// The dstack the rig's pins name, per device model (#277).
     pub dstack_pins: dstackver::Pins,
+    /// The rig's names and pages (#345).
+    pub addresses: std::sync::Arc<addresses::Addresses>,
     /// The cameras whose tally light may run on WiFi (#292, config
     /// `tally_wifi`), given with the video report.
     pub tally_wifi: std::sync::Arc<Vec<String>>,
@@ -1292,6 +1301,7 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/far", get(far_report).post(far_action))
         .route("/api/services", get(services_now))
         .route("/api/readiness", get(readiness::route))
+        .route("/api/addresses", get(addresses::route))
         .route("/api/alarms", get(alarms::route))
         .route("/api/rigtest", get(rigtest::now_route))
         .route("/api/rigtest/start", post(rigtest::start_route))

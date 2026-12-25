@@ -53,6 +53,9 @@ pub struct MapCtl {
     /// The venue's event set judged (#294), as `/api/readiness` last gave
     /// it, with the failed reads since: the strip's event tile.
     pub ready: RwSignal<crate::readiness::Now>,
+    /// The names and the pages of the rig's addresses (#345), as
+    /// `/api/addresses` last gave them; kept while a read fails.
+    pub addresses: RwSignal<dcontroller_api::Addresses>,
 }
 
 pub(crate) async fn send_place(
@@ -202,7 +205,8 @@ pub async fn fetch_links(m: MapCtl) {
     let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
     let s = read_services().await;
     let e = pages::get_json::<dcontroller_api::Readiness>("/api/readiness").await;
-    // All five set in one go, each only when it changed: the schema is
+    let a = pages::get_json::<dcontroller_api::Addresses>("/api/addresses").await;
+    // All six set in one go, each only when it changed: the schema is
     // drawn again once, not once per answer (its boxes are replaced on
     // every draw).
     if m.links.with_untracked(|old| old.as_ref() != Some(&r)) {
@@ -222,6 +226,11 @@ pub async fn fetch_links(m: MapCtl) {
     let ready = m.ready.with_untracked(|old| old.after(e));
     if m.ready.with_untracked(|old| *old != ready) {
         m.ready.set(ready);
+    }
+    if let Ok(a) = a
+        && m.addresses.with_untracked(|old| *old != a)
+    {
+        m.addresses.set(a);
     }
 }
 
@@ -405,7 +414,11 @@ pub fn MapPage() -> impl IntoView {
                 }
             });
             // The machines (#260), last, once every part is there.
-            with_machines(m, &g, &d)
+            let mut g = with_machines(m, &g, &d);
+            // Each box's address and page (#345), a machine's from its
+            // parts'.
+            m.addresses.with(|a| map::address::with(&mut g, &d, a));
+            g
         }
         _ => map::Graph::default(),
     });
@@ -549,6 +562,10 @@ pub fn MapPage() -> impl IntoView {
         else {
             return;
         };
+        // A service's page opens in a tab of its own and chooses nothing.
+        if target.closest("svg.map a").ok().flatten().is_some() {
+            return;
+        }
         let picked = target
             .closest("svg.map g.node, svg.map [data-edge]")
             .ok()
@@ -848,7 +865,7 @@ pub fn MapPage() -> impl IntoView {
             } else {
                 view! {
                     <div class="legend" title="Number on a line: its latency, none when not known. Click a box: only its connections stay bright. Drag a box or a place's name to move it.">
-                        <span title="At most one late packet a minute in the window chosen on the right. On the Video view: no frame damaged or lost."><i class="ok"></i>"ok"</span>
+                        <span title="At most one late packet a minute in the window chosen on the right. On the Video view: no frame damaged or lost."><i class="r0" title="To the right"></i><i class="l0" title="To the left"></i>"ok"</span>
                         <span title="Late packets: more than one a minute in the window. A channel that is not received, a source that left the network. On the Video view: more than one frame a minute duplicated or skipped, nothing lost; or a JPEG XS link its node judges warn in its newest 5 s."><i class="warn"></i>{move || match m.layer.get() {
                             map::Layer::Video => "duplicated or skipped".to_owned(),
                             _ => "over 1 late a minute".to_owned(),

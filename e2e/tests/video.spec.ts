@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { QUALITY, VIDEO, nav, problem } from "../env";
+import { QUALITY, VIDEO, nav, pointAt, problem } from "../env";
 
 // The video network on the Map (#124 phase 1): camera-box's node list and
 // nodes, stood in by global-setup.ts after its draft contract
@@ -130,9 +130,11 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   const lineLabel = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
   await expect(lineLabel.locator("text")).toContainText(" damaged");
   await expect(lineLabel).toHaveAttribute("data-state", "bad");
-  // Its latency, then what it lost (#345: its bpp and its resend are in its
-  // hover and its panel); red, the worse of its frames lost and its node's
+  // At rest what it lost, pointed at its latency before it (#345: its bpp
+  // and its resend are in its hover and its panel); red, the worse of its frames lost and its node's
   // "warn"; its hover the node's own line and problem.
+  await expect(lineLabel.locator("text")).toHaveText(/^([1-9][\d ]* late · )?[1-9][\d ]* damaged$/);
+  await pointAt(page, line);
   await expect(lineLabel.locator("text")).toHaveText(/^4[0-2] ms · ([1-9][\d ]* late · )?[1-9][\d ]* damaged$/);
   await expect(line.locator("title")).toContainText(` · ${QUALITY.detail} · ${QUALITY.problem}`);
   // A line is the receiver's view: the cambox's outputs draw no line and no
@@ -276,21 +278,23 @@ test("the Map opens on the last 5 minutes: a line that lost frames earlier in th
   const hash = videoEdge(VIDEO.conn);
   const line = map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`);
   const label = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
-  // Green in the 5 minutes: its label is its latency, nothing lost.
+  // Green in the 5 minutes: nothing to say, its latency when pointed at.
   await expect(line).toHaveAttribute("data-state", "ok", { timeout: 40_000 });
+  await expect(label).toHaveCount(0);
+  await pointAt(page, line);
   await expect(label.locator("text")).toHaveText(/^4[0-2] ms$/);
 
   // 1 h picked: the same line is red, its label says what it lost.
   await range(3600).click();
   await expect(range(3600)).toHaveClass(/\bon\b/);
   await expect(line).toHaveAttribute("data-state", "bad");
-  await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 7 damaged$/);
+  await expect(label.locator("text")).toHaveText(/^7 damaged$/);
   await expect(page.locator(".legend")).toContainText("frames damaged or lost in the last hour");
 
   // Back to 5 min: green again.
   await range(300).click();
   await expect(line).toHaveAttribute("data-state", "ok");
-  await expect(label.locator("text")).toHaveText(/^4[0-2] ms$/);
+  await expect(label).toHaveCount(0);
 
   // More than one duplicated a minute: amber, on the page's own next read.
   duplicated = 6;
@@ -352,12 +356,14 @@ test("a JPEG XS line shows its bpp and is amber by its node's quality alone, its
   const hash = videoEdge(VIDEO.conn);
   const line = map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`);
   const label = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
-  // Amber by its quality, nothing lost; its label its latency
-  // and why, in amber.
+  // Amber by its quality, nothing lost; its label says why, in amber, and
+  // its latency before it when pointed at.
   await expect(line).toHaveAttribute("data-state", "warn", { timeout: 40_000 });
   await expect(label).toHaveAttribute("data-state", "warn");
+  await expect(label.locator("tspan.trouble.warn")).toHaveText("25 fps");
+  await expect(label.locator("text")).toHaveText("25 fps");
+  await pointAt(page, line);
   await expect(label.locator("text")).toHaveText(/^4[0-2] ms · 25 fps$/);
-  await expect(label.locator("tspan.trouble.warn")).toHaveText(" · 25 fps");
   await expect(line.locator("title")).toContainText(` · ${QUALITY.detail} · ${QUALITY.problem}`);
 
   // Its panel: the state's words are the node's problem, the figures its

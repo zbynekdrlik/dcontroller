@@ -120,7 +120,8 @@ fn a_unit_is_a_pixel_or_more_on_every_page() {
     // A big one with height to spare enlarges it, up to its limit.
     let wall = fit(&g, least.width * 3.0, least.height * 3.0);
     assert!((wall.width - least.width * 3.0 / SCALE_MAX).abs() < 0.01);
-    // The style sheet's smallest letter on the Map is 13 px.
+    // The style sheet's smallest letter on the Map is 12 px, and a PC's
+    // name is clearly bigger than a service's in it (owner 25.12.2026).
     let css = include_str!("../../public/style.css");
     for rule in css.split('}').filter(|r| r.contains("svg.map")) {
         for size in rule.split("font-size:").skip(1) {
@@ -129,7 +130,7 @@ fn a_unit_is_a_pixel_or_more_on_every_page() {
                 .chars()
                 .take_while(|c| c.is_ascii_digit() || *c == '.')
                 .collect();
-            assert!(px.parse::<f64>().unwrap() >= 13.0, "{rule}");
+            assert!(px.parse::<f64>().unwrap() >= 12.0, "{rule}");
         }
     }
 }
@@ -178,24 +179,28 @@ fn lines_that_say_one_thing_end_in_one_arrow_and_one_in_trouble_alone() {
     };
     let labels_at = |g: &Graph| {
         let p = layout(g);
-        labels::of(g, &p, None, None).iter().flatten().count()
+        let shown = |hover| {
+            let kept = labels::of(g, &p, None, hover, None);
+            kept.iter().flatten().count()
+        };
+        // At rest, and with the receiver pointed at.
+        (shown(None), shown(Some("amp")))
     };
-    // Three fine lines at one latency: one arrow, one label (and the one
-    // of the line into the desk).
+    // Three fine lines at one latency: one arrow, one label.
     let fine = graph(0);
     let at_amp = ends(&fine);
     assert_eq!(at_amp.len(), 3);
     assert!(at_amp.iter().all(|e| *e == at_amp[0]), "{at_amp:?}");
-    assert_eq!(labels_at(&fine), 2);
+    assert_eq!(labels_at(&fine), (0, 1));
     // The rack's line loses packets: its own arrow, its own label, the two
-    // fine ones still together; room for a label between the arrows.
+    // fine ones still together, the arrows apart.
     let bad = graph(5000);
     let mut at_amp = ends(&bad);
     at_amp.sort_by(|a, b| a.1.total_cmp(&b.1));
     at_amp.dedup();
     assert_eq!(at_amp.len(), 2, "{at_amp:?}");
-    assert!(at_amp[1].1 - at_amp[0].1 >= labels::HEIGHT, "{at_amp:?}");
-    assert_eq!(labels_at(&bad), 3);
+    assert!(at_amp[1].1 - at_amp[0].1 >= PORT_LABEL, "{at_amp:?}");
+    assert_eq!(labels_at(&bad), (1, 2));
 }
 
 #[test]
@@ -235,8 +240,16 @@ fn a_subscribed_channel_that_does_not_come_is_said_with_its_name() {
             State::Warn
         )]
     );
-    // On the line itself short, so its label has room.
-    let s = svg(&g, &layout(&g), None);
+    // On the line itself short, so its label has room; its latency while
+    // it is pointed at.
+    let p = layout(&g);
+    let s = svg(&g, &p, None);
+    assert!(testkit::says(&s, "1 not received"), "{s}");
+    let show = Show {
+        hover: Some("iem".into()),
+        ..Show::default()
+    };
+    let s = svg_with(&g, &p, None, &show);
     assert!(testkit::says(&s, "1 ms · 1 not received"), "{s}");
     // One the source does have, and one that lost packets too.
     iem.channels.as_mut().unwrap().rx[1].state = Some("unresolved".into());
@@ -338,4 +351,71 @@ fn every_line_ends_at_its_box_however_many_it_has() {
             }
         }
     }
+}
+
+#[test]
+fn a_pcs_name_is_bigger_than_its_services_and_a_line_is_thin() {
+    // Owner 25.12.2026: "uz nie je ani rozdiel medzi nazvom pc a servicom
+    // vo vnutri", "hrubych ciar ktore si tiez zbytocne zhrubil".
+    let css = include_str!("../../public/style.css");
+    let of = |rule: &str, what: &str| -> f64 {
+        let at = css.find(rule).unwrap_or_else(|| panic!("no {rule}"));
+        let body = &css[at + rule.len()..];
+        let body = &body[..body.find('}').unwrap()];
+        let value = body.split(what).nth(1).unwrap();
+        let end = |c: char| !(c.is_ascii_digit() || c == '.');
+        value
+            .trim_start()
+            .split(end)
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let pc = "svg.map .node text { ";
+    let row = "svg.map .node.row text.name, svg.map .node.machine g text.name { ";
+    let (big, small) = (of(pc, "font-size:"), of(row, "font-size:"));
+    assert!(big >= small + 3.0, "{big} and {small}");
+    assert!(of(pc, "font-weight:") >= of(row, "font-weight:") + 200.0);
+    let line = of("svg.map .edge path.line { ", "stroke-width:");
+    assert!(line <= 1.5, "{line}");
+}
+
+#[test]
+fn a_good_lines_shade_says_which_way_its_arrow_points() {
+    // Owner 25.12.2026: "teraz pracne musim hladat ci sipka ide dolava
+    // alebo doprava".
+    let g = graph(5000);
+    let p = layout(&g);
+    let s = svg(&g, &p, None);
+    let mut ways = Vec::new();
+    for (e, geo) in g.edges.iter().zip(&p.edges) {
+        let tag = format!(r#"data-edge="{}""#, esc(&e.sel.hash()));
+        let at = s.find(&tag).unwrap();
+        let class = s[..at].rsplit(r#"class=""#).next().unwrap();
+        let class = class.split('"').next().unwrap();
+        let shade = class.split(' ').nth(2);
+        if e.state != State::Ok {
+            assert_eq!(class, format!("edge {}", e.state.class()));
+            continue;
+        }
+        // Into its receiver's left side: to the right.
+        let right = (end(&geo.d).0 - p.nodes[e.to].x).abs() < 0.2;
+        assert_eq!(geo.right, right);
+        let shade = shade.unwrap();
+        assert_eq!(shade.starts_with('r'), right, "{class}");
+        // Its arrow has the line's shade.
+        let line = &s[at..at + s[at..].find("</g>").unwrap()];
+        assert!(line.contains(&format!("url(#map-arrow-{shade})")), "{line}");
+        ways.push((e.from, shade.to_owned()));
+    }
+    // Lines of one sender one way have one shade, two senders two.
+    for (a, x) in &ways {
+        for (b, y) in &ways {
+            if x[..1] == y[..1] {
+                assert_eq!(a == b, x == y, "{ways:?}");
+            }
+        }
+    }
+    assert!(ways.len() > 2);
 }

@@ -40,6 +40,15 @@ export const DSYNC = {
 // the input is `warn` with one problem (`QUALITY`), its program output
 // (`pgm`: an `out`, its sink the OBS node itself, no source, no Map line;
 // its quality is the OBS box's badge) is `ok`.
+// The names the stand-in DNS gives (#345), and the page the box's config
+// names for the far sender's bridge. The rig service at that address (`SERVICE`)
+// answers with a page of its own.
+export const NAMES = {
+  host: "e2e-desk.lan",
+  other: "a.lan",
+  page: { name: "Desk", url: `http://e2e-desk.lan:18790/desk` },
+} as const;
+
 // The rig's pin file (#277): camera-box's `*-release.pin` shape, naming
 // the dstack every stand-in device runs (the server's own pinned tag), so
 // the test device (its `model`) is on its pin.
@@ -80,6 +89,37 @@ export async function asPerson(page: import("@playwright/test").Page) {
 // element a scroll resolved can be detached before the scroll ends ("Element
 // is not attached to the DOM", main CI run 48514672276): the scroll is tried
 // again, up to 10 times.
+// Points the mouse at a Map line: at a point of it where nothing else lies
+// over it, the middle first. A line says its latency only so (#345).
+export async function pointAt(page: import("@playwright/test").Page, line: import("@playwright/test").Locator): Promise<{ x: number; y: number }> {
+  await scrollTo(line);
+  for (let i = 0; i < 50; i++) {
+    const at = await line
+      .locator("path.hit")
+      .evaluate((p) => {
+        const path = p as SVGPathElement;
+        const edge = path.closest("[data-edge]")!;
+        const len = path.getTotalLength();
+        const m = path.getScreenCTM()!;
+        for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82]) {
+          const pt = path.getPointAtLength(len * t);
+          const x = pt.x * m.a + pt.y * m.c + m.e;
+          const y = pt.x * m.b + pt.y * m.d + m.f;
+          const top = document.elementFromPoint(x, y)?.closest("[data-edge]");
+          if (top?.getAttribute("data-edge") === edge.getAttribute("data-edge")) return { x, y };
+        }
+        return null;
+      })
+      .catch(() => null);
+    if (at) {
+      await page.mouse.move(at.x, at.y);
+      return at;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("no free point on the line");
+}
+
 export async function scrollTo(l: import("@playwright/test").Locator) {
   for (let i = 0; ; i++) {
     try {
