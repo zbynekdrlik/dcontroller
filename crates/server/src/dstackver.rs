@@ -178,7 +178,7 @@ async fn round(client: &HttpClient, entries: &[Entry], pins: &Pins) -> bool {
 }
 
 /// Sleeps `d`, waking every second to see `stop`.
-async fn sleep(d: Duration, stop: &AtomicBool) {
+pub(crate) async fn sleep(d: Duration, stop: &AtomicBool) {
     let mut left = d;
     while !left.is_zero() && !stop.load(Ordering::Relaxed) {
         let step = left.min(Duration::from_secs(1));

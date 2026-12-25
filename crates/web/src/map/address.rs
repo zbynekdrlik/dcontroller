@@ -1,0 +1,370 @@
+//! How a box of the Map is reached (#345, owner 25.12.2026: "nazov pc nie
+//! je jasne ci to je .lan alebo nieco ine", "chybaju url ako sa dostat na
+//! jednotlive sluzby"): under a PC's name the name it answers to and its
+//! addresses, on a service's row its web page. Pure.
+
+use dcontroller_api::{Addresses, Devices, Page};
+
+use super::machines::rows::lead_of;
+use super::views::machine_of;
+use super::{Graph, NodeKind};
+
+/// `g` with each box's address and pages.
+pub fn with(g: &mut Graph, d: &Devices, a: &Addresses) {
+    let page = |on: &str| -> Vec<Page> {
+        a.pages
+            .iter()
+            .filter(|p| p.on.eq_ignore_ascii_case(on))
+            .cloned()
+            .collect()
+    };
+    for i in 0..g.nodes.len() {
+        let machine = machine_of(g, i).map(|m| g.nodes[m].name.clone());
+        let n = &g.nodes[i];
+        let (at, pages) = match (n.kind, &machine) {
+            (NodeKind::Machine, _) => {
+                let (hosts, dante) = n.lines[0]
+                    .split_once("Dante ")
+                    .unwrap_or((n.lines[0].as_str(), ""));
+                (lines(a, hosts, dante), page(&n.name))
+            }
+            // A row: the page of the service it is, else of its name, else
+            // that of its program: the row it stands under, else the
+            // service of its PC whose app its name begins with
+            // (`songplayer-snv`: the Audio view has only the device). The
+            // name its machine has too is the machine's page, on its head.
+            (_, Some(m)) => {
+                let name = (!m.eq_ignore_ascii_case(&n.name)).then_some(n.name.as_str());
+                let lead = machine_of(g, i)
+                    .and_then(|m| lead_of(g, m, i))
+                    .and_then(|l| g.nodes[l].service());
+                let first = [n.service(), name, lead, program(g, i)]
+                    .into_iter()
+                    .flatten()
+                    .map(page)
+                    .find(|p| !p.is_empty());
+                (Vec::new(), first.unwrap_or_default())
+            }
+            (NodeKind::Device, None) => {
+                let ip = d
+                    .devices
+                    .iter()
+                    .find(|x| x.name.eq_ignore_ascii_case(&n.name))
+                    .map_or("", |x| host(&x.address));
+                (lines(a, "", ip), page(&n.name))
+            }
+            _ => (Vec::new(), page(n.service().unwrap_or(&n.name))),
+        };
+        let n = &mut g.nodes[i];
+        (n.at, n.pages) = (at, pages);
+    }
+}
+
+/// The id of the service of device `i`'s PC whose app begins the device's
+/// name (`<app>-…`).
+fn program(g: &Graph, i: usize) -> Option<&str> {
+    let (n, m) = (&g.nodes[i], machine_of(g, i)?);
+    if n.kind != NodeKind::Device {
+        return None;
+    }
+    let name = n.name.to_lowercase();
+    (0..g.nodes.len())
+        .filter(|&s| machine_of(g, s) == Some(m))
+        .find(|&s| {
+            let app = g.nodes[s].app.as_deref().unwrap_or("").to_lowercase();
+            !app.is_empty()
+                && name
+                    .strip_prefix(&app)
+                    .is_some_and(|rest| rest.starts_with('-'))
+        })
+        .and_then(|s| g.nodes[s].service())
+}
+
+fn host(node: &str) -> &str {
+    node.rsplit_once(':').map_or(node, |(h, _)| h)
+}
+
+/// The address lines of a box: the name it answers to and its address on
+/// the control network, then its Dante one when that is another. `hosts`
+/// and `dante` as [`dcontroller_api::machines::Machine::addresses`] says
+/// them, addresses and names mixed.
+fn lines(a: &Addresses, hosts: &str, dante: &str) -> Vec<String> {
+    let all = |t: &str| -> Vec<String> {
+        t.split([',', '·', ' '])
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let is_ip = |t: &String| t.parse::<std::net::Ipv4Addr>().is_ok();
+    let once = |v: &mut Vec<String>, t: String| {
+        if !v.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+            v.push(t);
+        }
+    };
+    let dante = all(dante);
+    let (mut names, mut ips): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for t in all(hosts) {
+        if is_ip(&t) {
+            once(&mut ips, t);
+        } else {
+            // A name's own addresses, when they are known: its Dante one
+            // has its own line, unless it is the only one.
+            let of: Vec<&String> = (a.names.iter())
+                .filter(|(_, n)| n.eq_ignore_ascii_case(&t))
+                .map(|(ip, _)| ip)
+                .collect();
+            let control: Vec<&String> = (of.iter().copied())
+                .filter(|ip| !dante.contains(ip))
+                .collect();
+            for ip in if control.is_empty() { of } else { control } {
+                once(&mut ips, ip.clone());
+            }
+            once(&mut names, t);
+        }
+    }
+    // The name the venue gives the address, when no service said one.
+    if names.is_empty() {
+        for name in ips.iter().chain(&dante).filter_map(|ip| a.names.get(ip)) {
+            once(&mut names, name.clone());
+        }
+        names.truncate(1);
+    }
+    let extra: Vec<String> = dante.into_iter().filter(|t| !ips.contains(t)).collect();
+    let mut out = Vec::new();
+    if ips.is_empty() {
+        out.push([names, extra].concat().join(" · "));
+    } else {
+        out.push([names, ips].concat().join(" · "));
+        if !extra.is_empty() {
+            out.push(format!("Dante {}", extra.join(", ")));
+        }
+    }
+    out.retain(|l| !l.is_empty());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn venue() -> Addresses {
+        Addresses {
+            names: [
+                ("10.0.9.22", "cut.lan"),
+                ("10.0.7.32", "mbc.lan"),
+                ("10.0.7.16", "rack.lan"),
+            ]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .into(),
+            pages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_pc_says_the_name_it_answers_to_and_each_address_once() {
+        let a = venue();
+        // Two networks: the Dante one on its own line.
+        assert_eq!(
+            lines(&a, "10.0.9.22 · ", "10.0.7.22"),
+            ["cut.lan · 10.0.9.22", "Dante 10.0.7.22"]
+        );
+        // One network, its services' name and its address: once each.
+        assert_eq!(
+            lines(&a, "10.0.7.32, mbc.lan · ", "10.0.7.32"),
+            ["mbc.lan · 10.0.7.32"]
+        );
+        // The name alone is said with its address.
+        assert_eq!(lines(&a, "mbc.lan", ""), ["mbc.lan · 10.0.7.32"]);
+        // The DNS gives both its addresses one name: the control one is said
+        // with it, the Dante one on its own line.
+        let mut both = venue();
+        both.names.insert("10.0.7.22".into(), "cut.lan".into());
+        assert_eq!(
+            lines(&both, "cut.lan", "10.0.7.22"),
+            ["cut.lan · 10.0.9.22", "Dante 10.0.7.22"]
+        );
+        // A device alone; one the venue has no name for.
+        assert_eq!(lines(&a, "", "10.0.7.16"), ["rack.lan · 10.0.7.16"]);
+        assert_eq!(lines(&a, "", "10.0.7.99"), ["10.0.7.99"]);
+        assert_eq!(lines(&a, "", ""), Vec::<String>::new());
+    }
+
+    /// A PC with a service, its program's device and a device of the PC's
+    /// own name, and a device alone.
+    fn rig() -> Graph {
+        use super::super::{Node, State};
+        let node = |name: &str, kind, of| Node {
+            of,
+            ..Node::new(name, kind, [String::new(), String::new()])
+        };
+        Graph {
+            nodes: vec![
+                Node::new(
+                    "cut",
+                    NodeKind::Machine,
+                    ["10.0.9.22 · Dante 10.0.7.22".into(), String::new()],
+                ),
+                Node {
+                    app: Some("player".into()),
+                    health: Some(State::Ok),
+                    ..node("10.0.9.22:8920", NodeKind::Service, Some(0))
+                },
+                node("player-cut", NodeKind::Device, Some(0)),
+                node("cut", NodeKind::Device, Some(0)),
+                node("rack", NodeKind::Device, None),
+            ],
+            ..Graph::default()
+        }
+    }
+
+    fn page(on: &str, name: &str, url: &str) -> Page {
+        Page {
+            on: on.into(),
+            name: name.into(),
+            url: url.into(),
+        }
+    }
+
+    #[test]
+    fn a_page_stands_on_its_row_and_a_pcs_own_under_its_name() {
+        let mut g = rig();
+        let ui = page("10.0.9.22:8920", "", "http://cut.lan:8920/");
+        let desk = page("CUT", "Desk", "http://cut.lan/");
+        let a = Addresses {
+            pages: vec![ui.clone(), desk.clone()],
+            ..venue()
+        };
+        let d = Devices {
+            devices: vec![dcontroller_api::Device {
+                name: "rack".into(),
+                address: "10.0.7.16:4440".into(),
+                ..dcontroller_api::Device::default()
+            }],
+            ..Devices::default()
+        };
+        with(&mut g, &d, &a);
+        assert_eq!(g.nodes[0].at, ["cut.lan · 10.0.9.22", "Dante 10.0.7.22"]);
+        assert_eq!(g.nodes[0].pages, [desk]);
+        assert_eq!(g.nodes[1].pages, std::slice::from_ref(&ui));
+        // The Audio view has only the program's device: the same page.
+        assert_eq!(g.nodes[2].pages, [ui]);
+        // The PC's page is not said twice.
+        assert_eq!(g.nodes[3].pages, []);
+        assert_eq!(g.nodes[4].at, ["rack.lan · 10.0.7.16"]);
+        // Drawn: the address under the name, each page a link of its own,
+        // everything inside its box.
+        let p = super::super::layout(&g);
+        let s = super::super::svg(&g, &p, None);
+        for words in [
+            r#"data-testid="map-node-at" x=""#,
+            ">cut.lan · 10.0.9.22</text>",
+            ">Dante 10.0.7.22</text>",
+            r#"<a href="http://cut.lan/" target="_blank" rel="noopener noreferrer""#,
+            ">Desk · cut.lan</text>",
+            ">cut.lan:8920</text>",
+            ">rack.lan · 10.0.7.16</text>",
+        ] {
+            assert!(s.contains(words), "{words}: {s}");
+        }
+        assert_eq!(s.matches(r#"data-testid="map-page""#).count(), 3);
+        let bare = {
+            let mut g = rig();
+            with(&mut g, &d, &Addresses::default());
+            super::super::layout(&g).nodes[0].h
+        };
+        assert!(p.nodes[0].h > bare + 2.0 * super::super::text::SMALL_H);
+    }
+
+    #[test]
+    fn a_program_that_is_a_video_node_of_its_pcs_name_has_its_page() {
+        use super::super::{Node, Program, State};
+        let mut g = rig();
+        // The OBS's box: the PC's name, the OBS service in it, its Dante
+        // device under it; the PC has a page of its own.
+        g.nodes[1] = Node {
+            of: Some(0),
+            program: Some(Program {
+                id: "10.0.9.22:8920".into(),
+                app: "obs".into(),
+                version: None,
+                health: State::Ok,
+                words: String::new(),
+            }),
+            ..Node::new("cut", NodeKind::Video, [String::new(), String::new()])
+        };
+        g.nodes[2] = Node {
+            of: Some(0),
+            lead: Some("cut".into()),
+            ..Node::new("cut-obs", NodeKind::Device, [String::new(), String::new()])
+        };
+        let ui = page("10.0.9.22:8920", "", "http://cut.lan:8920/");
+        let desk = page("cut", "Desk", "http://cut.lan/");
+        let a = Addresses {
+            pages: vec![ui.clone(), desk.clone()],
+            ..venue()
+        };
+        with(&mut g, &Devices::default(), &a);
+        assert_eq!(g.nodes[0].pages, std::slice::from_ref(&desk));
+        assert_eq!(g.nodes[1].pages, std::slice::from_ref(&ui));
+        assert_eq!(g.nodes[2].pages, [ui]);
+    }
+
+    #[test]
+    fn a_long_page_address_stays_inside_its_box_whole() {
+        let mut g = rig();
+        let long = "https://companion.example.org:8000/tablet/stage/left";
+        let a = Addresses {
+            pages: vec![
+                page("cut", "Companion", long),
+                page("10.0.9.22:8920", "", long),
+                page("rack", "Companion", long),
+            ],
+            ..venue()
+        };
+        with(&mut g, &Devices::default(), &a);
+        let p = super::super::layout(&g);
+        let s = super::super::svg(&g, &p, None);
+        let room = super::super::BOX_W - 24.0;
+        // On the machine, its service's row, its program's row, the device.
+        let links: Vec<&str> = s.split("<a href=").skip(1).collect();
+        assert_eq!(links.len(), 4);
+        for l in links {
+            let l = &l[..l.find("</a>").unwrap()];
+            let lines: Vec<&str> = l
+                .split("<text ")
+                .skip(1)
+                .map(|t| &t[t.find('>').unwrap() + 1..t.find("</text>").unwrap()])
+                .collect();
+            for t in &lines {
+                let w = super::super::text::plain_width(t);
+                assert!(w <= room, "{t}: {w}");
+            }
+            let whole = lines.concat().replace(" ·", "").replace(' ', "");
+            assert!(whole.ends_with(&long["https://".len()..]), "{lines:?}");
+        }
+        // And the box is as high as its lines.
+        let short = {
+            let mut g = rig();
+            let a = Addresses {
+                pages: vec![page("rack", "", "http://rack.lan/")],
+                ..venue()
+            };
+            with(&mut g, &Devices::default(), &a);
+            super::super::layout(&g).nodes[4].h
+        };
+        assert!(p.nodes[4].h > short, "{} {short}", p.nodes[4].h);
+    }
+
+    #[test]
+    fn a_page_is_said_as_it_is_typed() {
+        for (url, words) in [
+            ("http://mbc.lan:8490/", "mbc.lan:8490"),
+            ("http://desk.lan/", "desk.lan"),
+            ("http://desk.lan:80/", "desk.lan"),
+            ("http://desk.lan:8080", "desk.lan:8080"),
+            ("https://desk.example.org/ui/", "desk.example.org/ui"),
+        ] {
+            assert_eq!(page("x", "", url).words(), words);
+        }
+    }
+}

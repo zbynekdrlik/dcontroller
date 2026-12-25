@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { INTERCOM, SERVICE, VDISPLAY, VIDEO, scrollTo } from "../env";
+import { INTERCOM, SERVICE, VDISPLAY, VIDEO, scrollTo, pointAt } from "../env";
 
 // The Map's one interaction model (#213, owner 8.12.2026): every kind of
 // box (Dante device, absent device, ASIO side, video node, rig service,
@@ -388,9 +388,9 @@ test("every kind of line is chosen and let go the same way, carries its latency 
   await page.mouse.click(at.x, at.y);
   await expect(page).toHaveURL(/#map$/);
 
-  // Every view: a line's label is its latency in ms (with what is wrong in
-  // trouble), no label when its latency is not known, never a dash; every
-  // line solid but one not measured.
+  // Every view: at rest a line's label says only what is wrong, a good one
+  // has none (#345); pointed at, its latency in ms, none when it is not
+  // known; never a dash; every line solid but one not measured.
   for (const v of ["audio", "video", "intercom"] as View[]) {
     await view(page, v);
     // Attached, not "visible": a straight line's box has no height.
@@ -415,19 +415,24 @@ test("every kind of line is chosen and let go the same way, carries its latency 
       if (s.state !== "unknown") expect(s.dash, `${v} ${s.edge}`).toBe("none");
       if (s.label !== null) {
         expect(s.label, `${v} ${s.edge}`).not.toContain("–");
-        expect(s.label, `${v} ${s.edge}`).toMatch(/^(\d+(\.\d+)? ms( · .+)?|.+ (lost|late|not carried|underruns?))$/);
+        expect(s.state, `${v} ${s.edge}: ${s.label}`).not.toBe("ok");
+        expect(s.label, `${v} ${s.edge}`).not.toMatch(/ ms\b/);
       }
     }
     if (v === "intercom") {
-      const byLeg = Object.fromEntries(seen.map((s) => [s.edge, s.label]));
-      // A leg that names its latency carries it; one that does not, none.
-      expect(byLeg[leg("cam")]).toBe("12 ms");
-      expect(byLeg[leg("phone")]).toBe("40.5 ms");
-      expect(byLeg[leg("desk")]).toBeNull();
-      expect(byLeg[leg("screen")]).toBeNull();
+      // A leg that names its latency says it; one that does not, nothing.
+      for (const [id, says] of [["cam", "12 ms"], ["phone", "40.5 ms"], ["desk", null], ["screen", null]] as const) {
+        await pointAt(page, map.locator(`[data-testid="map-edge"][data-edge="${leg(id)}"]`));
+        await expect(map.locator('[data-testid="map-edge"].hov')).toHaveAttribute("data-edge", leg(id));
+        const label = map.locator(`[data-testid="map-label"][data-edge="${leg(id)}"] text`);
+        if (says) await expect(label).toHaveText(says);
+        else await expect(label).toHaveCount(0);
+      }
     }
     if (v === "video") {
-      expect(seen.find((s) => s.edge.includes("video"))?.label ?? "", "the video line's latency").toMatch(/^\d+(\.\d+)? ms/);
+      const line = seen.find((s) => s.edge.includes("video"))!.edge;
+      await pointAt(page, map.locator(`[data-testid="map-edge"][data-edge="${line}"]`));
+      await expect(map.locator(`[data-testid="map-label"][data-edge="${line}"] text`)).toHaveText(/^\d+(\.\d+)? ms/);
     }
   }
   expect(msgs).toEqual([]);

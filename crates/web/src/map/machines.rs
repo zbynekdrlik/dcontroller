@@ -17,7 +17,7 @@ use dcontroller_api::machines::{Machine, goes_by, went_by};
 use dcontroller_api::service::{MACHINE_APP, Service};
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
-use super::text::{NAME_H, NAME_PX, ROW_PX, SMALL_H, SMALL_PX, width, wrap};
+use super::text::{NAME_H, NAME_PX, ROW_PX, SMALL_H, SMALL_PX, plain_width, width, wrap};
 use super::views::{machine_of, rows_of};
 use super::{Edge, Graph, Node, NodeKind, Rect, State, esc, show};
 
@@ -42,9 +42,96 @@ fn head_names(n: &Node, w: f64) -> Vec<String> {
     wrap(&n.name, w - 24.0, NAME_PX)
 }
 
+/// `text` in small lines of at most `room`: its parts (` · `: a name, an
+/// address) on a line each where they are too long for one.
+fn small(text: &str, room: f64) -> Vec<String> {
+    if plain_width(text) <= room {
+        return vec![text.to_owned()];
+    }
+    text.split(" · ")
+        .flat_map(|p| wrap(p, room, SMALL_PX))
+        .collect()
+}
+
+/// Under a box's name, `w` wide (#345, owner 25.12.2026): the lines of its
+/// address, then those of each of its own pages (a machine's: one with no
+/// row).
+fn reached(n: &Node, w: f64) -> (Vec<String>, Vec<Link>) {
+    let room = w - 24.0;
+    let at = n.at.iter().flat_map(|l| small(l, room)).collect();
+    (at, links(n, room))
+}
+
+/// How high [`reached_svg`] is.
+pub(super) fn reached_height(n: &Node, w: f64) -> f64 {
+    let (at, pages) = reached(n, w);
+    (at.len() + lines_of(&pages)) as f64 * SMALL_H
+}
+
+/// What is under a box's name as SVG at `x`, its top at `y`.
+pub(super) fn reached_svg(n: &Node, w: f64, x: f64, y: f64) -> String {
+    let (at, pages) = reached(n, w);
+    let mut out = String::new();
+    let mut y = y + 11.0;
+    for t in &at {
+        out.push_str(&format!(
+            r#"<text class="at" data-testid="map-node-at" x="{x:.1}" y="{y:.1}">{}</text>"#,
+            esc(t)
+        ));
+        y += SMALL_H;
+    }
+    out + &links_svg(&pages, x, y)
+}
+
+/// A web page's address, opening it in a tab of its own: what it is where
+/// its row does not say it, then the address as it is typed, in the lines
+/// it takes.
+struct Link {
+    url: String,
+    lines: Vec<String>,
+}
+
+/// Box `n`'s pages in lines of at most `room`.
+fn links(n: &Node, room: f64) -> Vec<Link> {
+    n.pages
+        .iter()
+        .map(|p| Link {
+            url: p.url.clone(),
+            lines: match p.name.as_str() {
+                "" => small(p.words(), room),
+                name => small(&format!("{name} · {}", p.words()), room),
+            },
+        })
+        .collect()
+}
+
+fn lines_of(links: &[Link]) -> usize {
+    links.iter().map(|l| l.lines.len()).sum()
+}
+
+/// `links` one under another at `x`, the first line's foot at `y`.
+fn links_svg(links: &[Link], x: f64, mut y: f64) -> String {
+    let mut out = String::new();
+    for l in links {
+        let url = esc(&l.url);
+        out.push_str(&format!(
+            r#"<a href="{url}" target="_blank" rel="noopener noreferrer" draggable="false" data-testid="map-page"><title>{url}</title>"#
+        ));
+        for t in &l.lines {
+            out.push_str(&format!(
+                r#"<text class="page" x="{x:.1}" y="{y:.1}">{}</text>"#,
+                esc(t)
+            ));
+            y += SMALL_H;
+        }
+        out.push_str("</a>");
+    }
+    out
+}
+
 /// How high a frame's head is.
 pub(super) fn head_height(n: &Node, w: f64) -> f64 {
-    HEAD_TOP + head_names(n, w).len() as f64 * NAME_H + HEAD_END
+    HEAD_TOP + head_names(n, w).len() as f64 * NAME_H + reached_height(n, w) + HEAD_END
 }
 
 /// Machine `m`'s frame at (`x`, `y`), `w` wide, and each row's box with
@@ -97,12 +184,15 @@ struct Face {
     under: Vec<(State, Vec<String>)>,
     /// Its sources left out (#255): how many, their words.
     hidden: usize,
+    /// Its web pages, the first lines under its name.
+    pages: Vec<Link>,
 }
 
 impl Face {
     fn under_height(&self) -> f64 {
         let lines: usize =
             self.under.iter().map(|u| u.1.len()).sum::<usize>() + usize::from(self.hidden > 0);
+        let lines = lines + lines_of(&self.pages);
         if lines == 0 {
             0.0
         } else {
@@ -137,8 +227,11 @@ fn face(g: &Graph, m: usize, e: &rows::Entry, w: f64) -> Face {
         "" => 0.0,
         word => width(word, SMALL_PX) + 8.0,
     };
+    let label = label(g, m, e.node);
+    let room = w - ROW_X - ROW_END - taken;
     Face {
-        names: wrap(&label(g, m, e.node), w - ROW_X - ROW_END - taken, ROW_PX),
+        names: wrap(&label, room, ROW_PX),
+        pages: links(n, w - ROW_X - ROW_END),
         right,
         under,
         hidden: n.hidden_sources.len(),
@@ -490,6 +583,8 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         .collect();
     let mut under = String::new();
     let mut y = r.y + r.h + SMALL_H - 5.0;
+    under.push_str(&links_svg(&face.pages, x, y));
+    y += lines_of(&face.pages) as f64 * SMALL_H;
     for (state, lines) in &face.under {
         under.push_str(&format!(
             r#"<text class="why {}" data-testid="map-row-why" x="{x:.1}" y="{y:.1}">{}</text>"#,
@@ -508,7 +603,7 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
     }
     let hover = row_hover(g, i, &entry);
     format!(
-        r#"<g class="node{kind} row{}{marks}{}" data-testid="map-node" data-node="{}"{service}{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}"/><path class="sep" d="M{:.1},{:.1} h{:.0}"/><circle class="dot {dot}" cx="{:.1}" cy="{:.1}" r="4.5"/>{names}{right}{under}</g>"#,
+        r#"<g class="node{kind} row{}{marks}{}" data-testid="map-node" data-node="{}"{service}{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}"/><path class="sep" d="M{:.1},{:.1} h{:.0}"/><circle class="dot {dot}" cx="{:.1}" cy="{:.1}" r="4"/>{names}{right}{under}</g>"#,
         if entry.sub { " sub" } else { "" },
         match (n.off, n.gone) {
             (true, _) => " off",
@@ -645,8 +740,14 @@ fn head(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> String {
             )
         })
         .collect();
+    let reached = reached_svg(
+        n,
+        r.w,
+        r.x + 12.0,
+        r.y + HEAD_TOP + head_names(n, r.w).len() as f64 * NAME_H,
+    );
     format!(
-        r#"<g class="node machine{marks}" data-testid="map-node" data-node="{}" data-machine="{}"{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/>{names}{foot}</g>"#,
+        r#"<g class="node machine{marks}" data-testid="map-node" data-node="{}" data-machine="{}"{data}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/>{names}{reached}{foot}</g>"#,
         esc(&n.name),
         esc(&n.name),
         esc(&format!(

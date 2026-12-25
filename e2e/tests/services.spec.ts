@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav, root, scrollTo } from "../env";
+import { INTERCOM, NOSETTINGS, SERVICE, VDISPLAY, VIDEO, nav, pointAt, root, scrollTo } from "../env";
 
 // A rig service on the Map (#197): its box on the Video view (#213: a
 // service that is no intercom is the Video view's), under its host's box
@@ -215,15 +215,21 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(map.locator(`g.node.service[data-service="${SERVICE.at}"]`)).toHaveCount(1);
     // One style for every kind (#206): no class of its kind, one dash
     // pattern for all four (dante, hdmi, vban, webrtc); a leg carries its
-    // latency when the hub names it (#213), none when it does not.
+    // latency when the hub names it (#213), while it is pointed at (#345),
+    // none when it does not.
     const legLines = map.locator("g.edge.leg");
     expect((await legLines.evaluateAll((es) => es.map((e) => e.getAttribute("data-kind")))).sort()).toEqual(["dante", "hdmi", "vban", "webrtc"]);
     expect(await legLines.evaluateAll((es) => es.filter((e) => /\bleg-/.test(e.getAttribute("class") ?? "")).length)).toBe(0);
     const dashes = () => map.locator("g.edge.leg path.line").evaluateAll((es) => [...new Set(es.map((e) => getComputedStyle(e).strokeDasharray))]);
     expect(await dashes()).toEqual(["none"]);
-    await expect(map.locator("g.lbl")).toHaveCount(2);
-    await expect(map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/cam"] text`)).toHaveText("12 ms");
-    await expect(map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"] text`)).toHaveText("40.5 ms");
+    await expect(map.locator("g.lbl")).toHaveCount(0);
+    for (const [id, says] of [["cam", "12 ms"], ["phone", "40.5 ms"]]) {
+      await pointAt(page, edge(id));
+      await expect(map.locator("g.lbl")).toHaveCount(1);
+      await expect(map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/${id}"] text`)).toHaveText(says);
+    }
+    await pointAt(page, edge("desk"));
+    await expect(map.locator("g.lbl")).toHaveCount(0);
     await expect(page.getByTestId("map-legend-intercom")).toHaveAttribute(
       "title",
       "Point at a line: its kind, values and problems. Click a line or a box: its panel.",
@@ -233,15 +239,18 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(edge("desk")).toHaveAttribute("data-direction", "both");
     await expect(edge("screen")).toHaveAttribute("data-direction", "down");
     const line = (id: string) => edge(id).locator("path.line");
-    await expect(line("phone")).toHaveAttribute("marker-start", "url(#map-arrow-start-ok)");
+    // A good leg's arrow has its line's shade (#345: its way, its sender).
+    const start = /^url\(#map-arrow-start-[rl]\d\)$/;
+    const end = /^url\(#map-arrow-[rl]\d\)$/;
+    await expect(line("phone")).toHaveAttribute("marker-start", start);
     expect(await line("phone").getAttribute("marker-end")).toBeNull();
-    await expect(line("screen")).toHaveAttribute("marker-end", "url(#map-arrow-ok)");
+    await expect(line("screen")).toHaveAttribute("marker-end", end);
     expect(await line("screen").getAttribute("marker-start")).toBeNull();
-    await expect(line("desk")).toHaveAttribute("marker-start", "url(#map-arrow-start-ok)");
-    await expect(line("desk")).toHaveAttribute("marker-end", "url(#map-arrow-ok)");
+    await expect(line("desk")).toHaveAttribute("marker-start", start);
+    await expect(line("desk")).toHaveAttribute("marker-end", end);
     await expect(edge("phone")).toHaveAttribute("data-state", "ok");
     const colour = (id: string) => line(id).evaluate((el) => getComputedStyle(el).stroke);
-    const ok = await colour("phone");
+    const ok = { phone: await colour("phone"), desk: await colour("desk") };
     // The hover: the leg's kind first, then its values.
     const title = (id: string) => edge(id).locator("path.hit title");
     await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms");
@@ -263,12 +272,13 @@ test("an intercom's legs are drawn on the Map and its view shows only them", asy
     await expect(edge("phone")).toHaveClass(/\bbad\b/);
     await expect(edge("desk")).toHaveAttribute("data-state", "ok");
     await expect(line("phone")).toHaveAttribute("marker-start", "url(#map-arrow-start-bad)");
-    expect(await colour("phone")).not.toBe(ok);
-    expect(await colour("desk")).toBe(ok);
+    expect(await colour("phone")).not.toBe(ok.phone);
+    expect(await colour("desk")).toBe(ok.desk);
     await expect(title("phone")).toHaveText("webrtc\nopus 32 kbit/s · 40 ms\nno packets for 4 s");
     // A leg in trouble: its colour says it, and its label says why in the
-    // hub's own words after its latency (owner 16.12.2026), one style.
-    await expect(map.locator("g.lbl")).toHaveCount(2);
+    // hub's own words (owner 16.12.2026), one style.
+    await page.mouse.move(2, 2);
+    await expect(map.locator("g.lbl")).toHaveCount(1);
     await expect(map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/phone"]`)).toContainText("no packets for 4 s");
     // What it reaches in a box of its own is down with it and says why.
     const phoneBox = map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`);
@@ -351,6 +361,7 @@ test("a leg not in use is no green row on the Map, and its service's panel says 
     const edge = (id: string) => map.locator(`g.edge[data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/${id}"]`);
     const label = (id: string) => map.locator(`[data-testid="map-label"][data-edge="#map/leg/${encodeURIComponent(INTERCOM.at)}/${id}"]`);
     await expect(map.locator(`g.node.leg[data-node="${INTERCOM.phone}"]`)).toHaveCount(1, { timeout: 30_000 });
+    await pointAt(page, edge("cam"));
     await expect(label("cam")).toContainText("12 ms", { timeout: 30_000 });
 
     await hub("/_test/link?id=phone&health=ok&state=off");

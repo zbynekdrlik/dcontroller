@@ -153,6 +153,7 @@ fn App() -> impl IntoView {
         machine_note: RwSignal::new(None),
         services: RwSignal::new(None),
         ready: RwSignal::new(readiness::Now::default()),
+        addresses: RwSignal::new(dcontroller_api::Addresses::default()),
     };
     provide_context(mp);
     // A rig service's settings form (#197), kept across the detail's redraws.

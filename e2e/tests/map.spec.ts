@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { DSYNC, nav, problem, root, run } from "../env";
+import { DSYNC, FAR, NAMES, nav, pointAt, problem, root, run } from "../env";
 import { spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -51,8 +51,11 @@ test("the map is the start page: every device a box, every connection a line, a 
   const line = map.locator(`[data-testid="map-edge"][data-from="${DEVICE}"][data-to="${DEVICE}"]`);
   await expect(line).toHaveCount(1);
   await expect(line).not.toHaveAttribute("data-state", "unknown", { timeout: 40_000 });
-  // Its label is its own, over every line (#206), naming the line.
+  // At rest it says nothing (#345): its latency while it is pointed at, on
+  // a label of its own over every line (#206), naming the line.
   const lineLabel = map.locator(`[data-testid="map-label"][data-edge="#map/link/${DEVICE}/${DEVICE}"]`);
+  if ((await line.getAttribute("data-state")) === "ok") await expect(lineLabel).toHaveCount(0);
+  await pointAt(page, line);
   await expect(lineLabel.locator("text")).toContainText("10 ms");
   // #124: a dstack device's box carries its own dsync clock next to the
   // Dante PTP word, as the device says it (/api/clocks), once its trouble
@@ -161,26 +164,13 @@ test("the map is the start page: every device a box, every connection a line, a 
   await expect(detail).toBeVisible();
   await expect(page.getByTestId("map-auto")).toBeVisible();
 
-  // A click on the line's label (nothing lies over it): its chart under the
-  // schema, the choice in the URL. The drawing is replaced whenever its data
-  // or what the mouse points at changes (#206). The mouse still stands where
-  // the menu's "Map" was clicked, over the drawing that came under it:
-  // Chromium points again after a layout change or a scroll, so a box or
-  // line put under the still mouse is pointed at, its labels are placed
-  // again and the label found is replaced (v0.1.151 main CI run 48417686150:
-  // "Element is not attached" during the scroll). Off the Map, nothing is
-  // pointed at; the drawing settles once the links are read (the label's
-  // latency). A poll's redraw (the links every 10 s) can still replace it
-  // between finding and scrolling: the scroll and the read of where the
-  // page stands go again on a fresh label then.
-  await page.mouse.move(1, 1);
+  // A click on the line: its chart under the schema, the choice in the URL.
+  // The drawing is replaced whenever its data or what the mouse points at
+  // changes (#206): `pointAt` finds the line again until it is there.
+  const spot = await pointAt(page, line);
   await expect(lineLabel.locator("text")).toContainText("10 ms", { timeout: 30_000 });
-  let scrolled = -1;
-  await expect(async () => {
-    await lineLabel.scrollIntoViewIfNeeded({ timeout: 2_000 });
-    scrolled = await page.evaluate(() => window.scrollY);
-  }).toPass({ timeout: 20_000 });
-  await lineLabel.click();
+  const scrolled = await page.evaluate(() => window.scrollY);
+  await page.mouse.click(spot.x, spot.y);
   await expect(page).toHaveURL(new RegExp(`#map/link/${DEVICE}/${DEVICE}$`));
   await expect(line).toHaveClass(/\bsel\b/);
   await expect(page.getByTestId("map-auto")).toHaveCount(0);
@@ -221,9 +211,10 @@ test("the map is the start page: every device a box, every connection a line, a 
   // The bridge's way to Dante is a connection too: its hold time, its chart.
   const up = map.locator('[data-testid="map-edge"][data-from="SoundGrid"]');
   const upLabel = map.locator(`[data-testid="map-label"][data-edge="#map/bridge/${BRIDGE}/to-dante"]`);
-  await expect(upLabel.locator("text")).toContainText("7.3 ms");
   await expect(up).toHaveAttribute("data-edge", `#map/bridge/${BRIDGE}/to-dante`);
-  await upLabel.click();
+  const mid = await pointAt(page, up);
+  await expect(upLabel.locator("text")).toContainText("7.3 ms");
+  await page.mouse.click(mid.x, mid.y);
   await expect(page).toHaveURL(new RegExp(`#map/bridge/${BRIDGE}/to-dante$`));
   await expect(page.getByTestId("map-title")).toHaveText("SoundGrid → Dante");
   await expect(page.getByTestId("map-held").locator(".v")).toHaveText("7.30 ms", { timeout: 30_000 });
@@ -232,6 +223,7 @@ test("the map is the start page: every device a box, every connection a line, a 
   expect(await chart.evaluate((el) => (el as any)._dcData.sources.length)).toBe(1);
   const down = map.locator('[data-testid="map-edge"][data-to="SoundGrid"]');
   await expect(down).toHaveAttribute("data-edge", `#map/bridge/${BRIDGE}/to-asio`);
+  await pointAt(page, down);
   await expect(map.locator(`[data-testid="map-label"][data-edge="#map/bridge/${BRIDGE}/to-asio"] text`)).toContainText("7.5 ms");
   await page.screenshot({ path: "test-results/map.png", fullPage: true });
 
@@ -368,34 +360,18 @@ test("the map has the screen: a burger menu, a status strip, a device's click di
   expect(good).toBeGreaterThan(0);
   await expect(map.locator('[data-testid="map-edge"].quiet')).toHaveCount(good);
   await expect(map.locator('[data-testid="map-edge"].quiet').first()).toHaveCSS("opacity", "0.1");
-  // Their labels step back with them (#206: a label is no longer inside its
-  // line, it carries the line's look itself).
+  // Pointing at a quiet line lights it and its label together, though the
+  // label lies in its own layer (#206); let go, it says nothing (#345).
   {
-    const quiet = map.locator('[data-testid="map-label"].quiet');
-    await expect(quiet.first()).toHaveCSS("opacity", "0.1");
-    // A label stepped back takes no click: the line seen under it does.
-    await expect(quiet.first()).toHaveCSS("pointer-events", "none");
-    // Pointing at a quiet line lights it and its label together, though
-    // the label lies in its own layer: a point on the line that is its own.
-    const hash = (await quiet.first().getAttribute("data-edge"))!;
-    const at = await map.locator(`[data-testid="map-edge"][data-edge="${hash}"] path.hit`).evaluate((p) => {
-      const path = p as SVGPathElement;
-      const m = path.getScreenCTM()!;
-      for (const t of [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8]) {
-        const q = path.getPointAtLength(path.getTotalLength() * t);
-        const [x, y] = [q.x * m.a + q.y * m.c + m.e, q.y * m.d + q.x * m.b + m.f];
-        if (document.elementFromPoint(x, y)?.closest("g.edge") === path.closest("g.edge")) return { x, y };
-      }
-      return null;
-    });
-    expect(at).not.toBeNull();
-    await page.mouse.move(at!.x, at!.y);
+    const hash = `#map/bridge/${BRIDGE}/to-dante`;
+    await expect(map.locator('[data-testid="map-label"].quiet')).toHaveCount(0);
+    await pointAt(page, map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`));
     const lit = map.locator(`[data-testid="map-label"][data-edge="${hash}"]`);
     await expect(lit).toHaveClass(/\bhov\b/);
     await expect(lit).toHaveCSS("opacity", "1");
     await expect(map.locator(`[data-testid="map-edge"][data-edge="${hash}"]`)).toHaveCSS("opacity", "1");
     await page.mouse.move(0, 0);
-    await expect(lit).toHaveCSS("opacity", "0.1");
+    await expect(lit).toHaveCount(0);
   }
   // A device chosen while showing problems: its good lines stay back too
   // (owner 5.12: "problems only" showed a green line without errors).
@@ -1126,5 +1102,56 @@ test("late packets the box's config accepts for their sender colour nothing and 
   await expect(cell).toHaveClass(/\bok\b/);
   // A poll still in its handler as the test ends fails it.
   await page.unrouteAll({ behavior: "wait" });
+  expect(msgs).toEqual([]);
+});
+
+// Owner, 25.12.2026 (#345): "teraz tam uz ani ip nie je", "nazov pc nie je
+// jasne ci to je .lan alebo nieco ine", "chybaju url ako sa dostat na
+// jednotlive sluzby". The names come from the venue's DNS, a service's page
+// from the service itself, another page from the box's config.
+test("a box says the name it answers to and its address, a service its page, and a click on that page chooses nothing", async ({ page, context }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const devices = (await page.request.get("/api/devices").then((r) => r.json())).devices;
+  const ip = devices.find((d: any) => d.name === DEVICE).address.split(":")[0];
+  await expect
+    .poll(async () => (await page.request.get("/api/addresses").then((r) => r.json())).names[ip], { timeout: 60_000 })
+    .toMatch(/\.lan$/);
+  // The page the config names, on the far sender's bridge, which this suite
+  // draws nowhere: the server's own answer is passed on with that page moved
+  // to the test device's box (in the config it would stand in the middle of
+  // a box other tests click).
+  const known = await page.request.get("/api/addresses").then((r) => r.json());
+  expect(known.pages).toContainEqual({ on: FAR.device, ...NAMES.page });
+  await page.route("**/api/addresses", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const p of json.pages) if (p.on === FAR.device) p.on = DEVICE;
+    await route.fulfill({ response, json });
+  });
+  await page.goto("/#map");
+  const map = page.getByTestId("map");
+  const box = map.locator(`[data-testid="map-node"][data-node="${DEVICE}"]`);
+  await expect(box.getByTestId("map-node-at").first()).toContainText(ip, { timeout: 30_000 });
+  await expect(box.getByTestId("map-node-at").first()).toContainText(known.names[ip]);
+  const link = box.getByTestId("map-page");
+  await expect(link).toHaveAttribute("href", NAMES.page.url);
+  await expect(link.locator("text")).toHaveText(`${NAMES.page.name} · ${NAMES.page.url.replace("http://", "")}`);
+
+  // A click opens the page in a tab of its own; the Map chooses nothing.
+  const [opened] = await Promise.all([context.waitForEvent("page"), link.click()]);
+  expect(opened.url()).toBe(NAMES.page.url);
+  await opened.close();
+  await expect(page).toHaveURL(/#map$/);
+
+  // The service's own page, found by asking it, on the Video view.
+  await page.getByTestId("map-layer-video").click();
+  const service = map.locator(`[data-testid="map-node"][data-service="${ip}:18790"]`);
+  await expect(service.getByTestId("map-page")).toHaveAttribute("href", /^http:\/\/.+:18790\/$/, { timeout: 60_000 });
+  await expect(page.locator('[data-testid="map-page"][href*="18791"]')).toHaveCount(0);
   expect(msgs).toEqual([]);
 });

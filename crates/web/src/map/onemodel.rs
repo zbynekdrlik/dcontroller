@@ -336,7 +336,17 @@ fn no_box_and_no_line_is_dashed_but_a_line_not_measured() {
                 .nth(1)
                 .and_then(|c| c.split('"').next())
                 .unwrap();
-            for word in class.split(' ') {
+            // A good line's shade (its way, its sender), of no other line.
+            let shade = |w: &str| {
+                let n = w.strip_prefix(['r', 'l']).and_then(|n| n.parse().ok());
+                n.is_some_and(|n: usize| n < SHADES)
+            };
+            assert_eq!(
+                class.split(' ').any(shade),
+                class.split(' ').any(|w| w == "ok"),
+                "{t}"
+            );
+            for word in class.split(' ').filter(|w| !shade(w)) {
                 assert!(
                     [
                         "edge", "ok", "warn", "bad", "unknown", "sel", "of", "focus", "quiet",

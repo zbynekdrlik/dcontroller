@@ -1,19 +1,23 @@
 //! Which lines keep their label, and where it sits (#206, owner 7.12.2026).
 //!
-//! A line's label (a link's latency, a bridge's hold; a rig service's leg
-//! has none, #206) is drawn only where it fits: on the canvas, off every box and off every
-//! label already kept. The lines in trouble go first and always keep
-//! theirs; then the lines of the box pointed at or chosen (and the chosen
-//! line); then the rest. So a small view keeps every label and a dense one
-//! only those that fit, never the trouble ones. Pure: the layout gives each
-//! line its [`Spots`], the drawing asks [`of`] which labels to draw.
+//! At rest a good line has no label (#345, owner 25.12.2026: a latency is
+//! shown only while its line is brought forward), one in trouble says only
+//! what is wrong. The line pointed at or chosen, and every line of the box
+//! pointed at or chosen, says its latency (a bridge its hold; a rig
+//! service's leg has none, #206) where it fits: on the canvas, off every
+//! box, place's name and label already kept; the lines in trouble go first,
+//! and lie over another label before they are dropped. Pure: the layout gives each line its [`Spots`], the
+//! drawing asks [`of`] which labels to draw.
 
 use std::borrow::Borrow;
 
 use super::{Edge, Graph, Placed, Rect, Sel, State, esc};
 
 /// A label's height.
-pub const HEIGHT: f64 = 21.0;
+pub const HEIGHT: f64 = 18.0;
+
+/// A letter of a place's name (`.col-title`: capitals, spaced).
+const TITLE_LETTER: f64 = 10.0;
 
 /// Where a line's label may sit, best first (each a centre), and its width.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,7 +32,10 @@ pub struct Spots {
 /// A line's claim on room for its label: the first served first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
-    /// In trouble (warn or bad): always shown.
+    /// The line the mouse points at (#345: how a latency is read): shown
+    /// wherever no box cuts it, never under another label.
+    Pointed,
+    /// In trouble (warn or bad): shown wherever no box cuts it.
     Trouble,
     /// A line of the box pointed at or chosen, or the chosen line.
     Focus,
@@ -37,15 +44,16 @@ pub enum Rank {
 
 /// How far a label may move off its line to find room: on it first, then
 /// a line's height at a time above and below.
-const OFF_LINE: [f64; 9] = [0.0, 23.0, -23.0, 46.0, -46.0, 69.0, -69.0, 92.0, -92.0];
+const OFF_LINE: [f64; 9] = [0.0, 20.0, -20.0, 40.0, -40.0, 60.0, -60.0, 80.0, -80.0];
 /// How many of them still read as at the line.
 const NEAR: usize = 3;
 
 /// The labels kept, per line (`None`: not drawn). `ranks[k]` is line `k`'s
 /// claim; within a rank the widest goes first (it has the fewest places),
-/// then the graph's order. A trouble label with no free place is drawn all
-/// the same: where it covers no box (another label may lie under it), else
-/// on its first spot.
+/// then the graph's order. A trouble label with no free place is drawn
+/// where it covers no box (another label may lie under it); with none, no
+/// label: a box would cut it (#345), its line keeps its colour and the
+/// strip says the words.
 pub fn place<S: Borrow<Spots>>(
     spots: &[S],
     ranks: &[Rank],
@@ -63,9 +71,9 @@ pub fn place<S: Borrow<Spots>>(
     let mut kept: Vec<Option<Rect>> = vec![None; spots.len()];
     for k in order {
         let Spots { at, w, short } = spots[k].borrow();
-        let Some(&first) = at.first() else {
+        if at.is_empty() {
             continue;
-        };
+        }
         // A label stays on the schema: an arc at the edge has its own
         // beside it, not half past the edge.
         let boxed = |w: f64, (x, y): (f64, f64)| Rect {
@@ -92,12 +100,13 @@ pub fn place<S: Borrow<Spots>>(
         let mut found = tries(whole, NEAR, &free)
             .or_else(|| tries(short?, all, &free))
             .or_else(|| tries(whole, all, &free));
-        if found.is_none() && ranks[k] == Rank::Trouble {
+        if found.is_none() && ranks[k] <= Rank::Trouble {
             // The boxes are drawn over the lines: a label under one would
             // not be seen.
-            found = tries(whole, all, &clear)
-                .or_else(|| tries(short?, all, &clear))
-                .or_else(|| Some(boxed(short.map_or(*w, |s| s.1), first)));
+            let pointed = (0..kept.len()).find(|&j| ranks[j] == Rank::Pointed);
+            let pointed = pointed.and_then(|j| kept[j]);
+            let over = |r: &Rect| clear(r) && !pointed.is_some_and(|p| p.hits(r));
+            found = tries(whole, all, &over).or_else(|| tries(short?, all, &over));
         }
         kept[k] = found;
     }
@@ -133,10 +142,50 @@ pub fn ranks(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Rank> 
         .collect()
 }
 
+/// What a line's label says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Say {
+    /// At rest: what is wrong, nothing on a good line.
+    Wrong,
+    /// Brought forward: its latency too.
+    Latency,
+    /// The chosen line: all it has.
+    All,
+}
+
+/// What each line's label says: `chosen` and the lines of a chosen box,
+/// those of the box `hover`, the line `line` (its `data-edge`) pointed at.
+pub fn say(g: &Graph, chosen: Option<&Sel>, hover: Option<&str>, line: Option<&str>) -> Vec<Say> {
+    let chosen_box = super::chosen_box(g, chosen);
+    let at = hover.map_or_else(Vec::new, |h| super::pointed(g, h));
+    let of = |i: usize| {
+        let picked = |i: usize| chosen_box == Some(i);
+        at.contains(&i) || picked(i) || super::machine_of(g, i).is_some_and(picked)
+    };
+    g.edges
+        .iter()
+        .map(|e| {
+            if chosen.is_some_and(|c| c.same(&e.sel)) {
+                Say::All
+            } else if of(e.from) || of(e.to) || line.is_some_and(|l| l == e.sel.hash()) {
+                Say::Latency
+            } else {
+                Say::Wrong
+            }
+        })
+        .collect()
+}
+
 /// The labels a drawing keeps (see [`place`]). A line with no text (a rig
 /// service's leg, #206) has no spots from the layout, so none, even in
 /// trouble.
-pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> Vec<Option<Rect>> {
+pub fn of(
+    g: &Graph,
+    p: &Placed,
+    chosen: Option<&Sel>,
+    hover: Option<&str>,
+    line: Option<&str>,
+) -> Vec<Option<Rect>> {
     // A leg to its own box inside its service's frame (#280) is drawn
     // as no line, so no label.
     let none = Spots {
@@ -144,34 +193,42 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
         w: 0.0,
         short: None,
     };
-    let ranks = ranks(g, chosen, hover);
+    let mut ranks = ranks(g, chosen, hover);
+    for (rank, e) in ranks.iter_mut().zip(&g.edges) {
+        if line.is_some_and(|l| l == e.sel.hash()) {
+            *rank = Rank::Pointed;
+        }
+    }
+    let say = say(g, chosen, hover, line);
     // The lines that end in one arrow carry one label (#345): the chosen
     // line's, else that of a line pointed at or of a chosen box, else the
     // first's.
     let speaks = |k: usize| {
-        let claim = |j: usize| {
-            (
-                !chosen.is_some_and(|c| c.same(&g.edges[j].sel)),
-                ranks[j],
-                j,
-            )
-        };
+        let claim = |j: usize| (say[j] != Say::All, say[j] != Say::Latency, ranks[j], j);
         (0..p.edges.len())
             .filter(|&j| p.edges[j].bundle == p.edges[k].bundle)
             .min_by_key(|&j| claim(j))
             == Some(k)
     };
-    // The chosen line says all it has: a wider label on the same places.
+    // The chosen line says all it has: a wider label on the same places;
+    // one at rest only what is wrong.
     let full: Vec<Option<Spots>> = p
         .edges
         .iter()
         .zip(&g.edges)
-        .map(|(geo, e)| {
-            (chosen.is_some_and(|c| c.same(&e.sel)) && !e.more.is_empty()).then(|| Spots {
+        .zip(&say)
+        .map(|((geo, e), say)| match say {
+            Say::All if !e.more.is_empty() => Some(Spots {
                 at: geo.spots.at.clone(),
                 w: super::label_width(e, true),
                 short: geo.spots.short.clone(),
-            })
+            }),
+            Say::Wrong => Some(e.wrong().map_or(none.clone(), |t| Spots {
+                at: geo.spots.at.clone(),
+                w: super::words_width(t),
+                short: None,
+            })),
+            _ => None,
         })
         .collect();
     let spots: Vec<&Spots> = p
@@ -187,7 +244,15 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
             }
         })
         .collect();
-    place(&spots, &ranks, &p.nodes, p.width, p.height)
+    // Off the places' names over the boxes too.
+    let mut taken = p.nodes.clone();
+    taken.extend(p.titles.iter().map(|(x, name)| Rect {
+        x: *x,
+        y: 10.0,
+        w: TITLE_LETTER * name.chars().count() as f64,
+        h: 17.0,
+    }));
+    place(&spots, &ranks, &taken, p.width, p.height)
 }
 
 /// A kept label as SVG: the line's label, and the audio it lost. It lies
@@ -196,16 +261,20 @@ pub fn of(g: &Graph, p: &Placed, chosen: Option<&Sel>, hover: Option<&str>) -> V
 /// colours and dims it as its line) and its line's choice, `data-edge`
 /// (`hash`, escaped), which a click on it takes. `chosen`: its line is the
 /// chosen one, its label says all ([`Edge::shown`]).
-pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str, chosen: bool) -> String {
+pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str, say: Say) -> String {
     // What is wrong, after the latency when there is one (#213: a line
     // whose latency is not known says only what is wrong): what it lost in
     // red, else a JPEG XS line's quality trouble in its state's colour
     // (#245).
-    let shown = e.shown(chosen && l.w >= super::label_width(e, true));
+    let shown = match say {
+        Say::Wrong => String::new(),
+        Say::Latency => e.shown(false),
+        Say::All => e.shown(l.w >= super::label_width(e, true)),
+    };
     let sep = if shown.is_empty() { "" } else { " · " };
     // Without them where the whole label had no room (#345): its colour
     // stays, the strip says the words.
-    let whole = l.w >= super::label_width(e, false);
+    let whole = say == Say::Wrong || l.w >= super::label_width(e, false);
     let lost = match (&e.lost, &e.trouble) {
         _ if !whole => String::new(),
         (Some(t), _) => format!(r#"<tspan class="lost">{sep}{}</tspan>"#, esc(t)),
@@ -217,14 +286,14 @@ pub fn svg(e: &Edge, l: &Rect, look: &str, hash: &str, chosen: bool) -> String {
         (None, None) => String::new(),
     };
     format!(
-        r#"<g class="lbl {look}" data-testid="map-label" data-edge="{hash}" data-state="{}"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="10"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
+        r#"<g class="lbl {look}" data-testid="map-label" data-edge="{hash}" data-state="{}"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.0}" rx="9"/><text x="{:.1}" y="{:.1}">{}{lost}</text></g>"#,
         e.state.class(),
         l.x,
         l.y,
         l.w,
         l.h,
         l.x + l.w / 2.0,
-        l.y + 15.0,
+        l.y + 13.0,
         esc(&shown),
     )
 }
@@ -258,8 +327,8 @@ mod tests {
         assert_eq!(
             kept,
             [
-                Some(r(80.0, 39.5, 40.0, HEIGHT)),
-                Some(r(280.0, 39.5, 40.0, HEIGHT))
+                Some(r(80.0, 41.0, 40.0, HEIGHT)),
+                Some(r(280.0, 41.0, 40.0, HEIGHT))
             ]
         );
     }
@@ -276,12 +345,15 @@ mod tests {
             600.0,
             200.0,
         );
-        assert_eq!(kept, [Some(r(80.0, 62.5, 40.0, HEIGHT))]);
+        assert_eq!(kept, [Some(r(80.0, 61.0, 40.0, HEIGHT))]);
     }
 
     #[test]
-    fn a_label_with_no_room_is_dropped_and_a_trouble_label_never() {
-        // Every place within reach of the spot is under one big box.
+    fn a_label_with_no_place_off_the_boxes_is_dropped_whatever_its_line() {
+        // Every place within reach of the spot is under one big box. A
+        // trouble label was drawn there all the same, cut by the box over it
+        // (SNV 25.12.2026, "no windo", #345): its line keeps its colour, the
+        // strip says the words.
         let wall = [r(0.0, 0.0, 600.0, 400.0)];
         let spots = [
             at(100.0, 200.0, 40.0),
@@ -295,14 +367,52 @@ mod tests {
             600.0,
             400.0,
         );
-        assert_eq!(kept, [None, Some(r(280.0, 189.5, 40.0, HEIGHT)), None]);
+        assert_eq!(kept, [None, None, None]);
+    }
+
+    #[test]
+    fn the_line_pointed_at_says_its_latency_whatever_box_is_chosen() {
+        // Pointing is how a latency is read (#345): the labels of a chosen
+        // box's lines never take the last room from it. Room for one label,
+        // which every line wants.
+        let g = dense(16, 5);
+        let mut p = layout(&g);
+        p.nodes = vec![r(0.0, 0.0, 600.0, 91.0), r(0.0, 109.0, 600.0, 4000.0)];
+        (p.width, p.height) = (600.0, 4000.0);
+        for e in &mut p.edges {
+            e.spots = at(300.0, 100.0, 60.0);
+        }
+        let chosen = Sel::Device { name: "d00".into() };
+        let of_it = |e: &Edge| [e.from, e.to].contains(&super::super::node_of(&g, "d00").unwrap());
+        let k = g.edges.iter().position(|e| !of_it(e)).unwrap();
+        let line = g.edges[k].sel.hash();
+        assert!(of(&g, &p, Some(&chosen), None, Some(&line))[k].is_some());
+        assert!(of(&g, &p, Some(&chosen), None, None)[k].is_none());
+    }
+
+    #[test]
+    fn no_label_lies_over_a_places_name() {
+        // SNV 25.12.2026: a trouble label over the boxes lay on "FOH1".
+        let mut g = dense(16, 5);
+        g.places = (0..16)
+            .map(|i| (format!("d{i:02}"), format!("Place {}", i % 3)))
+            .collect();
+        let mut p = layout(&g);
+        let bad = g.edges.iter().position(|e| e.state == State::Bad).unwrap();
+        // Its line's one place: on the second place's name.
+        let (x, name) = p.titles[1].clone();
+        p.edges[bad].spots = at(x + 20.0, 18.0, 60.0);
+        p.edges[bad].bundle = usize::MAX;
+        let title = r(x, 10.0, 10.0 * name.len() as f64, 17.0);
+        let l = of(&g, &p, None, None, None)[bad];
+        assert!(l.is_none_or(|l| !l.hits(&title)), "{l:?} on {title:?}");
     }
 
     #[test]
     fn trouble_then_focus_then_the_rest_are_served_first_whatever_their_order() {
         // Three lines want one place, room for one label only (a box above
         // and below, the canvas' own edges): the rank decides who has it.
-        let walls = [r(0.0, 0.0, 600.0, 89.5), r(0.0, 110.5, 600.0, 300.0)];
+        let walls = [r(0.0, 0.0, 600.0, 91.0), r(0.0, 109.0, 600.0, 300.0)];
         let one = || at(300.0, 100.0, 60.0);
         let spots = [one(), one(), one()];
         let take = |ranks: [Rank; 3]| {
@@ -336,9 +446,9 @@ mod tests {
             ..at(150.0 + w / 2.0 - 45.0, 100.0, w)
         };
         let put = |s: Spots| place(&[s], &[Rank::Trouble], &walls, 600.0, 400.0)[0].unwrap();
-        assert_eq!(put(one(180.0, Some(60.0))), r(120.0, 89.5, 60.0, HEIGHT));
+        assert_eq!(put(one(180.0, Some(60.0))), r(120.0, 91.0, 60.0, HEIGHT));
         // Room for the whole one: whole.
-        assert_eq!(put(one(90.0, Some(60.0))), r(105.0, 89.5, 90.0, HEIGHT));
+        assert_eq!(put(one(90.0, Some(60.0))), r(105.0, 91.0, 90.0, HEIGHT));
         // Drawn so: the latency in the line's colour, no words cut.
         let d = Devices {
             devices: vec![dev("a", 2, &[]), dev("b", 0, &[Some("a")])],
@@ -350,7 +460,7 @@ mod tests {
         };
         let g = build(&d, Some(&l), Span::H1);
         let e = &g.edges[0];
-        let label = |w: f64| super::svg(e, &r(0.0, 0.0, w, HEIGHT), "bad", "#x", false);
+        let label = |w: f64| super::svg(e, &r(0.0, 0.0, w, HEIGHT), "bad", "#x", Say::Latency);
         let whole = super::super::label_width(e, false);
         assert!(
             label(whole).contains(r#">1 ms<tspan class="lost"> · 5 000 late</tspan></text>"#),
@@ -360,6 +470,12 @@ mod tests {
         let short = super::super::short_width(e).unwrap();
         assert!(short < whole);
         assert!(label(short).contains(">1 ms</text>"), "{}", label(short));
+        // At rest only what is wrong, no latency.
+        let rest = super::svg(e, &r(0.0, 0.0, 60.0, HEIGHT), "bad", "#x", Say::Wrong);
+        assert!(
+            rest.contains(r#"><tspan class="lost">5 000 late</tspan></text>"#),
+            "{rest}"
+        );
     }
 
     #[test]
@@ -367,7 +483,7 @@ mod tests {
         // Room for one label, between two boxes; two lines in trouble want
         // it. The second's first spot is under a box (drawn over the lines,
         // it would hide the label): it lies over the first label instead.
-        let walls = [r(0.0, 0.0, 600.0, 89.5), r(0.0, 110.5, 600.0, 300.0)];
+        let walls = [r(0.0, 0.0, 600.0, 91.0), r(0.0, 109.0, 600.0, 300.0)];
         let spots = [
             at(300.0, 100.0, 60.0),
             Spots {
@@ -383,14 +499,14 @@ mod tests {
             600.0,
             400.0,
         );
-        let one = Some(r(270.0, 89.5, 60.0, HEIGHT));
+        let one = Some(r(270.0, 91.0, 60.0, HEIGHT));
         assert_eq!(kept, [one, one]);
     }
 
     #[test]
     fn within_a_rank_the_widest_goes_first() {
         // Room for one: the wide label (late packets counted) has it.
-        let walls = [r(0.0, 0.0, 600.0, 89.5), r(0.0, 110.5, 600.0, 300.0)];
+        let walls = [r(0.0, 0.0, 600.0, 91.0), r(0.0, 109.0, 600.0, 300.0)];
         let spots = [at(300.0, 100.0, 30.0), at(300.0, 100.0, 90.0)];
         let kept = place(&spots, &[Rank::Rest, Rank::Rest], &walls, 600.0, 400.0);
         assert_eq!(
@@ -404,9 +520,9 @@ mod tests {
         // At the right edge: pushed in, not cut. Over the bottom: dropped.
         let spots = [at(598.0, 50.0, 40.0), at(300.0, 195.0, 40.0)];
         let kept = place(&spots, &[Rank::Rest, Rank::Rest], &[], 600.0, 200.0);
-        assert_eq!(kept[0], Some(r(556.0, 39.5, 40.0, HEIGHT)));
+        assert_eq!(kept[0], Some(r(556.0, 41.0, 40.0, HEIGHT)));
         // Moved up a line's height: inside.
-        assert_eq!(kept[1], Some(r(280.0, 161.5, 40.0, HEIGHT)));
+        assert_eq!(kept[1], Some(r(280.0, 166.0, 40.0, HEIGHT)));
         let low = place(
             &[at(300.0, 195.0, 40.0)],
             &[Rank::Rest],
@@ -456,53 +572,74 @@ mod tests {
     }
 
     #[test]
-    fn a_dense_view_keeps_the_labels_that_fit_and_every_trouble_label() {
+    fn at_rest_only_a_line_in_trouble_says_something_and_no_latency() {
+        // Owner 25.12.2026 (#345): the latencies only while a line, or
+        // lines, are brought forward.
         let g = dense(16, 5);
         assert_eq!(g.edges.len(), 80);
         let p = layout(&g);
-        let kept = of(&g, &p, None, None);
+        let kept = of(&g, &p, None, None, None);
         let bad = g
             .edges
             .iter()
             .position(|e| e.state == State::Bad)
             .expect("one line in trouble");
         assert_eq!(g.edges.iter().filter(|e| e.state == State::Bad).count(), 1);
-        // The trouble label stays; some others give way; the kept ones sit
-        // off the boxes and off each other.
-        assert!(kept[bad].is_some());
-        let shown: Vec<Rect> = kept.iter().flatten().copied().collect();
-        let dropped = kept.len() - shown.len();
-        assert!(
-            dropped > 0 && !shown.is_empty(),
-            "{dropped} of {} dropped",
-            kept.len()
-        );
-        for (i, l) in shown.iter().enumerate() {
-            assert!(!p.nodes.iter().any(|n| n.hits(l)), "label {i} on a box");
-            for o in &shown[i + 1..] {
-                assert!(!l.hits(o), "labels overlap");
-            }
+        for (k, l) in kept.iter().enumerate() {
+            assert_eq!(l.is_some(), k == bad, "line {k}");
         }
-        // The drawing has exactly the kept labels.
         let s = svg(&g, &p, None);
-        assert_eq!(s.matches(LABEL).count(), shown.len());
-        // The same rig keeps the same labels every time.
-        assert_eq!(of(&g, &p, None, None), kept);
+        assert_eq!(s.matches(LABEL).count(), 1);
+        assert!(!s[s.find(LABEL).unwrap()..].contains(" ms<"), "{s}");
+        // The line pointed at says its latency, no other.
+        for k in (0..g.edges.len()).filter(|&k| k != bad) {
+            let line = g.edges[k].sel.hash();
+            let lit = of(&g, &p, None, None, Some(&line));
+            for (j, l) in lit.iter().enumerate() {
+                assert_eq!(l.is_some(), j == bad || j == k, "{line}: line {j}");
+            }
+            let show = Show {
+                line: Some(line),
+                ..Show::default()
+            };
+            let s = svg_with(&g, &p, None, &show);
+            assert_eq!(s.matches(LABEL).count(), 2);
+            assert!(s.contains(&format!(">{}</text>", g.edges[k].label)));
+        }
+    }
+
+    #[test]
+    fn the_labels_of_a_box_pointed_at_keep_off_the_boxes_and_each_other() {
+        let g = dense(16, 5);
+        let p = layout(&g);
+        for n in &g.nodes {
+            let kept = of(&g, &p, None, Some(&n.name), None);
+            let shown: Vec<Rect> = kept.iter().flatten().copied().collect();
+            assert!(!shown.is_empty());
+            for (i, l) in shown.iter().enumerate() {
+                assert!(!p.nodes.iter().any(|n| n.hits(l)), "label {i} on a box");
+                for o in &shown[i + 1..] {
+                    assert!(!l.hits(o), "labels overlap");
+                }
+            }
+            // The same rig keeps the same labels every time.
+            assert_eq!(of(&g, &p, None, Some(&n.name), None), kept);
+        }
     }
 
     #[test]
     fn pointing_at_a_box_or_choosing_it_brings_its_lines_labels_back() {
         let g = dense(16, 5);
         let p = layout(&g);
-        let calm = of(&g, &p, None, None);
+        let calm = of(&g, &p, None, None, None);
         // Lines that end in one arrow share one label (#345).
         let said = |kept: &[Option<Rect>], k: usize| {
             (0..kept.len()).any(|j| p.edges[j].bundle == p.edges[k].bundle && kept[j].is_some())
         };
-        // A box whose line lost its label in the dense view.
+        // A box whose line says nothing at rest.
         let k = (0..g.edges.len())
             .find(|&k| !said(&calm, k))
-            .expect("a dropped label");
+            .expect("a quiet line");
         let name = g.nodes[g.edges[k].to].name.clone();
         let mine = |kept: &[Option<Rect>]| {
             g.edges
@@ -512,10 +649,10 @@ mod tests {
                 .all(|(i, _)| said(kept, i))
         };
         assert!(!mine(&calm));
-        let pointed = of(&g, &p, None, Some(&name));
+        let pointed = of(&g, &p, None, Some(&name), None);
         assert!(mine(&pointed), "every line of {name} keeps its label");
         let chosen = Sel::Device { name: name.clone() };
-        assert!(mine(&of(&g, &p, Some(&chosen), None)));
+        assert!(mine(&of(&g, &p, Some(&chosen), None, None)));
         // The trouble label stays whatever is pointed at.
         let bad = g.edges.iter().position(|e| e.state == State::Bad).unwrap();
         assert!(pointed[bad].is_some());
@@ -606,8 +743,12 @@ mod tests {
         // name stays over them.
         let g = dense(6, 2);
         let p = layout(&g);
-        let kept = of(&g, &p, None, None);
-        let s = svg(&g, &p, None);
+        let kept = of(&g, &p, None, Some("d03"), None);
+        let show = Show {
+            hover: Some("d03".into()),
+            ..Show::default()
+        };
+        let s = svg_with(&g, &p, None, &show);
         let first = s.find(LABEL).expect("labels drawn");
         let last = s.rfind(LABEL).unwrap();
         assert!(s.rfind(r#"<path class="line""#).unwrap() < first);
@@ -708,7 +849,7 @@ mod tests {
         }
         let p = layout(&g);
         assert!(p.edges[bad].spots.at.is_empty() && p.edges[ok].spots.at.is_empty());
-        let kept = of(&g, &p, None, None);
+        let kept = of(&g, &p, None, None, None);
         assert_eq!((kept[bad], kept[ok]), (None, None));
         let s = svg(&g, &p, None);
         assert_eq!(s.matches(LABEL).count(), kept.iter().flatten().count());

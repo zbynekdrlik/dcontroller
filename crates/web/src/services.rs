@@ -1526,7 +1526,7 @@ mod tests {
         assert!(
             svg.contains(r#"data-direction="both"><path class="line""#)
                 && svg.contains(
-                    r#"marker-start="url(#map-arrow-start-ok)" marker-end="url(#map-arrow-ok)"/>"#
+                    r#"marker-start="url(#map-arrow-start-l0)" marker-end="url(#map-arrow-l0)"/>"#
                 ),
             "{svg}"
         );

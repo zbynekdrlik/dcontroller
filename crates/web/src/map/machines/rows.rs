@@ -12,7 +12,7 @@ use super::super::views::{
 use super::super::{Graph, NodeKind, State};
 
 /// A row's name line, in px.
-pub const ROW_H: f64 = 24.0;
+pub const ROW_H: f64 = 22.0;
 
 /// A line of words under a row: why it is in trouble, or its legs.
 #[derive(Debug, Clone, PartialEq, Eq)]

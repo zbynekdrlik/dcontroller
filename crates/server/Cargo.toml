@@ -9,11 +9,11 @@ description = "Web Dante controller server: serves the PWA and the controller AP
 [dependencies]
 anyhow = "1"
 # The Dante stack (GPL-3.0-or-later, like this crate): discovery and ARC reads.
-dstack = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.333" }
+dstack = { git = "https://github.com/zbynekdrlik/dstack", tag = "v1.0.5" }
 # The far sender's bridge (#190, dstack #543): one process per far sender.
-dstack-far = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.333" }
+dstack-far = { git = "https://github.com/zbynekdrlik/dstack", tag = "v1.0.5" }
 # The bridge's Dante device settings (ports, place, clock), dstack-far's own.
-dlink = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.333" }
+dlink = { git = "https://github.com/zbynekdrlik/dstack", tag = "v1.0.5" }
 dcontroller-api = { path = "../api" }
 # The Dante interface's IPv4 address; already in the tree through dstack.
 if-addrs = "0.15"
@@ -29,6 +29,9 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 # late or foreign answers skipped, a walk always moves forward. CC0.
 csnmp = "0.6"
 toml = "0.9"
+# The names the venue's DNS gives an address (#345): every PTR record,
+# which the system's getnameinfo cuts to one of them in any order.
+hickory-resolver = { version = "0.26", default-features = false, features = ["tokio", "system-config"] }
 # The dsync service nodes' status over the LAN: one plain HTTP GET each
 # (no TLS: the nodes serve http on the rig LAN).
 ureq = { version = "2", default-features = false }

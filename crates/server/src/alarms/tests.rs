@@ -30,6 +30,7 @@ fn shared(history: Arc<Store>, alarms: Alarms) -> Shared {
         netcfg: Arc::default(),
         tls: None,
         dstack_pins: Arc::default(),
+        addresses: Arc::default(),
         tally_wifi: Arc::default(),
         late_accepted: Arc::default(),
         readiness: Arc::default(),
