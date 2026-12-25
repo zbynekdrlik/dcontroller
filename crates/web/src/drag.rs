@@ -322,6 +322,9 @@ fn end(d: &Drag) {
     }
 }
 
+/// A press that moves this far is a drag, a shorter one a click.
+pub const STARTS_PX: f64 = 8.0;
+
 /// Listens on the page for drags on the schema inside `wrap` and hands each
 /// drop to `on_drop`. Installed once; the listeners live with the page.
 pub fn install(wrap: Element, on_drop: impl Fn(Dropped) + 'static) {
@@ -370,7 +373,7 @@ pub fn install(wrap: Element, on_drop: impl Fn(Dropped) + 'static) {
             };
             let (x, y) = (f64::from(e.client_x()), f64::from(e.client_y()));
             if d.marks.is_none() {
-                if (x - d.x).hypot(y - d.y) < 8.0 {
+                if (x - d.x).hypot(y - d.y) < STARTS_PX {
                     return;
                 }
                 begin(d);
