@@ -6,7 +6,8 @@ It reads `/api/alarms` and `/api/changes` (the mDNS meter's alarms, for dstack) 
 rig/facts/venues.toml, the way the rig test reads its readiness. What is an alarm, whom it is told and in which words
 is decided in rig_alarm_watch_decision.py; sending and the pace shared with the lease watch are rig_watch_common.py.
 One look sends one receiver one message, whatever it has to say. What nobody took stays in the state and is tried
-again at every look, within the pace.
+again at every look, within the pace. A message that only says what is over leaves the last one of the pace to a start
+(25.12.2026: a start waited 4 minutes behind ends).
 
 The state is written before the first send and after each one taken: a look killed in a send may tell that once more, it
 never swallows it.
@@ -150,7 +151,8 @@ class Look:
 
     def send(self, to: str, items: list, why_not: dict) -> str:
         """"" once TO took ITEMS as one message, else why it did not."""
-        why = common.send(to, decision.message(to, items, why_not, self.links))
+        over = all(decision.waits(r) for _, r in items)
+        why = common.send(to, decision.message(to, items, why_not, self.links), over)
         if not why:
             for _, r in items:
                 decision.taken(r, to)
@@ -168,14 +170,16 @@ class Look:
             if not why:
                 continue
             why_not[to] = why
-            wait = [x for x in items if why == common.TOO_OFTEN and decision.waits(x[1])]
+            wait = [x for x in items if why in (common.TOO_OFTEN, common.KEPT) and decision.waits(x[1])]
             if wait:
                 print(f"waits for {to} ({why}): {_names(wait)}", flush=True)
             ours += [x for x in items if x not in wait]
         if ours:
             ours.sort(key=lambda x: x[1].end is not None)
             why = self.send(common.US, ours, why_not)
-            if why:
+            if why == common.KEPT:
+                print(f"waits for {common.US} ({why}): {_names(ours)}", flush=True)
+            elif why:
                 others = "".join(f"; {to}: {w}" for to, w in why_not.items())
                 self.fail(f"nobody took it, the next look tries again: {_names(ours)}: {common.US}: {why}{others}")
 

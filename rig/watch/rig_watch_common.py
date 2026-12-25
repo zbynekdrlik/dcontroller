@@ -28,6 +28,7 @@ import rig_lease_sidecar as rsc  # noqa: E402
 US = "dcontroller"
 TRIES, TRIES_WINDOW_S = 3, 600
 TOO_OFTEN = f"tried {TRIES} times in the last {TRIES_WINDOW_S // 60} minutes"
+KEPT = f"the last message in {TRIES_WINDOW_S // 60} minutes is a start's"
 PEER_TIMEOUT_S = 30  # a hung session holds peer_channel.py for 12 s
 NOTIFY_TIMEOUT_S = 60
 
@@ -73,10 +74,10 @@ def clock() -> int:
     return int(time.time())
 
 
-def take_try(to: str) -> bool:
-    """Count one more try of TO in the shared pace; False when it has had its share. OSError when the pace cannot be
-    written: then nothing may be sent. The time is read under the lock: a look runs for minutes, and one that brought
-    its own start would drop the tries another watch made since."""
+def take_try(to: str, keep: int = 0) -> bool:
+    """Count one more try of TO in the shared pace; False when it has had its share but KEEP of it. OSError when the
+    pace cannot be written: then nothing may be sent. The time is read under the lock: a look runs for minutes, and one
+    that brought its own start would drop the tries another watch made since."""
     path = state_file("RIG_WATCH_PACE", "rig-watch", "pace.json")
     os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
     with rsc.locked(path):
@@ -84,7 +85,7 @@ def take_try(to: str) -> bool:
         for who, times in (rsc.read_json(path, "rig watch pace") or {}).items():
             if isinstance(times, list) and (left := recent([t for t in times if type(t) is int], now)):
                 pace[who] = left
-        if len(pace.get(to, [])) >= TRIES:
+        if len(pace.get(to, [])) >= TRIES - keep:
             return False
         pace[to] = [*pace.get(to, []), now]
         rsc.write_json(path, pace)
@@ -105,10 +106,11 @@ def run(args: list, timeout_s: int, text: str = "") -> tuple:
     return "", ((r.stderr.strip() or r.stdout.strip()).splitlines() or [f"exit {r.returncode}"])[-1][:200]
 
 
-def send(to: str, text: str) -> str:
-    """"" once a live session of TO took TEXT, else why none did (TOO_OFTEN: it was not asked)."""
-    if not take_try(to):
-        return TOO_OFTEN
+def send(to: str, text: str, over: bool = False) -> str:
+    """"" once a live session of TO took TEXT, else why none did (TOO_OFTEN, KEPT: it was not asked). TEXT with nothing
+    but what is OVER leaves the last try to something that starts."""
+    if not take_try(to, keep=1 if over else 0):
+        return KEPT if over else TOO_OFTEN
     return run(["-I", path_of("RIG_PEER_CHANNEL", "devel", "airuleset", "peer_channel.py"), "send",
                 "--project", US, "--to", to], PEER_TIMEOUT_S, text)[1]
 

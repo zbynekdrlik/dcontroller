@@ -399,7 +399,7 @@ impl RigTest {
     pub fn new(cfg: Option<Config>) -> Self {
         RigTest {
             cfg,
-            agent: ureq::AgentBuilder::new()
+            agent: crate::noanswer::agent()
                 .user_agent(&services::user_agent())
                 .build(),
             starting: Mutex::new(()),

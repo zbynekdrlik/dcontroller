@@ -349,6 +349,49 @@ def test_the_pace_is_shared_with_the_lease_watch_and_only_what_is_open_goes_roun
     assert known.receivers()[2:] == ["obs"] and "ENDED" in known.told()[2][1] and "the first" in known.told()[2][1]
 
 
+def test_what_is_over_leaves_the_last_message_to_a_start(known):
+    """25.12.2026: ends had obs's last messages, stream-snv's start of 07:52:07 reached it at 07:56:30."""
+    a, b = alarm("a", words="the first"), alarm("b", words="the second")
+    known.start(a)
+    known.start(b)
+    known.look()
+    known.end(a)
+    known.look()
+    assert known.receivers() == ["obs", "obs"]
+    known.end(b)
+    r = known.look()
+    assert (r.returncode, r.stderr) == (0, "") and known.receivers() == ["obs", "obs"]
+    assert "waits for obs (the last message in 10 minutes is a start's): snv b ended" in r.stdout
+    known.start(alarm("c", words="the third"))
+    known.look()
+    assert known.receivers() == ["obs"] * 3
+    assert "STARTED" in known.told()[2][1] and "the third" in known.told()[2][1] and "the second" in known.told()[2][1]
+
+
+def test_what_is_over_goes_by_itself_once_the_share_is_free_again(known):
+    a = alarm(words="the first")
+    known.start(a)
+    known.look()
+    known.pace.write_text(json.dumps({"obs": [int(time.time()) - 5] * 2}))
+    known.end(a)
+    known.look()
+    assert known.receivers() == ["obs"]
+    known.later(600)
+    known.look()
+    assert known.receivers() == ["obs", "obs"] and "ENDED" in known.told()[1][1]
+
+
+def test_dcontrollers_own_ends_wait_too_and_that_is_no_error(known):
+    a = alarm("reader:history", project="dcontroller", words="reads not stored")
+    known.start(a)
+    known.look()
+    known.pace.write_text(json.dumps({"dcontroller": [int(time.time()) - 5] * 2}))
+    known.end(a)
+    r = known.look()
+    assert (r.returncode, r.stderr) == (0, "") and known.receivers() == ["dcontroller"]
+    assert "waits for dcontroller (the last message in 10 minutes is a start's): snv reader:history ended" in r.stdout
+
+
 def test_a_receiver_is_never_asked_more_than_its_share(known):
     known.sessions()
     known.start(alarm())

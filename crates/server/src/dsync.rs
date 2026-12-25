@@ -266,7 +266,7 @@ impl ureq::Resolver for Names {
 
 /// The HTTP client of the reader.
 fn agent_with(names: Names) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    crate::noanswer::agent()
         .timeout(WAIT)
         .resolver(names)
         .build()
@@ -313,7 +313,8 @@ pub fn take(
 /// three rounds with every one of `nodes` silent, asked one after another.
 /// Less, and a rig that is off as a whole would start every count anew.
 fn gap(nodes: usize) -> Duration {
-    let waits = WAIT.saturating_mul(u32::try_from(nodes).unwrap_or(u32::MAX));
+    let waits =
+        crate::noanswer::CONNECT_WAIT.saturating_mul(u32::try_from(nodes).unwrap_or(u32::MAX));
     READ_EVERY.saturating_add(waits).saturating_mul(3)
 }
 
@@ -619,11 +620,25 @@ mod tests {
 
     #[test]
     fn a_rig_off_as_a_whole_is_still_counted_from_read_to_read() {
-        // Every node silent: a round takes a wait each.
+        // Every node silent: a round takes a wait for a connection each.
         for n in [1, 8, 20] {
-            let round = READ_EVERY + WAIT * n;
+            let round = READ_EVERY + crate::noanswer::CONNECT_WAIT * n;
             assert!(gap(n as usize) >= round * 2, "{n} nodes");
         }
+    }
+
+    #[test]
+    fn a_node_that_answers_no_connection_holds_its_ask_for_seconds_only() {
+        // 25.12.2026, stream-snv dropped: each ask of it stood 30 s, ureq's
+        // own wait for a connection. Shorter than the kernel's word for an
+        // address nobody is at (3.06-3.11 s, measured at SNV) it may not be:
+        // that one names a PC that is off (#345).
+        let (at, _held) = crate::noanswer::black_hole();
+        let t = Instant::now();
+        let said = ask(&agent_with(Names::default()), &at.to_string()).unwrap_err();
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(3500), "{took:?}: {said}");
+        assert!(took < Duration::from_secs(6), "{took:?}: {said}");
     }
 
     #[test]
