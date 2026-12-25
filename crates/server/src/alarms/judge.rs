@@ -433,7 +433,7 @@ fn video_read(r: &Reads) -> bool {
 pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
     let mut look = Look::new();
     readers(r, &mut look);
-    let mut gone = boxes(r, &mut look);
+    let mut gone = boxes(r, open, &mut look);
     event(entries, r, &mut gone, &mut look);
     hubs(entries, r, &gone, open, &mut look);
     let unstored = captures(r, &gone, &mut look) | lines(entries, r, &gone, &mut look);
@@ -718,7 +718,7 @@ fn readers(r: &Reads, look: &mut Look) {
 
 /// The OBS boxes, and the node list itself while it was never read (its
 /// nodes are not known then); the silent ones are given back.
-fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
+fn boxes(r: &Reads, open: &[String], look: &mut Look) -> Vec<Gone> {
     let mut gone = Vec::new();
     for (n, app) in cutting(r) {
         let whose = project(Some(app));
@@ -767,13 +767,18 @@ fn boxes(r: &Reads, look: &mut Look) -> Vec<Gone> {
         }
     }
     // An OBS known only by its still inputs, every one of them from another
-    // box that is gone, is no fault of its own (strih's OBS off took both of
-    // stream's, #259). One by one, so of two boxes that take from each other
-    // one stays.
+    // box that is gone or starts again, is no fault of its own (strih's OBS
+    // off took both of stream's, #259), unless it was said before that. One
+    // by one, so of two boxes that take from each other one stays.
     let mut i = 0;
     while i < gone.len() {
         let g: &Gone = &gone[i];
-        if g.still && source_gone(&g.name, r, &gone).is_some_and(|s| s.key != g.key) {
+        let taken = g.still
+            && !open.contains(&g.key)
+            && source_of(&g.name, r).is_some_and(|s| {
+                gone.iter().any(|x| same(&x.name, s)) || r.starting.iter().any(|x| same(x, s))
+            });
+        if taken {
             look.insert(g.key.clone(), Verdict::Over(""));
             gone.remove(i);
         } else {
@@ -836,10 +841,11 @@ struct Down {
 /// OBS on an OBS box whose node answers (#259: the node's port is
 /// camera-box's follower, which answers on while OBS is down, and serves
 /// OBS's own status too): that status (`app: obs`, `service::programs`)
-/// silent, or saying OBS is off, or every input of it that counts frames
+/// silent, or saying OBS is off (`off` and `bad` is one that runs though it
+/// is switched off), or every input of it that counts frames
 /// ([`STILL_INPUTS`] or more) standing still, whatever the status says: a
-/// crash is in it only after 45 s. Any other trouble it says is said apart
-/// and takes nothing (`obs_trouble`).
+/// crash is in it only once OBS's log was silent for 30 s. Any other trouble
+/// it says is said apart and takes nothing (`obs_trouble`).
 fn obs_down(n: &api::VideoNode, app: &str, r: &Reads) -> Option<Down> {
     let program = api::service::programs(Some(&r.video), &r.services)
         .into_iter()
@@ -848,7 +854,9 @@ fn obs_down(n: &api::VideoNode, app: &str, r: &Reads) -> Option<Down> {
     if let Some(s) = program {
         let how = match s.error.as_deref() {
             Some(e) if e != svc::NOT_ASKED => Some("does not run"),
-            None if s.off() && secs(s.age_s) <= STUCK => Some("is off"),
+            None if s.off() && s.health.as_deref() != Some("bad") && secs(s.age_s) <= STUCK => {
+                Some("is off")
+            }
             _ => None,
         };
         if let Some(how) = how {
@@ -876,19 +884,18 @@ fn pictures_into<'a>(node: &str, r: &'a Reads) -> impl Iterator<Item = &'a api::
     of.filter(move |c| same(&c.node, &node) && c.direction == "in" && c.kind != "dante")
 }
 
-/// The one box that cuts, is gone and so took every input of `node` that
-/// names its source: each stands still and comes from it. An input that
-/// names none (an NDI one) tells nothing.
-fn source_gone<'a>(node: &str, r: &Reads, gone: &'a [Gone]) -> Option<&'a Gone> {
-    let mut whose: Option<&Gone> = None;
+/// The one other box that cuts and that every input of `node` naming its
+/// source comes from, while each of those stands still. An input that names
+/// none (an NDI one) tells nothing.
+fn source_of<'a>(node: &str, r: &'a Reads) -> Option<&'a str> {
+    let mut whose: Option<&str> = None;
     for c in pictures_into(node, r).filter(|c| !c.source.is_empty()) {
-        let g = gone.iter().find(|g| same(&g.name, &c.source))?;
-        if c.received != Some(0) || whose.is_some_and(|w| w.key != g.key) {
+        if c.received != Some(0) || whose.is_some_and(|w| !same(w, &c.source)) {
             return None;
         }
-        whose = Some(g);
+        whose = Some(&c.source);
     }
-    whose.filter(|g| cutting(r).any(|(n, _)| same(&n.name, &g.name)))
+    whose.filter(|w| !same(w, node) && cutting(r).any(|(n, _)| same(&n.name, w)))
 }
 
 /// So many inputs of one OBS standing still at once are its own fault.
@@ -1193,8 +1200,12 @@ fn lines(entries: &[Entry], r: &Reads, gone: &[Gone], look: &mut Look) -> bool {
         // An input that names no source, still with all the others of its
         // box, whose one source is gone, went with them (#259).
         let unnamed = c.kind != "dante" && c.source.is_empty() && c.received == Some(0);
-        let its = gone.iter().find(|g| g.line(c));
-        if let Some(g) = its.or_else(|| source_gone(&c.node, r, gone).filter(|_| unnamed)) {
+        let its = || gone.iter().find(|g| g.line(c));
+        let with_others = || {
+            let source = unnamed.then(|| source_of(&c.node, r)).flatten()?;
+            gone.iter().find(|g| same(&g.name, source))
+        };
+        if let Some(g) = its().or_else(with_others) {
             look.insert(still, Verdict::Part(g.key.clone()));
             look.insert(lost, Verdict::Part(g.key.clone()));
             continue;
@@ -1394,13 +1405,16 @@ fn clocks(r: &Reads, look: &mut Look) {
 }
 
 /// The dsync service in `lost` that the Dante device `device` keeps its time
-/// by: the one of its PC, by the addresses a service there says it has.
+/// by: the one of its PC, by what a service there says of its machine.
 fn pc_dsync<'a>(device: &str, lost: &[api::LostClock<'a>], r: &Reads) -> Option<&'a str> {
     let of = r.clocks.nodes.iter().find(|n| n.device == device)?;
     let at = r.dante_at.get(&device.to_ascii_lowercase())?;
     let there = |node: &str| {
-        let on = |s: &&svc::Service| s.on_pc(node) && s.on_pc(at);
-        r.services.iter().any(|s| on(&s))
+        let host = node.rsplit_once(':').map_or(node, |(host, _)| host);
+        r.services.iter().any(|s| {
+            let named = s.machine.as_ref();
+            s.on_pc(at) && (s.on_pc(node) || named.is_some_and(|m| svc::host_names(host, &m.name)))
+        })
     };
     let mut own = lost.iter().filter(|l| !l.device && there(l.node));
     (of.source == "service").then(|| own.next().map(|l| l.node))?

@@ -44,6 +44,9 @@ pub const PRODUCTION_OVER: &str = "the production ended";
 /// How long after a line was part of another alarm its reads still carry
 /// what that one lost it: two reads.
 const AFTERMATH: Duration = Duration::from_secs(2 * crate::video::READ_EVERY.as_secs());
+/// A program that cuts has its pictures this long after its run began, s
+/// (camera-box counts an OBS as settled after as long).
+const STARTS_S: i64 = 60;
 /// Restarts of one OBS at most this far apart, s, are one row.
 const RESTARTS_APART_S: i64 = 600;
 /// The production's read said nothing this long, or longer, is said.
@@ -186,10 +189,12 @@ pub struct Judge {
     left_out: Vec<String>,
     /// When the DB last got the time of this look, while alarms are open.
     judged: Option<Duration>,
-    /// Each OBS box's run as last read, and the restarts in a row within
-    /// 10 minutes of each other (the newest's unix time, how many).
-    /// Each box's program and its run.
+    /// Each box's program that cuts and its run, as last read.
     runs: HashMap<String, (&'static str, String)>,
+    /// When (unix) a new run of it was first read.
+    started: HashMap<String, i64>,
+    /// Its restarts in a row within 10 minutes of each other (the newest's
+    /// unix time, how many).
     restarted: HashMap<String, (i64, u32)>,
     /// The Dante devices listed in this run, and where each was last.
     vanished: Vanished,
@@ -214,6 +219,7 @@ impl Judge {
             left_out: Vec::new(),
             judged: None,
             runs: HashMap::new(),
+            started: HashMap::new(),
             restarted: HashMap::new(),
             vanished: Vanished::default(),
             dante_at: HashMap::new(),
@@ -425,6 +431,9 @@ impl Judge {
         for (n, app) in video.nodes.iter().filter_map(|n| Some((n, n.cuts()?))) {
             let Some(run) = &n.run_id else { continue };
             let was = self.runs.insert(n.name.clone(), (app, run.clone()));
+            if was.as_ref().is_some_and(|w| *w != (app, run.clone())) {
+                self.started.insert(n.name.clone(), unix);
+            }
             // A strih that goes from OBS to vswitcher or back (#329) started
             // neither again, though each comes with a new run.
             if was.as_ref().is_some_and(|w| w.0 != app) {
@@ -446,9 +455,12 @@ impl Judge {
     }
 
     /// The boxes whose program that cuts began a run in the last minute.
-    fn starting(&self, _unix: i64) -> Vec<String> {
-        let _ = self;
-        Vec::new()
+    fn starting(&self, unix: i64) -> Vec<String> {
+        let new = self
+            .started
+            .iter()
+            .filter(|(_, at)| unix - **at <= STARTS_S);
+        new.map(|(node, _)| node.clone()).collect()
     }
 
     /// Writes what is not stored yet, in its order; what the DB does not
