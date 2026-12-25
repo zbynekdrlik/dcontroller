@@ -814,7 +814,6 @@ fn a_row_says_the_parts_name_and_only_what_is_notable() {
         label: label.into(),
         words: words.into(),
         state: State::Ok,
-        hidden: 0,
     };
     // A device with nothing to say: its name.
     let desk = at(&g, "desk", NodeKind::Device);
@@ -832,40 +831,8 @@ fn a_row_says_the_parts_name_and_only_what_is_notable() {
     assert_eq!(row(&g, desk), calm("desk", ""));
     g.nodes[strih].out = Some(("out 8 bpp".into(), State::Ok));
     assert_eq!(row(&g, strih), calm("video · obs", "out 8 bpp"));
-    // Its sources the drawing leaves out (#255), as on its box.
-    g.nodes[desk].hidden_sources = vec![("gone".into(), "not on the network".into())];
-    assert_eq!(
-        row(&g, desk),
-        Row {
-            hidden: 1,
-            ..calm("desk", "1 source offline")
-        }
-    );
     // Trouble first, in its colour: a clock, a capture, a service's health.
-    // Its sources left out stay said (their lines are not drawn).
     g.nodes[desk].badge = Some(("clock unlocked".into(), false));
-    assert_eq!(
-        row(&g, desk),
-        Row {
-            state: State::Bad,
-            hidden: 1,
-            ..calm("desk", "clock unlocked +1 off")
-        }
-    );
-    let a = only(&g, Layer::Audio);
-    let s = svg(&a, &layout(&a), None);
-    assert!(
-        s.contains(r#"data-testid="map-node-hidden" data-count="1""#),
-        "{s}"
-    );
-    // Drawn (#345): a Dante device's trouble is the line under its row,
-    // whole, then its sources left out, named in their hover.
-    assert!(
-        s.contains("<title>gone: not on the network · not drawn</title>1 source offline</text>"),
-        "{s}"
-    );
-    assert!(testkit::says(&s, "clock unlocked"), "{s}");
-    g.nodes[desk].hidden_sources.clear();
     assert_eq!(
         row(&g, desk),
         Row {
@@ -873,6 +840,10 @@ fn a_row_says_the_parts_name_and_only_what_is_notable() {
             ..calm("desk", "clock unlocked")
         }
     );
+    let a = only(&g, Layer::Audio);
+    let s = svg(&a, &layout(&a), None);
+    // Drawn (#345): a Dante device's trouble is the line under its row.
+    assert!(testkit::says(&s, "clock unlocked"), "{s}");
     g.nodes[strih].capture = Some(("capture 3 lost".into(), State::Bad));
     assert_eq!(row(&g, strih).words, "capture 3 lost");
     g.nodes[hub].health = Some(State::Warn);
@@ -886,7 +857,6 @@ fn a_row_says_the_parts_name_and_only_what_is_notable() {
     // A part off the network.
     g.nodes[desk].kind = NodeKind::Missing;
     g.nodes[desk].badge = None;
-    g.nodes[desk].hidden_sources.clear();
     assert_eq!(row(&g, desk), calm("desk", "offline"));
 }
 

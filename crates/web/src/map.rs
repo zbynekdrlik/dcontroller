@@ -275,11 +275,6 @@ pub struct Node {
     /// How many devices answer under its name, when more than one (#169,
     /// dstack's warning): its box says so in red.
     pub same_name: Option<usize>,
-    /// The sources it is subscribed to that the drawing leaves out while
-    /// they are off the network (#255), each with its own words ("not on
-    /// the network", "on another network"): said on its box instead of
-    /// their lines. Empty for none (and in every graph but the drawn one).
-    pub hidden_sources: Vec<(String, String)>,
     /// A rig service's own health (#197): its box's colour. `None` for
     /// every other box.
     pub health: Option<State>,
@@ -413,7 +408,6 @@ impl Node {
             capture: None,
             out: None,
             same_name: None,
-            hidden_sources: Vec::new(),
             health: None,
             app: None,
             program: None,

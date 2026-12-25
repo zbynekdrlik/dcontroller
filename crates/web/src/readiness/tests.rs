@@ -938,13 +938,11 @@ fn a_lone_boxs_hover_says_what_it_is_and_its_entrys_whole_why() {
             "10.0.7.21:9000 · vdisplay 1.0 · ok\nscreen: {HDMI}"
         ))
     );
-    // An absent receiver (its box kept with its subscriptions) says its
-    // sources left out on a line of their own, named in that line's hover.
+    // An absent receiver (its box kept with its subscriptions).
     let mut g = rig();
     let desk = map::node_of(&g, "desk").unwrap();
     g.nodes[desk].kind = NodeKind::Missing;
     g.nodes[desk].lines = ["not on the network".into(), "last seen 2 min ago".into()];
-    g.nodes[desk].hidden_sources = vec![("gone".into(), "not on the network".into())];
     put(
         &mut g,
         &[item(
@@ -954,13 +952,6 @@ fn a_lone_boxs_hover_says_what_it_is_and_its_entrys_whole_why() {
             ReadKind::Device,
             "desk",
         )],
-    );
-    let a = map::only(&g, Layer::Audio);
-    let svg = map::svg(&a, &map::layout(&a), None);
-    assert!(says(&svg, "1 source offline"), "{svg}");
-    assert!(
-        svg.contains("<title>gone: not on the network · not drawn</title>"),
-        "{svg}"
     );
     assert_eq!(
         hover(&g, Layer::Audio, "desk"),

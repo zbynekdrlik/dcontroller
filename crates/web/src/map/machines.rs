@@ -19,7 +19,7 @@ use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
 use super::text::{NAME_H, NAME_PX, ROW_PX, SMALL_H, SMALL_PX, plain_width, width, wrap};
 use super::views::{machine_of, rows_of};
-use super::{Edge, Graph, Node, NodeKind, Rect, State, esc, show};
+use super::{Edge, Graph, Node, NodeKind, Rect, State, esc};
 
 /// The second line of a machine with no name of its own: it carries its
 /// shared address until the operator names it.
@@ -183,16 +183,13 @@ struct Face {
     right: String,
     /// Its state, what it says, in the lines it takes.
     under: Vec<(State, Vec<String>)>,
-    /// Its sources left out (#255): how many, their words.
-    hidden: usize,
     /// Its web pages, the first lines under its name.
     pages: Vec<Link>,
 }
 
 impl Face {
     fn under_height(&self) -> f64 {
-        let lines: usize =
-            self.under.iter().map(|u| u.1.len()).sum::<usize>() + usize::from(self.hidden > 0);
+        let lines: usize = self.under.iter().map(|u| u.1.len()).sum();
         let lines = lines + lines_of(&self.pages);
         if lines == 0 {
             0.0
@@ -235,7 +232,6 @@ fn face(g: &Graph, m: usize, e: &rows::Entry, w: f64) -> Face {
         pages: links(n, w - ROW_X - ROW_END),
         right,
         under,
-        hidden: n.hidden_sources.len(),
     }
 }
 
@@ -418,13 +414,10 @@ pub struct Row {
     /// · obs`); a service's app and version, as its box's name line.
     pub label: String,
     /// Its trouble's words, else what is notable while it is fine (`PTP
-    /// GM`, `out 8 bpp`, `offline`, `1 source offline`); empty for none.
+    /// GM`, `out 8 bpp`, `offline`); empty for none.
     pub words: String,
     /// The words' colour: warn or bad for trouble, else none.
     pub state: State,
-    /// Its sources left out of the drawing (#255), how many: said in its
-    /// words, after its trouble when it has some.
-    pub hidden: usize,
 }
 
 /// A part as the page names it: a rig service by its app and version (its
@@ -469,22 +462,15 @@ pub fn row(g: &Graph, i: usize) -> Row {
         } else {
             part_name(n).to_owned()
         };
-    let hidden = n.hidden_sources.len();
     let (state, trouble) = rows::row_state(g, i);
     if state >= State::Warn {
         return Row {
             label,
-            // Its sources left out stay said (their lines are not drawn).
-            words: match hidden {
-                0 => trouble,
-                k => format!("{trouble} +{k} off"),
-            },
+            words: trouble,
             state,
-            hidden,
         };
     }
     let words = match n.kind {
-        _ if hidden > 0 => show::hidden_words(hidden),
         NodeKind::Missing => "offline".to_owned(),
         // Switched off (contract v2, #260): said, dimmed, a hollow dot.
         _ if n.off && n.service().is_some() => "off".to_owned(),
@@ -504,7 +490,6 @@ pub fn row(g: &Graph, i: usize) -> Row {
         label,
         words,
         state: State::Ok,
-        hidden,
     }
 }
 
@@ -593,14 +578,6 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
             spans(x, lines)
         ));
         y += lines.len() as f64 * SMALL_H;
-    }
-    if face.hidden > 0 {
-        under.push_str(&format!(
-            r#"<text class="why" data-testid="map-node-hidden" data-count="{}" x="{x:.1}" y="{y:.1}"><title>{}</title>{}</text>"#,
-            face.hidden,
-            esc(&show::hidden_hover(&n.hidden_sources)),
-            esc(&show::hidden_words(face.hidden))
-        ));
     }
     let hover = row_hover(g, i, &entry);
     format!(
