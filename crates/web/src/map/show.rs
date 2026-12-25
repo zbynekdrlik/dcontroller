@@ -2,7 +2,7 @@
 //! 14.12.2026, proposal v2): nothing by a blanket rule. A device set "only
 //! when on" is not drawn while it is off the network; one set "only on a
 //! problem" only while it or one of its lines is amber or red. The page's
-//! two chips draw them again. Applied to the Audio view's drawing only:
+//! button "N hidden" draws them too, marked. Applied to the Audio view's drawing only:
 //! the tables, the strip and the panel keep the whole view. Pure, so it is
 //! tested on the host.
 
@@ -12,32 +12,13 @@ use super::places::placed_here;
 use super::views::{machine_of, rows_of, sub, unit};
 use super::{Graph, NodeKind, State, in_trouble};
 
-/// The chips' state: the boxes left out drawn again.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Reveal {
-    /// "N offline": the devices set "only when on" that are off.
-    pub offline: bool,
-    /// "N quiet": the devices set "only on a problem" that have none.
-    pub quiet: bool,
-}
-
-/// The graph to lay out and draw, and what each chip counts.
+/// The graph to lay out and draw, and what the button counts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Drawn {
     pub graph: Graph,
-    /// The devices set "only when on" that are off the network, in the
-    /// view's order: left out unless [`Reveal::offline`].
-    pub offline: Vec<String>,
-    /// The devices set "only on a problem" with none now: left out unless
-    /// [`Reveal::quiet`].
-    pub quiet: Vec<String>,
-}
-
-/// Why a box would be left out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Out {
-    Offline,
-    Quiet,
+    /// The devices left out now, in the view's order; drawn all the same
+    /// and marked ([`super::Node::shown_hidden`]) while the button is on.
+    pub hidden: Vec<String>,
 }
 
 /// The words on a receiver's box for its sources left out (#255).
@@ -72,21 +53,21 @@ pub fn hidden_hover(sources: &[(String, String)]) -> String {
     format!("{} · not drawn", each.join("; "))
 }
 
-/// `g` (one view) as the drawing shows it with the owner's `shows` and
-/// the chips' `reveal`. A box attached to one left out (an ASIO side) goes
+/// `g` (one view) as the drawing shows it with the owner's `shows`; with
+/// `all` ("N hidden" is on) what they hide is drawn too, marked. A box attached to one left out (an ASIO side) goes
 /// with it; a machine's part left out is no row of its frame, and a
 /// machine with no row of the view left is not drawn (#260). A drawn receiver keeps each source left out that is off the
 /// network, whichever setting left it out, with its words
 /// ([`super::Node::hidden_sources`]): said on its box instead of the
-/// lines. A source left out while on (quiet) leaves no mark.
+/// lines. A source left out while on leaves no mark.
 ///
 /// On a rig whose boxes have places, an absent device with none is left out
-/// with the offline ones (#345): nobody said where it belongs, so it took a
+/// too (#345): nobody said where it belongs, so it took a
 /// column of its own for a box that is not there. One the event needs, or
 /// one the owner set to show always, is drawn; so is one heard on another
 /// network (#188): it is there, and plugged in wrong; and one that just
 /// left while a receiver takes from it (its line is in trouble).
-pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
+pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
     let setting = |i: usize| {
         let n = &g.nodes[i];
         shows
@@ -109,34 +90,19 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
                 |s| s.show,
             )
     };
-    // Each top box's reason to be left out, before the chips.
-    let why: Vec<Option<Out>> = (0..g.nodes.len())
+    // Each top box its setting leaves out.
+    let hidden: Vec<bool> = (0..g.nodes.len())
         .map(|i| {
             let n = &g.nodes[i];
-            if !matches!(n.kind, NodeKind::Device | NodeKind::Missing) {
-                return None;
-            }
-            match setting(i) {
-                MapShow::Always => None,
-                MapShow::WhenOn => (n.kind == NodeKind::Missing).then_some(Out::Offline),
-                MapShow::OnProblem => (!in_trouble(g, i)).then_some(Out::Quiet),
-            }
+            matches!(n.kind, NodeKind::Device | NodeKind::Missing)
+                && match setting(i) {
+                    MapShow::Always => false,
+                    MapShow::WhenOn => n.kind == NodeKind::Missing,
+                    MapShow::OnProblem => !in_trouble(g, i),
+                }
         })
         .collect();
-    let names = |out: Out| -> Vec<String> {
-        g.nodes
-            .iter()
-            .zip(&why)
-            .filter(|(_, w)| **w == Some(out))
-            .map(|(n, _)| n.name.clone())
-            .collect()
-    };
-    let (offline, quiet) = (names(Out::Offline), names(Out::Quiet));
-    let gone = |i: usize| match why[i] {
-        Some(Out::Offline) => !reveal.offline,
-        Some(Out::Quiet) => !reveal.quiet,
-        None => false,
-    };
+    let gone = |i: usize| hidden[i] && !all;
     // A box goes with the box it hangs from, at any depth (an ASIO side
     // with its bridge). A machine (#260) goes when none of its rows is
     // left: a part left out is no row.
@@ -163,23 +129,26 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], reveal: Reveal) -> Drawn {
         if !kept {
             continue;
         }
-        let mut hidden: Vec<(String, String)> = Vec::new();
+        let mut sources: Vec<(String, String)> = Vec::new();
         for e in g.edges.iter().filter(|e| e.to == i) {
             let from = &g.nodes[e.from];
             if left_out(e.from)
                 && from.kind == NodeKind::Missing
-                && !hidden.iter().any(|(n, _)| *n == from.name)
+                && !sources.iter().any(|(n, _)| *n == from.name)
             {
-                hidden.push((from.name.clone(), from.lines[0].clone()));
+                sources.push((from.name.clone(), from.lines[0].clone()));
             }
         }
-        drawn.nodes[at].hidden_sources = hidden;
+        drawn.nodes[at].hidden_sources = sources;
+        drawn.nodes[at].shown_hidden = hidden[i];
         at += 1;
     }
     Drawn {
         graph: drawn,
-        offline,
-        quiet,
+        hidden: (g.nodes.iter().zip(&hidden))
+            .filter(|(_, h)| **h)
+            .map(|(n, _)| n.name.clone())
+            .collect(),
     }
 }
 
@@ -270,15 +239,64 @@ mod tests {
             .collect()
     }
 
+    /// The boxes drawn by the button.
+    fn marks(g: &Graph) -> Vec<&str> {
+        (g.nodes.iter().filter(|n| n.shown_hidden))
+            .map(|n| n.name.as_str())
+            .collect()
+    }
+
+    fn unmarked(g: &Graph) -> Graph {
+        let mut g = g.clone();
+        g.nodes.iter_mut().for_each(|n| n.shown_hidden = false);
+        g
+    }
+
+    /// Owner, 25.12.2026: "ked to stlacim tak vobec neviem ktore zariadenia
+    /// vlastne pribudli na mapu".
+    #[test]
+    fn what_the_button_brings_stands_out_and_the_rest_steps_back() {
+        let g = audio(0);
+        let shows = [
+            set("dsg", MapShow::WhenOn),
+            set("repro", MapShow::OnProblem),
+        ];
+        let draw = |all| {
+            let d = apply(&g, &shows, all);
+            svg(&d.graph, &layout(&d.graph), None)
+        };
+        assert!(!draw(false).contains("shows-hidden") && !draw(false).contains("was-hidden"));
+        let s = draw(true);
+        assert!(s.contains(r#"<svg class="map shows-hidden""#), "{s}");
+        let class = |of: &str| -> String {
+            let at = s.find(of).unwrap_or_else(|| panic!("{of} in {s}"));
+            let from = s[..at].rfind("<g class=\"").unwrap() + 10;
+            s[from..].split('"').next().unwrap().to_owned()
+        };
+        for name in ["dsg", "repro"] {
+            let c = class(&format!(r#"data-testid="map-node" data-node="{name}""#));
+            assert!(c.contains(" was-hidden"), "{name}: {c}");
+        }
+        for name in ["desk", "player", "tascam"] {
+            let c = class(&format!(r#"data-testid="map-node" data-node="{name}""#));
+            assert!(!c.contains("hidden"), "{name}: {c}");
+        }
+        let line = |from: &str, to: &str| {
+            class(&format!(r#"data-from="{from}" data-to="{to}""#)).contains(" was-hidden")
+        };
+        assert!(line("dsg", "desk") && line("desk", "repro"));
+        assert!(!line("player", "desk"));
+    }
+
     #[test]
     fn with_nothing_set_every_box_and_line_is_drawn_as_before() {
         let g = audio(0);
-        let d = apply(&g, &[], Reveal::default());
+        let d = apply(&g, &[], false);
         assert_eq!(d.graph, g);
-        assert!(d.offline.is_empty() && d.quiet.is_empty());
+        assert!(d.hidden.is_empty());
         // "always" is the same as nothing set: an absent key device stays,
         // with its dotted line (the owner's correction, 14.12.2026 ~10:20).
-        let d = apply(&g, &[set("tascam", MapShow::Always)], Reveal::default());
+        let d = apply(&g, &[set("tascam", MapShow::Always)], false);
         assert_eq!(d.graph, g);
         let t = node_of(&d.graph, "tascam").unwrap();
         assert_eq!(d.graph.nodes[t].kind, NodeKind::Missing);
@@ -290,7 +308,7 @@ mod tests {
     fn an_only_when_on_device_off_is_not_drawn_and_its_receiver_says_so() {
         let g = audio(0);
         let shows = [set("DSG", MapShow::WhenOn), set("player", MapShow::WhenOn)];
-        let d = apply(&g, &shows, Reveal::default());
+        let d = apply(&g, &shows, false);
         // dsg is off: no box, no line; player is on: drawn as before.
         assert_eq!(
             names(&d.graph),
@@ -300,8 +318,7 @@ mod tests {
         assert!(!has_line(&d.graph, "desk", "dsg"));
         assert!(has_line(&d.graph, "player", "desk"));
         assert!(has_line(&d.graph, "tascam", "desk"));
-        assert_eq!(d.offline, ["dsg"]);
-        assert!(d.quiet.is_empty());
+        assert_eq!(d.hidden, ["dsg"]);
         // The desk takes dsg: its box carries the mark instead of the line.
         assert_eq!(marked(&d.graph, "desk"), ["dsg"]);
         assert_eq!(hidden_words(1), "1 source offline");
@@ -309,10 +326,10 @@ mod tests {
         let both = apply(
             &g,
             &[set("dsg", MapShow::WhenOn), set("tascam", MapShow::WhenOn)],
-            Reveal::default(),
+            false,
         );
         assert_eq!(marked(&both.graph, "desk"), ["dsg", "tascam"]);
-        assert_eq!(both.offline, ["tascam", "dsg"]);
+        assert_eq!(both.hidden, ["tascam", "dsg"]);
         // The lines left are the drawn ones', each end remapped.
         for e in &both.graph.edges {
             assert!(e.from < both.graph.nodes.len() && e.to < both.graph.nodes.len());
@@ -323,17 +340,15 @@ mod tests {
         assert!(svg.contains("2 sources offline"));
         assert!(svg.contains("dsg: not on the network; tascam: not on the network · not drawn"));
         assert!(!svg.contains(r#"data-node="dsg""#));
-        // Its chip draws them again, with their lines, and the mark goes.
+        // The button draws them again, with their lines, and the mark goes.
         let on = apply(
             &g,
             &[set("dsg", MapShow::WhenOn), set("tascam", MapShow::WhenOn)],
-            Reveal {
-                offline: true,
-                quiet: false,
-            },
+            true,
         );
-        assert_eq!(on.graph, g);
-        assert_eq!(on.offline, ["tascam", "dsg"]);
+        assert_eq!(unmarked(&on.graph), g);
+        assert_eq!(marks(&on.graph), ["tascam", "dsg"]);
+        assert_eq!(on.hidden, ["tascam", "dsg"]);
     }
 
     #[test]
@@ -342,9 +357,9 @@ mod tests {
         let back = d.absent.remove(1).device;
         d.devices.push(back);
         let g = only(&build(&d, Some(&links(0)), Span::H1), Layer::Audio);
-        let drawn = apply(&g, &[set("dsg", MapShow::WhenOn)], Reveal::default());
+        let drawn = apply(&g, &[set("dsg", MapShow::WhenOn)], false);
         assert_eq!(drawn.graph, g);
-        assert!(drawn.offline.is_empty());
+        assert!(drawn.hidden.is_empty());
         let i = node_of(&drawn.graph, "dsg").unwrap();
         assert_eq!(drawn.graph.nodes[i].kind, NodeKind::Device);
     }
@@ -352,86 +367,70 @@ mod tests {
     #[test]
     fn an_only_on_a_problem_device_is_drawn_only_while_it_or_a_line_is_in_trouble() {
         let shows = [set("repro", MapShow::OnProblem)];
-        // Its line is fine: left out, counted by the quiet chip.
+        // Its line is fine: left out, counted by the button.
         let fine = audio(0);
-        let d = apply(&fine, &shows, Reveal::default());
+        let d = apply(&fine, &shows, false);
         assert!(node_of(&d.graph, "repro").is_none());
         assert!(!has_line(&d.graph, "desk", "repro"));
-        assert_eq!(d.quiet, ["repro"]);
-        assert!(d.offline.is_empty());
-        // A quiet source on the network leaves no mark on its receiver: it
-        // is quiet, not off (player feeds the desk on a fine line).
-        let q = apply(
-            &fine,
-            &[set("player", MapShow::OnProblem)],
-            Reveal::default(),
-        );
+        assert_eq!(d.hidden, ["repro"]);
+        // A hidden source on the network leaves no mark on its receiver: it
+        // is not off (player feeds the desk on a fine line).
+        let q = apply(&fine, &[set("player", MapShow::OnProblem)], false);
         assert!(node_of(&q.graph, "player").is_none());
         assert!(!has_line(&q.graph, "player", "desk"));
         assert!(marked(&q.graph, "desk").is_empty());
-        assert_eq!(q.quiet, ["player"]);
-        // The chip draws it again.
-        let all = apply(
-            &fine,
-            &shows,
-            Reveal {
-                offline: false,
-                quiet: true,
-            },
-        );
-        assert_eq!(all.graph, fine);
+        assert_eq!(q.hidden, ["player"]);
+        // The button draws it again.
+        let all = apply(&fine, &shows, true);
+        assert_eq!(unmarked(&all.graph), fine);
+        assert_eq!(marks(&all.graph), ["repro"]);
         // Its line loses audio (red): drawn, not counted.
         let red = audio(1200);
-        let d = apply(&red, &shows, Reveal::default());
+        let d = apply(&red, &shows, false);
         assert_eq!(d.graph, red);
-        assert!(d.quiet.is_empty());
+        assert!(d.hidden.is_empty());
         // Its own trouble (amber) draws it too.
         let mut amber = audio(0);
         let r = node_of(&amber, "repro").unwrap();
         amber.nodes[r].out = Some(("quality 25 fps".into(), State::Warn));
-        let d = apply(&amber, &shows, Reveal::default());
+        let d = apply(&amber, &shows, false);
         assert!(node_of(&d.graph, "repro").is_some());
-        assert!(d.quiet.is_empty());
-        // Off the network it is quiet too: its last lines are not measured.
+        assert!(d.hidden.is_empty());
+        // Off the network it is hidden too: its last lines are not measured.
         // Its receiver still says the source is off (it is, whichever
         // setting left it out).
-        let off = apply(
-            &fine,
-            &[set("tascam", MapShow::OnProblem)],
-            Reveal::default(),
-        );
+        let off = apply(&fine, &[set("tascam", MapShow::OnProblem)], false);
         assert!(node_of(&off.graph, "tascam").is_none());
-        assert_eq!(off.quiet, ["tascam"]);
-        assert!(off.offline.is_empty());
+        assert_eq!(off.hidden, ["tascam"]);
         assert_eq!(marked(&off.graph, "desk"), ["tascam"]);
     }
 
     #[test]
     fn a_device_heard_on_another_network_is_drawn_though_nobody_placed_it() {
         // The rig has places, the two absent devices none: off, they are
-        // left out with the offline ones. One plugged into the wrong network
+        // left out as well. One plugged into the wrong network
         // is there, and wrong (#188): its box says so.
         let placed = |d: &Devices| {
             let mut g = only(&build(d, Some(&links(0)), Span::H1), Layer::Audio);
             g.places = vec![("desk".into(), "Stage".into())];
-            apply(&g, &[], Reveal::default())
+            apply(&g, &[], false)
         };
         let mut d = rig();
         let off = placed(&d);
-        assert_eq!(off.offline, ["tascam", "dsg"]);
+        assert_eq!(off.hidden, ["tascam", "dsg"]);
         assert!(node_of(&off.graph, "dsg").is_none());
         d.absent[1].elsewhere = Some(dcontroller_api::Elsewhere {
             address: "10.77.9.20".into(),
             interface: "enp2s0".into(),
         });
         let heard = placed(&d);
-        assert_eq!(heard.offline, ["tascam"]);
+        assert_eq!(heard.hidden, ["tascam"]);
         let i = node_of(&heard.graph, "dsg").expect("its box");
         assert_eq!(heard.graph.nodes[i].lines[0], "on another network");
         // The owner's own setting for it still counts.
         let mut g = only(&build(&d, Some(&links(0)), Span::H1), Layer::Audio);
         g.places = vec![("desk".into(), "Stage".into())];
-        let set = apply(&g, &[set("dsg", MapShow::WhenOn)], Reveal::default());
+        let set = apply(&g, &[set("dsg", MapShow::WhenOn)], false);
         assert!(node_of(&set.graph, "dsg").is_none());
     }
 
@@ -445,7 +444,7 @@ mod tests {
         });
         let g = only(&build(&d, Some(&links(0)), Span::H1), Layer::Audio);
         let shows = [set("dsg", MapShow::WhenOn), set("tascam", MapShow::WhenOn)];
-        let drawn = apply(&g, &shows, Reveal::default());
+        let drawn = apply(&g, &shows, false);
         let desk = node_of(&drawn.graph, "desk").unwrap();
         assert_eq!(
             drawn.graph.nodes[desk].hidden_sources,
@@ -465,7 +464,7 @@ mod tests {
     #[test]
     fn a_box_attached_to_one_left_out_goes_with_it_and_the_layout_gets_the_room() {
         let g = audio(0);
-        let d = apply(&g, &[set("sg", MapShow::OnProblem)], Reveal::default());
+        let d = apply(&g, &[set("sg", MapShow::OnProblem)], false);
         // The bridge's ASIO side goes with its bridge.
         assert!(node_of(&d.graph, "sg").is_none());
         assert!(!names(&d.graph).contains(&"SoundGrid"));
@@ -488,7 +487,7 @@ mod tests {
         ];
         let before = layout(&placed);
         let shows = [set("tascam", MapShow::WhenOn), set("dsg", MapShow::WhenOn)];
-        let after = layout(&apply(&placed, &shows, Reveal::default()).graph);
+        let after = layout(&apply(&placed, &shows, false).graph);
         assert!(
             after.width < before.width,
             "{} < {}",
@@ -518,7 +517,7 @@ mod tests {
                 .iter()
                 .map(|p| ((*p).to_owned(), "Regie".to_owned()))
                 .collect();
-            apply(&only(&g, Layer::Audio), &[], Reveal::default()).offline
+            apply(&only(&g, Layer::Audio), &[], false).hidden
         };
         let hidden = off(&["10.9.9.9:8790"]);
         assert!(hidden.contains(&"desk".to_owned()), "{hidden:?}");

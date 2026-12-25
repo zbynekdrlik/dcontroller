@@ -235,7 +235,7 @@ fn a_source_that_went_off_a_while_ago_is_counted_one_just_lost_is_amber() {
         }],
     );
     assert!(wrong(&only(&course, Layer::Audio)).is_empty());
-    let drawn = show::apply(&lost, &[], show::Reveal::default());
+    let drawn = show::apply(&lost, &[], false);
     assert!(node_of(&drawn.graph, "mixer").is_some());
     // Switched off long ago: no trouble, and nothing arrives, so its line is
     // no good one either, whatever the last hour's figures say.

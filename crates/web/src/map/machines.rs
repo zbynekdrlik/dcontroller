@@ -39,7 +39,7 @@ const ROW_END: f64 = 10.0;
 
 /// A machine's name in lines, in a frame `w` wide.
 fn head_names(n: &Node, w: f64) -> Vec<String> {
-    wrap(&n.name, w - 24.0, NAME_PX)
+    wrap(n.title.as_deref().unwrap_or(&n.name), w - 24.0, NAME_PX)
 }
 
 /// `text` in small lines of at most `room`: its parts (` · `: a name, an

@@ -147,7 +147,7 @@ fn App() -> impl IntoView {
         places: RwSignal::new(None),
         place_draft: RwSignal::new(None),
         place_note: RwSignal::new(String::new()),
-        reveal: RwSignal::new(map::show::Reveal::default()),
+        all: RwSignal::new(false),
         show_note: RwSignal::new(None),
         machine_draft: RwSignal::new(None),
         machine_note: RwSignal::new(None),

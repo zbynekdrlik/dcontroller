@@ -1,7 +1,7 @@
 //! When each device is drawn on the Map (#255, owner 14.12.2026, proposal
 //! v2): the device panel's setting (always, only when on, only on a
-//! problem) and the Audio drawing's two chips ("N offline", "N quiet")
-//! that draw the devices left out again. The setting is changed only on a
+//! problem) and the Audio drawing's button ("N hidden") that draws the
+//! devices left out too. The setting is changed only on a
 //! confirm, stored on the box (`POST /api/map-show`) and logged in Changes;
 //! what the drawing leaves out is pure in `map/show.rs`.
 
@@ -9,17 +9,15 @@ use dcontroller_api::{DeviceShow, MapShow, Places};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use crate::map::show::{Drawn, Reveal};
+use crate::map::show::Drawn;
 use crate::mappage::MapCtl;
 
 const ALWAYS_HOVER: &str = "Drawn on and off the network.";
-const WHEN_ON_HOVER: &str = "Not drawn while it is off the network: its receivers say so on their boxes, and the chip \"N offline\" draws it again.";
+const WHEN_ON_HOVER: &str = "Not drawn while it is off the network: its receivers say so on their boxes, and \"N hidden\" draws it again.";
 const ON_PROBLEM_HOVER: &str =
-    "Drawn only while it or one of its lines is amber or red; the chip \"N quiet\" draws it again.";
-const OFFLINE_HOVER: &str =
-    "Devices set to show only when on, now off the network: draw them with their lines.";
-const QUIET_HOVER: &str =
-    "Devices set to show only on a problem, with none now: draw them with their lines.";
+    "Drawn only while it or one of its lines is amber or red; \"N hidden\" draws it again.";
+const HIDDEN_HOVER: &str =
+    "Devices off the network or with no problem, hidden by their own setting: drawn too.";
 
 /// A setting's label on its button.
 fn label(s: MapShow) -> &'static str {
@@ -122,34 +120,24 @@ pub fn ShowEdit(device: String) -> impl IntoView {
     }
 }
 
-/// The Audio drawing's chips (#255): each shows while it has devices to
-/// draw again (or while it is on), its count in its label. A chip is built
-/// again only when its count or its state changes, never on every poll
-/// that draws the Map again (a click on a button being replaced is lost).
+/// The Audio drawing's one button (#255, #345): how many devices their
+/// setting hides now; pressed, they are drawn too and stand out. It shows
+/// while there are any (or while it is on), and is built again only when its
+/// count or its state changes, never on every poll that draws the Map again
+/// (a click on a button being replaced is lost).
 #[component]
-pub fn RevealChips(drawn: Memo<Drawn>) -> impl IntoView {
+pub fn HiddenButton(drawn: Memo<Drawn>) -> impl IntoView {
     let m = expect_context::<MapCtl>();
-    let chip = move |id: &'static str,
-                     title: &'static str,
-                     words: &'static str,
-                     on: fn(&Reveal) -> bool,
-                     flip: fn(&mut Reveal),
-                     count: fn(&Drawn) -> usize| {
-        let state = Memo::new(move |_| (drawn.with(count), m.reveal.with(on)));
-        move || {
-            let (n, pressed) = state.get();
-            (n > 0 || pressed).then(|| {
-                view! {
-                    <button data-testid=id title=title aria-pressed=pressed.to_string()
-                        class=if pressed { "seg solo on" } else { "seg solo" }
-                        on:click=move |_| m.reveal.update(flip)>{format!("{n} {words}")}</button>
-                }
-            })
-        }
-    };
-    view! {
-        {chip("map-reveal-offline", OFFLINE_HOVER, "offline", |r| r.offline, |r| r.offline = !r.offline, |d| d.offline.len())}
-        {chip("map-reveal-quiet", QUIET_HOVER, "quiet", |r| r.quiet, |r| r.quiet = !r.quiet, |d| d.quiet.len())}
+    let state = Memo::new(move |_| (drawn.with(|d| d.hidden.len()), m.all.get()));
+    move || {
+        let (n, pressed) = state.get();
+        (n > 0 || pressed).then(|| {
+            view! {
+                <button data-testid="map-hidden" title=HIDDEN_HOVER aria-pressed=pressed.to_string()
+                    class=if pressed { "seg solo on" } else { "seg solo" }
+                    on:click=move |_| m.all.update(|a| *a = !*a)>{format!("{n} hidden")}</button>
+            }
+        })
     }
 }
 

@@ -158,7 +158,8 @@ fn names(n: &Node, w: f64) -> Vec<String> {
         "" => 0.0,
         word => width(word, SMALL_PX) + 8.0,
     };
-    wrap(name_of(n), w - 2.0 * PAD_X - right, NAME_PX)
+    let title = n.title.as_deref().unwrap_or(name_of(n));
+    wrap(title, w - 2.0 * PAD_X - right, NAME_PX)
 }
 
 /// How high box `i` stands in a column `w` wide: its words, whole (#345).
@@ -196,6 +197,18 @@ impl Marks<'_> {
         self.problems && !in_trouble(g, i)
     }
 
+    /// Drawn by "N hidden", or a PC's frame with such a row.
+    fn was_hidden(g: &Graph, i: usize) -> &'static str {
+        let holds = |k: usize| machine_of(g, k) == Some(i) && g.nodes[k].shown_hidden;
+        if g.nodes[i].shown_hidden {
+            " was-hidden"
+        } else if (0..g.nodes.len()).any(holds) {
+            " with-hidden"
+        } else {
+            ""
+        }
+    }
+
     fn hit(&self, n: &Node) -> bool {
         !self.find.is_empty() && n.name.to_lowercase().contains(self.find)
     }
@@ -224,7 +237,8 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         || machines::rows::framed(g, i).is_some()
     {
         let marks = format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
+            Marks::was_hidden(g, i),
             match m.states[i] {
                 State::Warn | State::Bad => format!(" {}", m.states[i].class()),
                 State::Ok | State::Unknown => String::new(),
@@ -324,7 +338,8 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         y += parts.len() as f64 * SMALL_H;
     }
     format!(
-        r#"<g class="node{kind}{health}{}{}{}" data-testid="map-node" data-node="{}"{attrs} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/>{words}</g>"#,
+        r#"<g class="node{kind}{health}{}{}{}{}" data-testid="map-node" data-node="{}"{attrs} data-place="{}" data-drag="{drag}"{top}{pick}><title>{}</title><rect x="{:.1}" y="{:.1}" width="{:.0}" height="{:.0}" rx="10"/>{words}</g>"#,
+        Marks::was_hidden(g, i),
         if m.chosen == Some(i) {
             " sel"
         } else if m.ends.contains(&i) {

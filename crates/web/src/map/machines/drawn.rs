@@ -4,7 +4,7 @@
 
 use dcontroller_api::Absent;
 
-use super::super::show::{self, Reveal};
+use super::super::show;
 use super::super::testkit::{self, machine_rig};
 use super::super::{
     Graph, Layer, NodeKind, Placed, Rect, Sel, Span, build, layout, machine_node_of, machine_of,
@@ -320,8 +320,8 @@ fn a_part_left_out_by_its_setting_is_no_row_and_a_machine_with_none_left_is_not_
     let names = |g: &Graph| -> Vec<String> { g.nodes.iter().map(|n| n.name.clone()).collect() };
     // The player shows only on a problem and has none: no row; its machine
     // keeps the bridge's (and the bridge's ASIO side under it).
-    let d = show::apply(&a, &[set("player")], Reveal::default());
-    assert_eq!(d.quiet, ["player"]);
+    let d = show::apply(&a, &[set("player")], false);
+    assert_eq!(d.hidden, ["player"]);
     assert!(!names(&d.graph).contains(&"player".to_owned()));
     let daw = machine_node_of(&d.graph, "daw").unwrap();
     let rows: Vec<&str> = rows_of(&d.graph, daw)
@@ -333,28 +333,34 @@ fn a_part_left_out_by_its_setting_is_no_row_and_a_machine_with_none_left_is_not_
     assert_eq!(p.nodes[daw].h, one_row(&d.graph, daw, &p));
     assert!(d.graph.nodes.iter().any(|n| n.kind == NodeKind::Asio));
     // Both left out: the machine is not drawn, nor what hung from a row.
-    let d = show::apply(&a, &[set("player"), set("bridge")], Reveal::default());
+    let d = show::apply(&a, &[set("player"), set("bridge")], false);
     for gone in ["daw", "bridge", "player", "SoundGrid"] {
         assert!(!names(&d.graph).contains(&gone.to_owned()), "{gone}");
     }
-    assert_eq!(d.quiet, ["bridge", "player"]);
+    assert_eq!(d.hidden, ["bridge", "player"]);
     // The desk left out: the one row `strih` has in Audio, so no `strih`.
-    let d = show::apply(&a, &[set("desk")], Reveal::default());
+    let d = show::apply(&a, &[set("desk")], false);
     for gone in ["desk", "strih"] {
         assert!(!names(&d.graph).contains(&gone.to_owned()), "{gone}");
     }
     assert!(machine_node_of(&d.graph, "daw").is_some());
-    // The chip draws them again: the view as it was.
-    let all = show::apply(
-        &a,
-        &[set("desk"), set("player"), set("bridge")],
-        Reveal {
-            quiet: true,
-            ..Reveal::default()
-        },
-    );
-    assert_eq!(all.graph, a);
-    assert_eq!(all.quiet, ["desk", "bridge", "player"]);
+    // The button draws them again: the view as it was.
+    let all = show::apply(&a, &[set("desk"), set("player"), set("bridge")], true);
+    let mut same = all.graph.clone();
+    same.nodes.iter_mut().for_each(|n| n.shown_hidden = false);
+    assert_eq!(same, a);
+    // Their rows stand out, and the frame that holds one keeps its name.
+    let s = svg(&all.graph, &layout(&all.graph), None);
+    for (class, name) in [
+        ("row was-hidden", "player"),
+        ("row was-hidden", "desk"),
+        ("machine with-hidden", "daw"),
+        ("machine with-hidden", "strih"),
+    ] {
+        let tag = format!(r#"<g class="node {class}" data-testid="map-node" data-node="{name}""#);
+        assert!(s.contains(&tag), "{tag}\n{s}");
+    }
+    assert_eq!(all.hidden, ["desk", "bridge", "player"]);
 
     // A machine that stands by a part's place stands there whichever of
     // its rows are drawn: `daw` takes the bridge's place (its first part
@@ -371,7 +377,7 @@ fn a_part_left_out_by_its_setting_is_no_row_and_a_machine_with_none_left_is_not_
         p.titles[p.cols[daw]].1.clone()
     };
     assert_eq!(where_is(&a), "FOH");
-    let d = show::apply(&a, &[set("bridge")], Reveal::default());
+    let d = show::apply(&a, &[set("bridge")], false);
     assert!(!names(&d.graph).contains(&"bridge".to_owned()));
     assert_eq!(where_is(&d.graph), "FOH");
     // Its rows say the same place, and the whole view's places are as they

@@ -294,8 +294,8 @@ test("every kind of box is dragged to a place; an attached one moves the box it 
     for (const [i, d] of drags.entries()) {
       await view(page, d.view);
       // The first drag gave the rig a place: the absent device has none, so
-      // its chip draws it (#345).
-      if (d.name === GONE) await page.getByTestId("map-reveal-offline").click();
+      // the button draws it (#345).
+      if (d.name === GONE) await page.getByTestId("map-hidden").click();
       const box = node(d.name);
       await expect(box, d.kind).toHaveCount(1, { timeout: 30_000 });
       await expect(box, d.kind).toHaveAttribute("data-drag", d.moves);

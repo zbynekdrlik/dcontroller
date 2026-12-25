@@ -37,9 +37,9 @@ pub struct MapCtl {
     /// kept here, since the detail is drawn again on every change.
     pub place_draft: RwSignal<Option<(String, String)>>,
     pub place_note: RwSignal<String>,
-    /// The Audio drawing's chips (#255): the devices left out by their
-    /// setting drawn again.
-    pub reveal: RwSignal<map::show::Reveal>,
+    /// "N hidden" on (#255, #345): the devices hidden by their setting are
+    /// drawn too and stand out.
+    pub all: RwSignal<bool>,
     /// What the last change of a device's setting said (device, words):
     /// kept here, since the detail is drawn again on every change.
     pub show_note: RwSignal<Option<(String, String)>>,
@@ -489,7 +489,7 @@ pub fn MapPage() -> impl IntoView {
     // the drawing: the tables, the strip and the panel keep the whole view.
     let drawn = Memo::new(move |_| {
         let layer = m.layer.get();
-        let reveal = m.reveal.get();
+        let all = m.all.get();
         graph.with(|g| {
             if layer != map::Layer::Audio {
                 return map::show::Drawn {
@@ -499,7 +499,7 @@ pub fn MapPage() -> impl IntoView {
             }
             m.places.with(|p| {
                 let shows = p.as_ref().map_or(&[][..], |p| p.shows.as_slice());
-                map::show::apply(g, shows, reveal)
+                map::show::apply(g, shows, all)
             })
         })
     });
@@ -830,7 +830,7 @@ pub fn MapPage() -> impl IntoView {
                     on:click=move |_| m.problems.update(|p| *p = !*p)>"Problems only"</button>
                 // The devices left out by their setting (#255): Audio only.
                 {move || (m.layer.get() == map::Layer::Audio).then(|| view! {
-                    <crate::mapshow::RevealChips drawn=drawn/>
+                    <crate::mapshow::HiddenButton drawn=drawn/>
                 })}
             </span>
             <span class="status" data-testid="status">{status}</span>
