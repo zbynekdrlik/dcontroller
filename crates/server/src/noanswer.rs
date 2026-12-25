@@ -13,6 +13,27 @@ pub fn words(t: &ureq::Transport) -> String {
     )
 }
 
+/// An address of this machine that answers no connection, as a box whose
+/// packets are dropped (#259): a listener whose queue is full. It does while
+/// the second value lives.
+#[cfg(test)]
+pub fn black_hole() -> (std::net::SocketAddr, impl Drop) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = l.local_addr().unwrap();
+    let mut held = Vec::new();
+    while let Ok(c) =
+        std::net::TcpStream::connect_timeout(&at, std::time::Duration::from_millis(300))
+    {
+        held.push(c);
+        assert!(held.len() < 10_000, "the queue of a listener never fills");
+    }
+    struct Held(#[allow(dead_code)] (std::net::TcpListener, Vec<std::net::TcpStream>));
+    impl Drop for Held {
+        fn drop(&mut self) {}
+    }
+    (at, Held((l, held)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

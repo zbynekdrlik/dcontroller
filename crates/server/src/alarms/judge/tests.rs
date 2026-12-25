@@ -1927,3 +1927,109 @@ fn a_slow_link_is_an_alarm_and_one_seen_on_no_port_is_its_machines() {
         assert_eq!(keys(&l), ["event:cam3"]);
     }
 }
+
+#[test]
+fn an_input_named_after_its_camera_is_that_inputs_line_too() {
+    // 25.12.2026, cam5's packets dropped: OBS's status said "Kamera cam5:
+    // obraz vypadol" (its words since OBS status v0.4.111), two alarms.
+    for who in ["Kamera cam2", "Kamera 2"] {
+        let mut r = well();
+        let why = format!("{who}: obraz vypadol");
+        strih_obs(&mut r, json!({"health": "bad", "problems": [why]}));
+        conn(&mut r, LINE2).received = Some(0);
+        let l = look(&r);
+        assert_eq!(keys(&l), [format!("still:{LINE2}").as_str()], "{who}");
+        assert_eq!(
+            part(&l, "obs:strih-snv"),
+            Some(format!("still:{LINE2}").as_str()),
+            "{who}"
+        );
+    }
+}
+
+/// stream's own OBS as a rig service of its box, its status `status`.
+fn stream_obs(r: &mut Reads, health: &str, problems: &[&str]) -> usize {
+    r.services.push(service(
+        &format!("{STREAM}:8899"),
+        json!({"app": "obs", "health": health, "problems": problems,
+            "machine": {"name": "stream-snv", "addresses": [STREAM]}}),
+    ));
+    r.services.len() - 1
+}
+
+/// stream's second input, over NDI: its node names no source of it.
+const BACKUP: &str = "ndi:stream-snv:Zaloha kamera";
+
+#[test]
+fn an_obs_that_answers_runs_whatever_its_inputs_get() {
+    // 25.12.2026, strih's OBS stopped: both inputs of stream's OBS come
+    // from it, and "OBS on stream-snv: no input receives frames" stood
+    // beside strih's alarm while stream's OBS ran and said why.
+    let mut r = unstored();
+    r.video.connections.push(line(BACKUP, "stream-snv", ""));
+    stored(&mut r);
+    let i = strih_obs(&mut r, json!({}));
+    down(&mut r.services[i]);
+    for id in [LINE2, LINE3, GRAPHICS, PGM, BACKUP] {
+        conn(&mut r, id).received = Some(0);
+    }
+    stream_obs(&mut r, "bad", &["Program zo strih-snv: obraz vypadol"]);
+    let l = look(&r);
+    assert_eq!(keys(&l), ["silent:strih-snv"]);
+    assert_eq!(l.get("silent:stream-snv"), Some(&Verdict::Over("")));
+    for key in [
+        "obs:stream-snv".to_owned(),
+        format!("still:{PGM}"),
+        format!("still:{BACKUP}"),
+    ] {
+        assert_eq!(part(&l, &key), Some("silent:strih-snv"), "{key}");
+    }
+    // strih's OBS runs: what stands still is said for itself, never as
+    // stream's OBS that does not run.
+    let mut r = unstored();
+    r.video.connections.push(line(BACKUP, "stream-snv", ""));
+    stored(&mut r);
+    stream_obs(&mut r, "bad", &["Program zo strih-snv: obraz vypadol"]);
+    for id in [PGM, BACKUP] {
+        conn(&mut r, id).received = Some(0);
+    }
+    let l = look(&r);
+    assert_eq!(l.get("silent:stream-snv"), Some(&Verdict::Over("")));
+    assert_eq!(
+        keys(&l),
+        ["event:program", format!("still:{BACKUP}").as_str()]
+    );
+    // One input with no source still, the program from strih arrives: its
+    // own alarm, strih's OBS off or not.
+    let mut r = unstored();
+    r.video.connections.push(line(BACKUP, "stream-snv", ""));
+    stored(&mut r);
+    stream_obs(&mut r, "ok", &[]);
+    conn(&mut r, BACKUP).received = Some(0);
+    assert_eq!(keys(&look(&r)), [format!("still:{BACKUP}").as_str()]);
+}
+
+#[test]
+fn a_dsync_that_does_not_run_on_a_pc_that_runs_is_an_alarm() {
+    // 25.12.2026: cam5's dsync stopped 07:56:10-07:58:10, no alarm (every
+    // camera may be off); its first came once it ran again, for the lock.
+    let mut r = well();
+    let key = format!("clock-service:{STRIH}:8898");
+    let n = &mut r.clocks.services[0];
+    n.may_be_off = true;
+    n.error = Some("Connection Failed: Connect error: Connection refused (os error 111)".into());
+    n.age_s = Some(3600);
+    let l = look(&r);
+    assert_eq!(
+        wrongs(&l),
+        [(key.as_str(), "10.0.0.22 clock: dsync does not run", "dsync")]
+    );
+    // Open, it stays so; a PC switched off later ends it.
+    let open = [key.clone()];
+    let l = judge(&event_set(), &r, &open);
+    assert!(matches!(l.get(&key), Some(Verdict::Wrong(_))));
+    r.clocks.services[0].error =
+        Some("Connection Failed: Connect error: No route to host (os error 113)".into());
+    let l = judge(&event_set(), &r, &open);
+    assert_eq!(l.get(&key), Some(&Verdict::Over("not there")));
+}

@@ -358,6 +358,47 @@ mod tests {
         );
     }
 
+    /// #259, SNV 25.12.2026: cam5's dsync stopped for two minutes in a
+    /// production, and nothing said so: every camera may be off.
+    #[test]
+    fn a_dsync_that_does_not_run_on_a_pc_that_runs_is_a_trouble_of_any_node() {
+        let node = |may_be_off, error: &str| DsyncNode {
+            node: "10.77.9.65:8898".into(),
+            may_be_off,
+            error: Some(error.into()),
+            ptp_phase_locked: Some(true),
+            mode: Some("NANO".into()),
+            ..DsyncNode::default()
+        };
+        let refused = "Connection Failed: Connect error: Connection refused (os error 111)";
+        for may_be_off in [true, false] {
+            let n = node(may_be_off, refused);
+            assert_eq!(n.health(), ("bad", "dsync does not run".to_owned()));
+            assert!(n.ill() && !n.gone());
+            let c = Clocks {
+                services: vec![n],
+                ..Clocks::default()
+            };
+            assert_eq!(
+                lock_alarm(&c, label).as_deref(),
+                Some("dsync clock lost its lock: 10.77.9.65 (dsync does not run)")
+            );
+        }
+        // Off, or nobody can tell: as before.
+        for error in [
+            "Connection Failed: Connect error: No route to host (os error 113)",
+            "Connection Failed: Connect error: connection timed out",
+            "not asked yet",
+        ] {
+            assert_eq!(node(true, error).health().0, "none", "{error}");
+            let c = Clocks {
+                services: vec![node(true, error), node(false, error)],
+                ..Clocks::default()
+            };
+            assert_eq!(lost_clocks(&c).len(), 0, "{error}");
+        }
+    }
+
     /// #345, SNV 21.-24.12.2026: 126 of 160 troubles of the dsync nodes
     /// were over within a minute, each a red line on every page.
     #[test]

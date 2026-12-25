@@ -627,6 +627,20 @@ mod tests {
     }
 
     #[test]
+    fn a_node_that_answers_no_connection_holds_its_ask_for_seconds_only() {
+        // 25.12.2026, stream-snv dropped: each ask of it stood 30 s, ureq's
+        // own wait for a connection. Shorter than the kernel's word for an
+        // address nobody is at (3.06-3.11 s, measured at SNV) it may not be:
+        // that one names a PC that is off (#345).
+        let (at, _held) = crate::noanswer::black_hole();
+        let t = Instant::now();
+        let said = ask(&agent_with(Names::default()), &at.to_string()).unwrap_err();
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(3500), "{took:?}: {said}");
+        assert!(took < Duration::from_secs(6), "{took:?}: {said}");
+    }
+
+    #[test]
     fn a_nodes_name_is_looked_up_once_and_again_only_after_a_failure() {
         // dsync traced the one-in-twenty failed asks to DNS lookups timing
         // out on the client: the reader looked the name up on every ask.
