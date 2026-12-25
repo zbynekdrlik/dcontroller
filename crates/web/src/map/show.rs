@@ -474,6 +474,10 @@ mod tests {
                 .iter()
                 .all(|e| !matches!(e.sel, Sel::Bridge { .. }))
         );
+        // The button brings both, so both are marked.
+        let all = apply(&g, &[set("sg", MapShow::OnProblem)], true);
+        assert_eq!(marks(&all.graph), ["sg", "SoundGrid"]);
+        assert_eq!(all.hidden, ["sg"]);
         // With places set, a place whose boxes are all left out is no
         // column: the drawing is narrower.
         let mut placed = g.clone();

@@ -392,6 +392,27 @@ mod tests {
         }
     }
 
+    /// The search finds a box by the name written on it, not only by the
+    /// device's own.
+    #[test]
+    fn a_box_is_found_by_its_title() {
+        let mut g = rig();
+        g.nodes[0].title = Some("cut-snv.lan".into());
+        let found = |find: &str| {
+            let show = super::super::Show {
+                find: find.to_owned(),
+                ..Default::default()
+            };
+            super::super::svg_with(&g, &super::super::layout(&g), None, &show)
+                .matches(" hit\"")
+                .count()
+        };
+        let name = g.nodes[0].name.to_lowercase();
+        assert_eq!(found("cut-snv.lan"), 1);
+        assert!(found(&name) >= 1, "{name}");
+        assert_eq!(found("nobody"), 0);
+    }
+
     #[test]
     fn the_ways_inside_the_rig_are_said_of_a_chosen_box_and_never_drawn() {
         let mut g = rig();
