@@ -868,6 +868,93 @@ mod tests {
         assert!(!cam3.title.contains("receiver"), "{}", cam3.title);
     }
 
+    /// SongPlayer's NDI output and the strih that takes it (#329): the two
+    /// legs of one name are one connection, a line from the sender's row.
+    #[test]
+    fn what_a_service_takes_of_another_ones_output_is_a_line_from_that_output() {
+        let link = |id: &str, way: &str, health: &str, problems: &[&str]| {
+            serde_json::json!([{"id": id, "to": "SP-program", "kind": "ndi",
+                "direction": way, "health": health, "problems": problems}])
+        };
+        let on = |id: &str, app: &str, pc: &str, links: serde_json::Value| {
+            let mut s = svc(id, "ok");
+            s.app = Some(app.into());
+            s.machine = Some(dcontroller_api::service::ServiceMachine {
+                name: pc.into(),
+                addresses: vec![],
+            });
+            s.status = serde_json::json!({"app": app, "links": links});
+            s
+        };
+        let player = on(
+            "10.77.9.21:8920",
+            "songplayer",
+            "resolume-snv",
+            link("ndi-sp-program", "down", "ok", &[]),
+        );
+        let strih = |health: &str, problems: &[&str]| {
+            on(
+                "10.77.9.22:8780",
+                "vswitcher",
+                "strih-snv",
+                link("source/sp-program", "up", health, problems),
+            )
+        };
+        let rig = |services: &[Service]| {
+            let d = Devices::default();
+            let mut g = map::build(&d, None, map::Span::default());
+            with_services(&mut g, services, &d, None);
+            let mut g = map::machines::with_machines(&g, &d, None, services, &[]);
+            map::machines::rows::settle(&mut g);
+            g
+        };
+        let ok = strih("ok", &[]);
+        // Whichever is listed first.
+        for services in [[player.clone(), ok.clone()], [ok.clone(), player.clone()]] {
+            let g = rig(&services);
+            let outputs: Vec<usize> = (0..g.nodes.len())
+                .filter(|&i| g.nodes[i].kind == NodeKind::Leg)
+                .collect();
+            let [output] = outputs[..] else {
+                panic!("one row for one output: {outputs:?}");
+            };
+            let of = |id: &str| map::service_node_of(&g, id).unwrap();
+            assert_eq!(g.nodes[output].of, Some(of("10.77.9.21:8920")));
+            let taken = g
+                .edges
+                .iter()
+                .find(|e| e.from == of("10.77.9.22:8780"))
+                .unwrap();
+            assert_eq!((taken.to, taken.state), (output, State::Ok));
+            // The arrow at the strih, the line drawn; the sender's own leg
+            // to its row is none.
+            assert_eq!(taken.leg.as_ref().unwrap().arrows, (true, false));
+            let p = map::layout(&g);
+            let drawn = map::svg(&g, &p, None);
+            assert_eq!(drawn.matches(r#"data-testid="map-edge""#).count(), 1);
+            // Its row chooses the sender's leg.
+            assert!(matches!(&g.nodes[output].leg,
+                Some((Sel::Leg { id, .. }, State::Ok)) if id == "ndi-sp-program"));
+        }
+        // What does not arrive is the line's trouble, not the sender's row's.
+        let g = rig(&[player, strih("bad", &["no picture"])]);
+        let output = (0..g.nodes.len())
+            .find(|&i| g.nodes[i].kind == NodeKind::Leg)
+            .unwrap();
+        assert!(matches!(&g.nodes[output].leg, Some((_, State::Ok))));
+        assert_eq!(
+            lines_wrong(&g)
+                .iter()
+                .map(|w| (w.1.as_str(), w.2))
+                .collect::<Vec<_>>(),
+            [("no picture", State::Bad)]
+        );
+        // Nobody says that they send it: a row of its own, as before.
+        let g = rig(&[ok]);
+        let output = g.nodes.iter().find(|n| n.kind == NodeKind::Leg).unwrap();
+        assert_eq!(output.of, map::service_node_of(&g, "10.77.9.22:8780"));
+    }
+
     #[test]
     fn a_worse_receive_record_keeps_its_words_and_a_senders_ok_measures_nothing() {
         let mut v = strih_video();
