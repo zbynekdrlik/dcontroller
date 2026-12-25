@@ -454,6 +454,12 @@ def main_pins(pp, monkeypatch, tmp_path):
         def log_message(self, *a):
             pass
 
+        def do_GET(self):  # a file whose text is the number of an error is answered with it
+            file = here / self.path.strip("/")
+            if file.is_file() and file.read_text() == "500":
+                return self.send_error(500)
+            return super().do_GET()
+
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(here)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("RIG_PINS_URL", f"http://127.0.0.1:{server.server_address[1]}")
@@ -560,6 +566,35 @@ def test_what_vswitcher_does_not_get_or_does_wrong_is_named_and_nothing_is_offer
         "strih, JXS cam7 src: its pictures: not read"]
     assert faults["OBS"] == ["the strih's vswitcher: records and no event is live"]
     assert faults["versions"] == ["strih vswitcher: version not read"]
+
+
+def test_the_intercom_beside_vswitcher_has_its_own_pin(cut, main_pins):
+    """camera-box#1658: vswitcher's phones need another hub than OBS's, pinned in a file of its own until the two are one.
+    SNV, 25.12.2026: `strih intercom-hub 2.0.3, pinned v1.9.77`, the pin of a strih that OBS cuts."""
+    (main_pins / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
+    (main_pins / "intercom-vswitcher-release.pin").write_text("INTERCOM_RELEASE_TAG=v2.0.3\n")
+    cut.sides[STRIH]["intercom-hub"] = "2.0.3"
+    [line] = _versions(cut)
+    assert line.startswith("pins of camera-box main, read at 20")
+
+
+def test_the_intercom_beside_vswitcher_off_its_own_pin_is_named(cut, main_pins):
+    (main_pins / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
+    (main_pins / "intercom-vswitcher-release.pin").write_text("INTERCOM_RELEASE_TAG=v2.0.3\n")
+    assert _versions(cut)[0] == "FAIL: strih intercom-hub 1.9.63, pinned v2.0.3"
+
+
+def test_the_intercom_beside_obs_keeps_obss_pin(pp, main_pins):
+    (main_pins / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
+    (main_pins / "intercom-vswitcher-release.pin").write_text("INTERCOM_RELEASE_TAG=v2.0.3\n")
+    [line] = _versions(pp)
+    assert line.startswith("pins of camera-box main, read at 20")
+
+
+@pytest.mark.parametrize("text", ["# moved\n", "500"])
+def test_a_pin_beside_vswitcher_that_does_not_read_is_never_taken_for_one_that_is_gone(cut, main_pins, text):
+    (main_pins / "intercom-vswitcher-release.pin").write_text(text)
+    assert "camera-box main did not read (" in _versions(cut)[-1]
 
 
 def test_a_vswitcher_that_is_off_leaves_the_strih_to_obs(pp):
