@@ -464,6 +464,12 @@ impl Services {
         }
     }
 
+    /// Keeps on disk, beside the history DB, what has to outlive a restart:
+    /// the tally drivers last seen (#246).
+    pub fn kept_beside(self, history_db: &std::path::Path) -> Self {
+        self.keep_drivers_in(drivers::beside(history_db))
+    }
+
     /// Each configured service's bearer token file (#260), by its id
     /// ([`token_files`]): what its switch sends.
     pub fn with_tokens(self, files: &[(String, std::path::PathBuf)]) -> Self {
@@ -763,6 +769,7 @@ pub fn start(services: Arc<Services>, stop: Arc<AtomicBool>) {
 pub mod config;
 pub mod drivers;
 pub mod found;
+mod kept;
 pub mod state;
 pub mod tally;
 
