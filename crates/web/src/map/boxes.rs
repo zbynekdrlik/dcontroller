@@ -209,8 +209,10 @@ impl Marks<'_> {
         }
     }
 
+    /// The name looked for is in the device's name or in the box's title.
     fn hit(&self, n: &Node) -> bool {
-        !self.find.is_empty() && n.name.to_lowercase().contains(self.find)
+        let said = |words: &str| words.to_lowercase().contains(self.find);
+        !self.find.is_empty() && (said(&n.name) || n.title.as_deref().is_some_and(said))
     }
 }
 
