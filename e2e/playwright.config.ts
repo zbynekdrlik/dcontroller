@@ -55,7 +55,7 @@ writeFileSync(
     // The rig's pin file (#277): the stand-in global-setup.ts serves.
     `[[dstack_pins]]\nmodel = "${PIN.model}"\nurl = "http://${PIN.at}${PIN.path}"\nkey = "${PIN.key}"\n` +
     // A page of what is no rig service (#345).
-    `[[pages]]\non = "${FAR.device}"\nname = "${NAMES.page.name}"\nurl = "${NAMES.page.url}"\n` +
+    `[[pages]]\non = "${FAR.device}"\nname = "${NAMES.page.name}"\nurl = "${NAMES.page.url}"\nlocal = ${JSON.stringify(NAMES.page.local)}\n` +
     // The venue's event set (#294): stand-ins that answer, and one device
     // nobody runs.
     `[[event]]\nname = "${EVENT.display}"\nservice = "${SERVICE.at}"\n` +

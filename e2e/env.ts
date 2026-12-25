@@ -46,7 +46,7 @@ export const DSYNC = {
 export const NAMES = {
   host: "e2e-desk.lan",
   other: "a.lan",
-  page: { name: "Desk", url: `http://e2e-desk.lan:18790/desk` },
+  page: { name: "Desk", url: `http://e2e-desk.lan:18790/desk`, local: ["http://e2e-desk.lan/", "http://10.0.7.30/"] },
 } as const;
 
 // The rig's pin file (#277): camera-box's `*-release.pin` shape, naming

@@ -23,17 +23,34 @@ pub struct Page {
     /// row's page: its row says it.
     #[serde(default)]
     pub name: String,
+    /// The published address people use; empty when there is none: the Map
+    /// draws no link then (owner 25.12.2026).
+    #[serde(default)]
     pub url: String,
+    /// The same page inside the rig's own network, for when the published
+    /// name does not answer: by its machine's name, then by its IP address
+    /// (the names come from the same DNS).
+    #[serde(default)]
+    pub local: Vec<String>,
 }
 
 impl Page {
-    /// Its address as it is typed: without `http://`, port 80 and the last
-    /// slash (`mbc.lan:8490`).
+    /// Its published address as it is typed ([`typed`]).
     pub fn words(&self) -> &str {
-        let bare = self
-            .url
-            .split_once("://")
-            .map_or(self.url.as_str(), |(_, r)| r);
-        bare.trim_end_matches('/').trim_end_matches(":80")
+        typed(&self.url)
     }
+
+    /// Every way to it, the published one first.
+    pub fn ways(&self) -> impl Iterator<Item = &str> {
+        let published = (!self.url.is_empty()).then_some(self.url.as_str());
+        published
+            .into_iter()
+            .chain(self.local.iter().map(String::as_str))
+    }
+}
+
+/// An address as it is typed: `http://mbc.lan:80/` is `mbc.lan`.
+pub fn typed(url: &str) -> &str {
+    let bare = url.split_once("://").map_or(url, |(_, r)| r);
+    bare.trim_end_matches('/').trim_end_matches(":80")
 }

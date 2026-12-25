@@ -136,9 +136,10 @@ pub struct Config {
     /// another version is said on the Map. Site facts: in the box's config.
     #[serde(default)]
     pub dstack_pins: Vec<dstackver::Entry>,
-    /// The pages of what is no rig service, or is elsewhere than its
-    /// service (#345), `[[pages]] on, name, url`: a machine's or a Dante
-    /// device's, shown on its box of the Map. Site facts.
+    /// The published addresses of the rig's web pages (#345), `[[pages]] on,
+    /// url`, on a rig service, a machine or a Dante device; `local` lists
+    /// the page's addresses on the rig's own network where `on` is no rig
+    /// service (a service is asked for them). Site facts.
     #[serde(default)]
     pub pages: Vec<dcontroller_api::Page>,
     /// The cameras whose tally light may run on WiFi (#292, owner
