@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import urllib.error
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -69,6 +70,7 @@ class Rig:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.venues = tmp / "venues.toml"
         self.venues.write_text("".join(VENUE.format(name=n, port=self.server.server_address[1]) for n in ("pp", "snv")))
+        self.lease()
         self.docs = {}
         for venue in ("pp", "snv"):
             self.docs[venue] = {"production": "on", "judged_s": 1, "open": [], "ended": [], "error": None}
@@ -106,11 +108,17 @@ class Rig:
         self.serve(venue, open=[o for o in self.docs[venue]["open"] if (o["key"], o["start"]) != (a["key"], a["start"])],
                    ended=[done, *self.docs[venue]["ended"]])
 
+    def lease(self, *holders, status=200):
+        """The lease server's answer: HOLDERS as `held` makes them."""
+        doc = {"schema": 1, "held": bool(holders), "holders": list(holders)}
+        self.server.answers["/rig-lease.json"] = (status, json.dumps(doc).encode())
+
     def sessions(self, *live, **how):
         (self.air / "sessions").write_text(json.dumps({**how, **dict.fromkeys(live, "live")}))
 
     def look(self, **env):
         env = dict(os.environ, RIG_ALARM_WATCH_VENUES=str(self.venues), RIG_ALARM_WATCH_STATE=str(self.state),
+                   RIG_LEASE_WATCH_URL=f"http://127.0.0.1:{self.server.server_address[1]}/rig-lease.json",
                    RIG_WATCH_PACE=str(self.pace), RIG_ALARM_WATCH_OLD_CURSOR=str(self.relay),
                    RIG_PEER_CHANNEL=str(self.air / "peer_channel.py"), RIG_AIRULESET=str(self.air / "airuleset.py"),
                    RIG_DCONTROLLER_CHECKOUT="/a/checkout", **env)
@@ -173,6 +181,12 @@ def alarm(key="lost:jxs:strih:cam2", project="obs", ago=0, words="cam2 → strih
 def meter(what="mdns", ok=False, ago=0, source="10.0.0.7", device="mixer", message="10.0.0.7 sends 80.0/s"):
     return {"at": int(time.time()) - ago, "kind": "status", "what": what, "ok": ok, "rx_label": source,
             "rx_device": device, "message": message, "name_before": "a", "name_after": "b"}
+
+
+def held(ago=600, job="alarm-trial", repo="zbynekdrlik/dcontroller", resources=("snv-cams", "strih-snv"), stale=False):
+    since = datetime.fromtimestamp(time.time() - ago, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"repo": repo, "run_id": "alarm-trial-1", "job": job, "acquired_at": since, "stale": stale,
+            "resources": resources and list(resources)}
 
 
 def errors(r):
@@ -597,6 +611,73 @@ def test_changes_not_read_are_said_and_wait(known):
     known.changes("snv", meter(ago=20))
     known.look()
     assert known.receivers() == ["obs", "dstack"]
+
+
+# --- dcontroller's own trial of the alarms (#362) -----------------------------------------------------------
+
+def test_the_alarms_of_our_own_trial_wake_nobody_and_page_nobody(known):
+    """25.12.2026 10:35-10:42: presenter and dstack looked for faults that dcontroller's own trial had made."""
+    known.lease(held())
+    a, tv = alarm(ago=60), alarm("event:stage TV", "presenter", ago=60, words="stage TV not working")
+    box = alarm("silent:stream-snv", ago=60, words="OBS on stream-snv does not answer")
+    for x in (a, tv, box):
+        known.start(x)
+    r = known.look(RIG_ALARM_WATCH_PAGES="stream-box")
+    assert (r.returncode, known.told(), known.pages()) == (0, [], []), r.stderr
+    assert "kept: a trial of the alarms made it: snv silent:stream-snv started" in r.stdout
+    known.end(a)
+    r = known.look(RIG_ALARM_WATCH_PAGES="stream-box")
+    assert (r.returncode, known.told(), known.pages()) == (0, [], []), r.stderr
+    # The trial gives the rig back. What ended meanwhile was its own too; what is open now nobody made.
+    known.end(tv)
+    known.lease()
+    r = known.look(RIG_ALARM_WATCH_PAGES="stream-box")
+    assert r.returncode == 0 and known.receivers() == ["obs"] and len(known.pages()) == 1, r.stderr
+    assert "- SNV STARTED " in known.told()[0][1] and "stream-snv does not answer" in known.told()[0][1]
+    known.end(box)
+    known.look()
+    assert known.receivers() == ["obs", "obs"] and "ENDED" in known.told()[1][1]
+    known.look()
+    assert len(known.told()) == 2
+
+
+def test_a_trial_keeps_back_nothing_but_what_began_in_it_at_its_venue(known):
+    told = alarm("clock:mixer", "dstack", ago=1200, words="mixer has no clock")
+    known.start(told)
+    known.look()
+    known.lease(held(ago=600))
+    known.end(told)
+    known.start(alarm("event:before", "vstack", ago=700, words="a camera not working"))
+    known.start(alarm(words="cam2 → strih of pp"), venue="pp")
+    known.changes("snv", meter())
+    known.look()
+    assert sorted(known.receivers()) == ["dstack", "dstack", "obs", "vstack"], known.told()
+    assert any("mixer has no clock" in text and "ENDED" in text for _, text in known.told())
+
+
+def test_a_box_that_dies_in_a_trial_is_told(known):
+    known.lease(held(resources=None))
+    known.down()
+    known.look()
+    known.later(120)
+    known.look()
+    assert known.receivers() == ["dcontroller"]
+
+
+@pytest.mark.parametrize("lease", [
+    [held(job="rig-test")],
+    [held(repo="zbynekdrlik/camera-box")],
+    [held(resources=["pp-cams", "strih-pp"])],
+    [held(stale=True)],
+    [dict(held(), acquired_at=None)],
+    None,
+], ids=["another job", "another project", "another venue", "a dead trial", "no start", "not read"])
+def test_only_a_living_trial_of_ours_at_that_venue_keeps_an_alarm(known, lease):
+    known.lease(*lease or [], status=503 if lease is None else 200)
+    known.start(alarm())
+    r = known.look()
+    assert (r.returncode, r.stderr, known.receivers()) == (0, "", ["obs"])
+    assert ("the rig lease was not read" in r.stdout) == (lease is None)
 
 
 # --- the owner's phone ------------------------------------------------------------------------------------
