@@ -6,6 +6,9 @@ import { DSYNC, nav } from "../env";
 const DEVICE = "dc-e2e-device";
 
 test("the clock tab lists every device's clock status as the server read it", async ({ page }) => {
+  // It waits for a trouble that lasted a minute; run alone, that minute
+  // starts with the suite's server.
+  test.setTimeout(180_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);

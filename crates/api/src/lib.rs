@@ -790,7 +790,7 @@ pub struct DsyncNode {
     /// The clock alarm's reason while it is active.
     pub alarm: Option<String>,
     /// A travelling node (the box's config says so): no alarm while it
-    /// does not answer.
+    /// does not answer; one that refuses is ([`DsyncNode::stopped`]).
     #[serde(default)]
     pub may_be_off: bool,
     /// The `/status` contract's version the node states (dsync v1.35.15 on);

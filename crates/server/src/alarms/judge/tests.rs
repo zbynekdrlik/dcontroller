@@ -2016,7 +2016,7 @@ fn an_obs_that_is_off_is_its_boxs_one_alarm_though_its_status_answers() {
         .find(|s| s.id == format!("{STRIH}:8899"))
         .unwrap();
     s.age_s = Some(600);
-    assert_eq!(keys(&look(&r)), [] as [&str; 0]);
+    assert_eq!(keys(&look(&r)), ["reader:services"]);
 }
 
 #[test]
@@ -2041,7 +2041,9 @@ fn a_dead_obs_beside_another_that_is_off_and_a_fault_of_its_own_stay_said() {
     for id in [LINE2, LINE3] {
         conn(&mut r, id).source = "stream-snv".into();
     }
-    assert_eq!(keys(&look(&r)).len(), 1, "{:?}", keys(&look(&r)));
+    let l = look(&r);
+    let silent = keys(&l).iter().filter(|k| k.starts_with("silent:")).count();
+    assert_eq!(silent, 1, "{:?}", keys(&l));
     // strih's two cameras are off, the graphics stand still for a cause of
     // their own (no event entry reads them here): said beside the cameras.
     let mut r = well();
@@ -2089,9 +2091,12 @@ fn a_device_on_its_pcs_dsync_is_a_part_of_that_dsyncs_alarm() {
     let l = look(&r);
     assert_eq!(keys(&l), [key.as_str()]);
     assert_eq!(part(&l, "clock:strih-snv-obs"), Some(key.as_str()));
-    // Another PC's device is not.
+    // Another PC's device is not (more clocks: three of six are the
+    // network's).
+    let more = ["a", "b", "c"].map(|n| clock(n, true));
+    r.clocks.nodes.extend(more);
     r.clocks.nodes[0] = clock("dsg", false);
-    assert_eq!(keys(&look(&r)), ["clock:dsg", key.as_str()]);
+    assert_eq!(keys(&look(&r)), [key.as_str(), "clock:dsg"]);
 }
 
 #[test]
