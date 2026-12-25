@@ -594,6 +594,9 @@ test("a device gets a place: the map draws the places as areas, the change is lo
 // #122, dragging: the owner moves a box with the mouse instead of typing a
 // place for each device, and orders the boxes of a place himself.
 test("a device is dragged on the map: to a new place, into another place, up and down in it, and out of every place", async ({ page }) => {
+  // 26 s on a free CI runner: it waits out the page's 10 s poll of the
+  // places twice. Cut off at 30 s it leaves its places to the next test.
+  test.setTimeout(90_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
