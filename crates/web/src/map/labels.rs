@@ -5,8 +5,8 @@
 //! what is wrong. The line pointed at or chosen, and every line of the box
 //! pointed at or chosen, says its latency (a bridge its hold; a rig
 //! service's leg has none, #206) where it fits: on the canvas, off every
-//! box and off every label already kept; the lines in trouble go first and
-//! always keep theirs. Pure: the layout gives each line its [`Spots`], the
+//! box, place's name and label already kept; the lines in trouble go first,
+//! and lie over another label before they are dropped. Pure: the layout gives each line its [`Spots`], the
 //! drawing asks [`of`] which labels to draw.
 
 use std::borrow::Borrow;
@@ -15,6 +15,9 @@ use super::{Edge, Graph, Placed, Rect, Sel, State, esc};
 
 /// A label's height.
 pub const HEIGHT: f64 = 18.0;
+
+/// A letter of a place's name (`.col-title`: capitals, spaced).
+const TITLE_LETTER: f64 = 10.0;
 
 /// Where a line's label may sit, best first (each a centre), and its width.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,7 +32,7 @@ pub struct Spots {
 /// A line's claim on room for its label: the first served first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
-    /// In trouble (warn or bad): always shown.
+    /// In trouble (warn or bad): shown wherever no box cuts it.
     Trouble,
     /// A line of the box pointed at or chosen, or the chosen line.
     Focus,
@@ -44,9 +47,10 @@ const NEAR: usize = 3;
 
 /// The labels kept, per line (`None`: not drawn). `ranks[k]` is line `k`'s
 /// claim; within a rank the widest goes first (it has the fewest places),
-/// then the graph's order. A trouble label with no free place is drawn all
-/// the same: where it covers no box (another label may lie under it), else
-/// on its first spot.
+/// then the graph's order. A trouble label with no free place is drawn
+/// where it covers no box (another label may lie under it); with none, no
+/// label: a box would cut it (#345), its line keeps its colour and the
+/// strip says the words.
 pub fn place<S: Borrow<Spots>>(
     spots: &[S],
     ranks: &[Rank],
@@ -64,9 +68,9 @@ pub fn place<S: Borrow<Spots>>(
     let mut kept: Vec<Option<Rect>> = vec![None; spots.len()];
     for k in order {
         let Spots { at, w, short } = spots[k].borrow();
-        let Some(&first) = at.first() else {
+        if at.is_empty() {
             continue;
-        };
+        }
         // A label stays on the schema: an arc at the edge has its own
         // beside it, not half past the edge.
         let boxed = |w: f64, (x, y): (f64, f64)| Rect {
@@ -96,9 +100,7 @@ pub fn place<S: Borrow<Spots>>(
         if found.is_none() && ranks[k] == Rank::Trouble {
             // The boxes are drawn over the lines: a label under one would
             // not be seen.
-            found = tries(whole, all, &clear)
-                .or_else(|| tries(short?, all, &clear))
-                .or_else(|| Some(boxed(short.map_or(*w, |s| s.1), first)));
+            found = tries(whole, all, &clear).or_else(|| tries(short?, all, &clear));
         }
         kept[k] = found;
     }
@@ -231,7 +233,15 @@ pub fn of(
             }
         })
         .collect();
-    place(&spots, &ranks, &p.nodes, p.width, p.height)
+    // Off the places' names over the boxes too.
+    let mut taken = p.nodes.clone();
+    taken.extend(p.titles.iter().map(|(x, name)| Rect {
+        x: *x,
+        y: 10.0,
+        w: TITLE_LETTER * name.chars().count() as f64,
+        h: 17.0,
+    }));
+    place(&spots, &ranks, &taken, p.width, p.height)
 }
 
 /// A kept label as SVG: the line's label, and the audio it lost. It lies
@@ -356,18 +366,15 @@ mod tests {
         g.places = (0..16)
             .map(|i| (format!("d{i:02}"), format!("Place {}", i % 3)))
             .collect();
-        let p = layout(&g);
-        assert_eq!(p.titles.len(), 3);
-        for n in &g.nodes {
-            for l in of(&g, &p, None, Some(&n.name), None).iter().flatten() {
-                for (x, name) in &p.titles {
-                    assert!(
-                        !l.hits(&r(*x, 10.0, 10.0 * name.len() as f64, 17.0)),
-                        "{l:?} on {name}"
-                    );
-                }
-            }
-        }
+        let mut p = layout(&g);
+        let bad = g.edges.iter().position(|e| e.state == State::Bad).unwrap();
+        // Its line's one place: on the second place's name.
+        let (x, name) = p.titles[1].clone();
+        p.edges[bad].spots = at(x + 20.0, 18.0, 60.0);
+        p.edges[bad].bundle = usize::MAX;
+        let title = r(x, 10.0, 10.0 * name.len() as f64, 17.0);
+        let l = of(&g, &p, None, None, None)[bad];
+        assert!(l.is_none_or(|l| !l.hits(&title)), "{l:?} on {title:?}");
     }
 
     #[test]
