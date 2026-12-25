@@ -793,7 +793,9 @@ impl State {
     }
 
     /// Replaces the RX channels of `device` (still listed with the same
-    /// records) with a fresh read, as after a change.
+    /// records) with a fresh read, as after a change. A subscription that
+    /// changed is watched as when an ordinary read finds it: its flow is
+    /// seldom up yet at the read-back (#368).
     pub fn set_rx(&mut self, device: &Device, rx: Vec<api::RxChannel>) {
         let Some(e) = self.devices.get_mut(&device.name.to_ascii_lowercase()) else {
             return;
@@ -801,8 +803,18 @@ impl State {
         if e.device != *device {
             return;
         }
-        if let Some(c) = e.channels.as_mut() {
-            c.rx = rx;
+        let Some(c) = e.channels.as_mut() else {
+            return;
+        };
+        let after = api::Channels {
+            tx: std::mem::take(&mut c.tx),
+            rx,
+        };
+        let moved = carriage::moved(Some(c), &after);
+        *c = after;
+        if !moved.is_empty() {
+            let me = device.name.clone();
+            self.watch(moved.into_iter().chain([me]), Instant::now());
         }
     }
 
