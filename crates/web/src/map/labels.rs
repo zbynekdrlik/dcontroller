@@ -32,6 +32,9 @@ pub struct Spots {
 /// A line's claim on room for its label: the first served first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
+    /// The line the mouse points at (#345: how a latency is read): shown
+    /// wherever no box cuts it, never under another label.
+    Pointed,
     /// In trouble (warn or bad): shown wherever no box cuts it.
     Trouble,
     /// A line of the box pointed at or chosen, or the chosen line.
@@ -97,10 +100,13 @@ pub fn place<S: Borrow<Spots>>(
         let mut found = tries(whole, NEAR, &free)
             .or_else(|| tries(short?, all, &free))
             .or_else(|| tries(whole, all, &free));
-        if found.is_none() && ranks[k] == Rank::Trouble {
+        if found.is_none() && ranks[k] <= Rank::Trouble {
             // The boxes are drawn over the lines: a label under one would
             // not be seen.
-            found = tries(whole, all, &clear).or_else(|| tries(short?, all, &clear));
+            let pointed = (0..kept.len()).find(|&j| ranks[j] == Rank::Pointed);
+            let pointed = pointed.and_then(|j| kept[j]);
+            let over = |r: &Rect| clear(r) && !pointed.is_some_and(|p| p.hits(r));
+            found = tries(whole, all, &over).or_else(|| tries(short?, all, &over));
         }
         kept[k] = found;
     }
@@ -187,7 +193,12 @@ pub fn of(
         w: 0.0,
         short: None,
     };
-    let ranks = ranks(g, chosen, hover);
+    let mut ranks = ranks(g, chosen, hover);
+    for (rank, e) in ranks.iter_mut().zip(&g.edges) {
+        if line.is_some_and(|l| l == e.sel.hash()) {
+            *rank = Rank::Pointed;
+        }
+    }
     let say = say(g, chosen, hover, line);
     // The lines that end in one arrow carry one label (#345): the chosen
     // line's, else that of a line pointed at or of a chosen box, else the

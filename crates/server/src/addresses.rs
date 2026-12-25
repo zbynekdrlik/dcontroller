@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use axum::extract::State;
 use dcontroller_api as api;
 use hickory_resolver::TokioResolver;
+use hickory_resolver::net::NetError;
 use hickory_resolver::proto::rr::RData;
 use tracing::{info, warn};
 
@@ -45,6 +46,10 @@ struct Found {
     names: BTreeMap<Ipv4Addr, Read<Vec<String>>>,
     /// A service's id → its page, `None` for one with none.
     pages: BTreeMap<String, Read<Option<String>>>,
+    /// The addresses the DNS last answered with an error.
+    refused: BTreeSet<Ipv4Addr>,
+    /// Why the DNS last gave no answer at all, while it gives none.
+    trouble: Option<String>,
 }
 
 /// The names and pages as last read, and the config's pages.
@@ -208,8 +213,51 @@ impl Addresses {
         }
     }
 
-    /// Asks the DNS for the names of `k`'s addresses not read lately.
-    async fn read_names(&self, dns: &TokioResolver, k: &Known, now: Instant) {
+    /// A round of the names: `dns` is made by `build` (the box's own
+    /// settings) while there is none, and made again after a round it did
+    /// not answer: the box may have learned its DNS server, or another one,
+    /// since.
+    async fn name_round<E: std::fmt::Display>(
+        &self,
+        dns: &mut Option<TokioResolver>,
+        build: impl Fn() -> Result<TokioResolver, E>,
+        k: &Known,
+        now: Instant,
+    ) {
+        let asked = match dns.take().map_or_else(build, Ok) {
+            Ok(d) => {
+                let read = self.read_names(&d, k, now).await;
+                read.map(|()| d).map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        // Its trouble once, not every round.
+        let mut f = self.found_mut();
+        match asked {
+            Ok(d) => {
+                *dns = Some(d);
+                if f.trouble.take().is_some() {
+                    info!("addresses: the DNS answers again");
+                }
+            }
+            Err(e) if f.trouble.as_ref() != Some(&e) => {
+                warn!(error = %e, "addresses: the DNS does not answer, the last names stay");
+                f.trouble = Some(e);
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Asks the DNS for the names of `k`'s addresses not read lately. An
+    /// address it answers with an error keeps its last name and is asked
+    /// again the next round; `Err` when it does not answer at all: the
+    /// others would wait as long for the same server.
+    async fn read_names(
+        &self,
+        dns: &TokioResolver,
+        k: &Known,
+        now: Instant,
+    ) -> Result<(), NetError> {
         let due: Vec<Ipv4Addr> = {
             let f = self.found();
             k.ips
@@ -229,13 +277,15 @@ impl Addresses {
                     })
                     .collect(),
                 Err(e) if e.is_no_records_found() => Vec::new(),
-                Err(e) => {
-                    warn!(%ip, error = %e, "addresses: the DNS did not answer, the last name stays");
-                    // The next round asks again; the others would wait as
-                    // long for the same server.
-                    return;
+                Err(NetError::Dns(e)) => {
+                    if self.found_mut().refused.insert(ip) {
+                        warn!(%ip, error = %e, "addresses: the DNS answers with an error, the last name stays");
+                    }
+                    continue;
                 }
+                Err(e) => return Err(e),
             };
+            self.found_mut().refused.remove(&ip);
             let was = self.found_mut().names.insert(
                 ip,
                 Read {
@@ -247,6 +297,7 @@ impl Addresses {
                 info!(%ip, names = ?got, "addresses: named");
             }
         }
+        Ok(())
     }
 
     /// Asks each of `k`'s services not asked lately for its page.
@@ -316,20 +367,13 @@ fn known(s: &crate::Shared) -> Known {
 /// Reads the names and the pages every [`ROUND`] until `stop`.
 pub fn start(s: crate::Shared, stop: Arc<AtomicBool>) {
     tokio::spawn(async move {
-        let dns = match TokioResolver::builder_tokio().and_then(|b| b.build()) {
-            Ok(r) => Some(r),
-            Err(e) => {
-                warn!(error = %e, "addresses: no DNS server known, no address is named");
-                None
-            }
-        };
+        let mut dns = None;
+        let system = || TokioResolver::builder_tokio().and_then(|b| b.build());
         let agent = crate::noanswer::agent().build();
         while !stop.load(Ordering::Relaxed) {
             let k = known(&s);
             let now = Instant::now();
-            if let Some(dns) = &dns {
-                s.addresses.read_names(dns, &k, now).await;
-            }
+            s.addresses.name_round(&mut dns, system, &k, now).await;
             let (addresses, agent) = (Arc::clone(&s.addresses), agent.clone());
             let read = tokio::task::spawn_blocking(move || addresses.read_pages(&agent, &k, now));
             if let Err(e) = read.await {

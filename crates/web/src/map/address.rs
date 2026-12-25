@@ -5,6 +5,7 @@
 
 use dcontroller_api::{Addresses, Devices, Page};
 
+use super::machines::rows::lead_of;
 use super::views::machine_of;
 use super::{Graph, NodeKind};
 
@@ -27,21 +28,21 @@ pub fn with(g: &mut Graph, d: &Devices, a: &Addresses) {
                     .unwrap_or((n.lines[0].as_str(), ""));
                 (lines(a, hosts, dante), page(&n.name))
             }
-            // A row: its page, else that of its program: the service it
-            // stands under, else the one of its PC whose app its name
-            // begins with (`songplayer-snv`: the Audio view has only the
-            // device). One that carries the machine's name leaves the page
-            // to the machine's head.
+            // A row: the page of the service it is, else of its name, else
+            // that of its program: the row it stands under, else the
+            // service of its PC whose app its name begins with
+            // (`songplayer-snv`: the Audio view has only the device). The
+            // name its machine has too is the machine's page, on its head.
             (_, Some(m)) => {
-                let own = if m.eq_ignore_ascii_case(&n.name) {
-                    Vec::new()
-                } else {
-                    page(n.service().unwrap_or(&n.name))
-                };
-                let of = |id: &str| if id.is_empty() { Vec::new() } else { page(id) };
-                let lead = of(n.lead.as_deref().unwrap_or(""));
-                let app = of(program(g, i).unwrap_or(""));
-                let first = [own, lead, app].into_iter().find(|p| !p.is_empty());
+                let name = (!m.eq_ignore_ascii_case(&n.name)).then_some(n.name.as_str());
+                let lead = machine_of(g, i)
+                    .and_then(|m| lead_of(g, m, i))
+                    .and_then(|l| g.nodes[l].service());
+                let first = [n.service(), name, lead, program(g, i)]
+                    .into_iter()
+                    .flatten()
+                    .map(page)
+                    .find(|p| !p.is_empty());
                 (Vec::new(), first.unwrap_or_default())
             }
             (NodeKind::Device, None) => {
@@ -100,19 +101,27 @@ fn lines(a: &Addresses, hosts: &str, dante: &str) -> Vec<String> {
             v.push(t);
         }
     };
+    let dante = all(dante);
     let (mut names, mut ips): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     for t in all(hosts) {
         if is_ip(&t) {
             once(&mut ips, t);
         } else {
-            // A name's own address, when it is known.
-            if let Some((ip, _)) = a.names.iter().find(|(_, n)| n.eq_ignore_ascii_case(&t)) {
+            // A name's own addresses, when they are known: its Dante one
+            // has its own line, unless it is the only one.
+            let of: Vec<&String> = (a.names.iter())
+                .filter(|(_, n)| n.eq_ignore_ascii_case(&t))
+                .map(|(ip, _)| ip)
+                .collect();
+            let control: Vec<&String> = (of.iter().copied())
+                .filter(|ip| !dante.contains(ip))
+                .collect();
+            for ip in if control.is_empty() { of } else { control } {
                 once(&mut ips, ip.clone());
             }
             once(&mut names, t);
         }
     }
-    let dante = all(dante);
     // The name the venue gives the address, when no service said one.
     if names.is_empty() {
         for name in ips.iter().chain(&dante).filter_map(|ip| a.names.get(ip)) {

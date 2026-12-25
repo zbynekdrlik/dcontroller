@@ -137,6 +137,11 @@ fn dns_that_refuses(refused: Option<&'static str>) -> (Said, TokioResolver) {
             sock.send_to(&a.to_vec().unwrap(), from).unwrap();
         }
     });
+    (said, resolver(port))
+}
+
+/// A resolver that asks only the server at `port` of loopback, once.
+fn resolver(port: u16) -> TokioResolver {
     let mut udp = ConnectionConfig::udp();
     udp.port = port;
     let mut server = NameServerConfig::udp(IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -147,7 +152,7 @@ fn dns_that_refuses(refused: Option<&'static str>) -> (Said, TokioResolver) {
     opts.cache_size = 0;
     opts.attempts = 0;
     opts.timeout = Duration::from_millis(500);
-    (said, b.build().unwrap())
+    b.build().unwrap()
 }
 
 fn names_of(a: &Addresses, k: &Known) -> Vec<(String, String)> {
@@ -165,27 +170,27 @@ async fn a_name_is_read_kept_while_the_dns_is_down_and_dropped_when_it_goes() {
     let a = Addresses::default();
     let start = Instant::now();
     *said.write().unwrap() = Ok(vec!["MBC.lan."]);
-    a.read_names(&dns, &k, start).await;
+    a.read_names(&dns, &k, start).await.unwrap();
     let named = [("10.0.7.32".to_owned(), "mbc.lan".to_owned())];
     assert_eq!(names_of(&a, &k), named);
     // Not asked again before its time.
     *said.write().unwrap() = Ok(vec!["other.lan."]);
-    a.read_names(&dns, &k, start + EVERY / 2).await;
+    a.read_names(&dns, &k, start + EVERY / 2).await.unwrap();
     assert_eq!(names_of(&a, &k), named);
     // The DNS in trouble says nothing of the name.
     *said.write().unwrap() = Err(ResponseCode::ServFail);
-    a.read_names(&dns, &k, start + EVERY).await;
+    a.read_names(&dns, &k, start + EVERY).await.unwrap();
     assert_eq!(names_of(&a, &k), named);
     // Then the new one at the next round, and none when there is none.
     *said.write().unwrap() = Ok(vec!["other.lan."]);
-    a.read_names(&dns, &k, start + EVERY + ROUND).await;
+    a.read_names(&dns, &k, start + EVERY + ROUND).await.unwrap();
     assert_eq!(names_of(&a, &k)[0].1, "other.lan");
     *said.write().unwrap() = Ok(Vec::new());
-    a.read_names(&dns, &k, start + EVERY * 3).await;
+    a.read_names(&dns, &k, start + EVERY * 3).await.unwrap();
     assert_eq!(names_of(&a, &k), []);
     // An address nobody has any more is not said.
     *said.write().unwrap() = Ok(vec!["mbc.lan."]);
-    a.read_names(&dns, &k, start + EVERY * 5).await;
+    a.read_names(&dns, &k, start + EVERY * 5).await.unwrap();
     assert_eq!(names_of(&a, &k), named);
     assert_eq!(names_of(&a, &Known::default()), []);
 }
@@ -199,9 +204,44 @@ async fn an_address_the_dns_is_in_trouble_with_leaves_the_others_their_names() {
     };
     let a = Addresses::default();
     *said.write().unwrap() = Ok(vec!["mbc.lan."]);
-    a.read_names(&dns, &k, Instant::now()).await;
+    a.read_names(&dns, &k, Instant::now()).await.unwrap();
     let named = [("10.0.7.32".to_owned(), "mbc.lan".to_owned())];
     assert_eq!(names_of(&a, &k), named);
+}
+
+#[tokio::test]
+async fn a_dns_server_the_box_learns_of_later_names_its_addresses_without_a_restart() {
+    let (said, second) = dns();
+    *said.write().unwrap() = Ok(vec!["mbc.lan."]);
+    // A server that never answers: a bound port nobody reads.
+    let deaf = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let first = resolver(deaf.local_addr().unwrap().port());
+    let k = Known {
+        ips: ["10.0.7.32".parse().unwrap()].into(),
+        ..Known::default()
+    };
+    let a = Addresses::default();
+    let now = Instant::now();
+    let mut dns = None;
+    // The box has no DNS server yet, then one that is gone, then the right
+    // one, which stays.
+    a.name_round(&mut dns, || Err("no nameservers"), &k, now)
+        .await;
+    assert!(dns.is_none());
+    a.name_round(&mut dns, || Ok::<_, String>(first.clone()), &k, now)
+        .await;
+    assert!(
+        dns.is_none(),
+        "a server that does not answer is asked for again"
+    );
+    assert_eq!(names_of(&a, &k), []);
+    a.name_round(&mut dns, || Ok::<_, String>(second.clone()), &k, now)
+        .await;
+    let named = [("10.0.7.32".to_owned(), "mbc.lan".to_owned())];
+    assert_eq!(names_of(&a, &k), named);
+    a.name_round(&mut dns, || Err("not asked for"), &k, now + EVERY)
+        .await;
+    assert!(dns.is_some());
 }
 
 /// A web server on loopback that gives every ask `head` and a body.
