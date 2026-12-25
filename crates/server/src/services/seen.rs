@@ -1,16 +1,19 @@
-//! Who each service said it is when it last answered (#345), kept on disk
-//! across restarts and deploys: its app, its version and its machine. A PC
-//! that is off when the server starts keeps its name, where the Map would
-//! head its boxes with bare addresses until it is switched on. One file
-//! (`services/kept.rs`), `services-seen.json`, by service id.
+//! Who each service of the config said it is when it last answered (#345),
+//! kept on disk across restarts and deploys: its app, its version and its
+//! machine. A PC that is off when the server starts keeps its name, where
+//! the Map would head its boxes with bare addresses until it is switched
+//! on. One file (`services/kept.rs`), `services-seen.json`, by service id.
 //!
-//! Nothing of its state is kept: a service not asked yet reads so, and one
-//! that does not answer has no health, problem or status of an earlier run.
-//! An address that is asked no more keeps its entry: who was there last is
-//! asked again once a list or the config names it.
+//! It names a service and decides nothing. Nothing of its state is kept (a
+//! service not asked yet reads so, a silent one has no health, problem or
+//! status of an earlier run), and what a machine service lists is held
+//! against services that answered in this run only (`found.rs`): a config
+//! entry gone out of date never stands in for a service that runs
+//! elsewhere.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
@@ -25,119 +28,93 @@ pub const FILE: &str = "services-seen.json";
 /// Who a service says it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Seen {
-    pub app: Option<String>,
-    pub version: Option<String>,
-    pub machine: Option<svc::ServiceMachine>,
+struct Seen {
+    app: Option<String>,
+    version: Option<String>,
+    machine: Option<svc::ServiceMachine>,
 }
 
-/// Every service's, by its id in lower case.
+/// Every service's, by its id.
 type All = BTreeMap<String, Seen>;
 
-/// Who the services were when they last answered, in this run or before it.
-#[derive(Debug, Default)]
-pub(super) struct Memory {
-    all: All,
-    /// Its file; `None`: in memory only (tests).
-    file: Option<PathBuf>,
-    /// It holds something its file does not.
-    changed: bool,
+/// The file, and what it holds.
+#[derive(Debug)]
+pub(super) struct File {
+    path: PathBuf,
+    holds: Mutex<All>,
 }
 
 impl Seen {
-    /// Who `s`, an answer, says it is.
-    pub(super) fn of(s: &svc::Service) -> Seen {
-        Seen {
+    /// Who `s` said it is; `None` when it never said.
+    fn of(s: &svc::Service) -> Option<Seen> {
+        let mut seen = Seen {
             app: s.app.clone(),
             version: s.version.clone(),
             machine: s.machine.clone(),
-        }
-    }
-
-    /// The same, the order of its machine's addresses aside.
-    fn same(&self, other: &Seen) -> bool {
-        let sorted = |s: &Seen| {
-            let mut s = s.clone();
-            if let Some(m) = &mut s.machine {
-                m.addresses.sort();
-            }
-            s
         };
-        sorted(self) == sorted(other)
-    }
-
-    /// Puts it into `s`, a service that has not answered in this run.
-    fn put(&self, s: &mut svc::Service) {
-        s.app.clone_from(&self.app);
-        s.version.clone_from(&self.version);
-        s.machine.clone_from(&self.machine);
+        // Their order says nothing, and is no reason to write the file.
+        if let Some(m) = &mut seen.machine {
+            m.addresses.sort();
+        }
+        (seen != Seen::default()).then_some(seen)
     }
 }
 
 impl Services {
-    /// Keeps who the services are in `FILE` beside `history_db`: what it
-    /// holds of the configured ones (the id's case aside) names them until
-    /// they answer.
-    pub(super) fn keep_seen_beside(self, history_db: &Path) -> Self {
-        let file = history_db.with_file_name(FILE);
-        let all = kept::load::<All>(&file, "seen services").unwrap_or_else(|e| {
-            warn!(error = %e, "services: who they were not loaded; the next reads fill it");
+    /// Keeps who the config's services are in [`FILE`] beside `history_db`:
+    /// what it holds of them (the id's case aside) names them until they
+    /// answer.
+    pub(super) fn keep_seen_beside(mut self, history_db: &Path) -> Self {
+        let path = history_db.with_file_name(FILE);
+        let holds: All = kept::load(&path, "seen services").unwrap_or_else(|e| {
+            warn!(error = %e, "services: who they were not loaded; the next answers fill it");
             All::new()
         });
-        info!(file = %file.display(), services = all.len(), "services: who they were loaded");
-        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Memory {
-            all,
-            file: Some(file),
-            changed: false,
-        };
         {
             let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
             for s in slots.iter_mut() {
-                self.recall(&mut s.service, None);
+                let id = &s.service.id;
+                if let Some((_, x)) = holds.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)) {
+                    s.service.app.clone_from(&x.app);
+                    s.service.version.clone_from(&x.version);
+                    s.service.machine.clone_from(&x.machine);
+                }
             }
         }
+        info!(file = %path.display(), services = holds.len(), "services: who they were loaded");
+        self.seen = Some(File {
+            path,
+            holds: Mutex::new(holds),
+        });
         self
     }
 
-    /// Names `s`, a service not asked yet, as it was when it last answered;
-    /// `listed`: the app the list that found it says, which another one seen
-    /// there before is not.
-    pub(super) fn recall(&self, s: &mut svc::Service, listed: Option<&str>) {
-        let memory = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        let seen = memory.all.get(&s.id.to_lowercase()).filter(|x| {
-            listed.is_none_or(|l| x.app.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(l)))
-        });
-        if let Some(x) = seen {
-            x.put(s);
-        }
-    }
-
-    /// Remembers who `id` says it is now.
-    pub(super) fn saw(&self, id: &str, seen: Seen) {
-        let mut memory = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        let id = id.to_lowercase();
-        if !memory.all.get(&id).is_some_and(|x| x.same(&seen)) {
-            memory.all.insert(id, seen);
-            memory.changed = true;
-        }
-    }
-
-    /// Writes its file when it changed: once a round, however many services
-    /// were heard for the first time in it.
+    /// Writes the file when a service of the config says another app,
+    /// version or machine than it holds: at most once a round. One not
+    /// written is tried again with the next round, its error said once.
     pub(super) fn save_seen(&self) {
-        let (file, all) = {
-            let mut memory = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-            if !std::mem::take(&mut memory.changed) {
-                return;
-            }
-            let Some(file) = memory.file.clone() else {
-                return;
-            };
-            (file, memory.all.clone())
+        let Some(file) = &self.seen else {
+            return;
         };
-        match kept::save(&file, &all) {
-            Ok(()) => debug!(file = %file.display(), "services: who they are written"),
-            Err(e) => warn!(error = %e, "services: who they are not written"),
+        let now: All = self
+            .slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|s| s.found.is_none())
+            .filter_map(|s| Some((s.service.id.clone(), Seen::of(&s.service)?)))
+            .collect();
+        let mut holds = file.holds.lock().unwrap_or_else(|e| e.into_inner());
+        if *holds == now {
+            return;
+        }
+        let failed: Vec<String> = kept::save(&file.path, &now).err().into_iter().collect();
+        if failed.is_empty() {
+            debug!(file = %file.path.display(), "services: who they are written");
+            *holds = now;
+        }
+        for e in self.unsaid(FILE, "not written", &failed) {
+            warn!(error = %e, "services: who they are not written, tried again");
         }
     }
 }

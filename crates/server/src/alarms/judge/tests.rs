@@ -1462,6 +1462,19 @@ fn a_mdns_hub_the_event_names_is_its_entry_and_one_never_heard_is_not_judged() {
             "{error}"
         );
     }
+    // Its machine service lists it: it is there, and asked and silent it is
+    // judged; before it was asked it is not.
+    for (error, judged) in [(svc::NOT_ASKED, false), ("timed out", true)] {
+        let h = gfx_hub(&mut r);
+        (h.error, h.listed_by) = (Some(error.into()), Some(format!("{GFX}:8893")));
+        let l = look_gfx(&r, &[]);
+        assert_eq!(l.contains_key(GFX_HUB), judged, "{error}");
+        assert_eq!(
+            matches!(l.get(GFX_HUB), Some(Verdict::Wrong(_))),
+            judged,
+            "{error}"
+        );
+    }
     // Never heard: nobody knows it for a hub, and an alarm open from before
     // stays.
     let h = gfx_hub(&mut r);

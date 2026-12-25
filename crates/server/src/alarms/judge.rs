@@ -202,7 +202,7 @@ fn dante(entries: &[Entry], r: &Reads, look: &mut Look) {
     }
     // The most that left within one minute: one more leaving later is not
     // the end of it.
-    let hubs = || r.services.iter().filter(|s| s.mdns_hub());
+    let hubs = || heard_hubs(r);
     let with_hub = |name: &str| {
         let at = r.dante_at.get(&name.to_ascii_lowercase());
         at.is_some_and(|a| hubs().any(|h| h.state().0 == "bad" && h.on_pc(a)))
@@ -984,6 +984,18 @@ fn left_out(r: &Reads) -> Vec<Gone> {
         .collect()
 }
 
+/// The PCs' mDNS hubs somebody vouches for in this run: it answered, or its
+/// machine service lists it and it was asked. One known only by its last
+/// word of an earlier run (#345) gets no verdict (what left the network with
+/// it is not known, `Reads::dante_at` is this run's), and an alarm of it
+/// open from before stays.
+fn heard_hubs(r: &Reads) -> impl Iterator<Item = &svc::Service> {
+    r.services.iter().filter(|s| {
+        let listed = s.listed_by.is_some() && s.error.as_deref() != Some(svc::NOT_ASKED);
+        s.mdns_hub() && (s.age_s.is_some() || listed)
+    })
+}
+
 /// The PCs' mDNS hubs (#307): one that answered and no longer does, or
 /// reads bad, takes its PC's Dante devices off the network, so their
 /// entries are its parts. On a PC that is off as a whole (its video node,
@@ -993,7 +1005,7 @@ fn left_out(r: &Reads) -> Vec<Gone> {
 /// open before is not the hub's doing.
 fn hubs(entries: &[Entry], r: &Reads, gone: &[Gone], open: &[String], look: &mut Look) {
     let left_out = left_out(r);
-    for hub in r.services.iter().filter(|s| s.mdns_hub()) {
+    for hub in heard_hubs(r) {
         let key = format!("mdns-hub:{}", hub.id);
         if left_out.iter().any(|g| g.service(hub)) {
             look.insert(key, Verdict::Over("left out of the Map"));
