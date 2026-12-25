@@ -3,15 +3,15 @@
 //! width go on in a next line. The page draws one unit as one pixel or
 //! more, so these are the sizes a person reads. Pure.
 
-/// A digit of a box's name (15 px, bold), its line's height.
-pub const NAME_PX: f64 = 8.6;
+/// A digit of a box's name (16 px, bold), its line's height.
+pub const NAME_PX: f64 = 9.2;
 pub const NAME_H: f64 = 20.0;
-/// A digit of a row's name in a PC's frame (14 px).
-pub const ROW_PX: f64 = 8.0;
-/// A digit of everything else (13 px, a trouble's words semibold), its
+/// A digit of a row's name in a PC's frame (13 px).
+pub const ROW_PX: f64 = 7.45;
+/// A digit of everything else (12 px, a trouble's words semibold), its
 /// line's height.
-pub const SMALL_PX: f64 = 7.45;
-pub const SMALL_H: f64 = 17.0;
+pub const SMALL_PX: f64 = 6.9;
+pub const SMALL_H: f64 = 15.5;
 
 /// How wide a letter is, in digits: the page's fonts are not one width, and
 /// a name in capitals ran out of its box (24.12.2026). By class, each the
@@ -101,7 +101,7 @@ mod tests {
             ("R&D…", 48.2),
             ("a: b; c!", 53.4),
         ] {
-            let est = width(t, NAME_PX);
+            let est = width(t, NAME_PX * 15.0 / 16.0);
             assert!(est >= px && est <= px * 1.2, "{t}: {est} for {px}");
         }
     }

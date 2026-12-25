@@ -336,7 +336,7 @@ details.bridge-details > summary { cursor: pointer; color: var(--muted); margin:
 .map-wrap { overflow-x: auto; }
 /* The schema takes the width and is as high as it needs (#345): one unit
    is one pixel or more (`map::fit`), so a size here is the size read;
-   nothing under 13px. */
+   nothing under 12px; a PC's name stands out over its services'. */
 svg.map { width: 100%; display: block; }
 svg.map .col-title { fill: var(--muted); font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.08em; }
 /* One frame for every kind of box (#213, owner 8.12.2026): a box is
@@ -348,11 +348,16 @@ svg.map .node:hover rect { stroke: var(--accent); stroke-width: 2; }
 svg.map .node.warn rect { stroke: var(--warn); stroke-width: 2; }
 svg.map .node.bad rect { stroke: var(--bad); stroke-width: 2; }
 svg.map .node.missing > * { opacity: 0.55; }
-svg.map .node text { pointer-events: none; fill: var(--text); font-size: 15px; font-weight: 650; }
-svg.map .node text.sub { fill: var(--muted); font-size: 13px; font-weight: 400; }
+svg.map .node text { pointer-events: none; fill: var(--text); font-size: 16px; font-weight: 700; }
+svg.map .node text.sub { fill: var(--muted); font-size: 12px; font-weight: 400; }
+/* How it is reached (#345): its name on the network and its addresses; a
+   service's page, a link. */
+svg.map .node text.at { fill: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+svg.map .node text.page { pointer-events: auto; fill: var(--accent); font-size: 12px; font-weight: 400; }
+svg.map .node a:hover text.page { text-decoration: underline; }
 svg.map .node text.sub.bad { fill: var(--bad); font-weight: 600; }
 svg.map .node text.sub.warn { fill: var(--warn); font-weight: 600; }
-svg.map .node text.badge { fill: var(--muted); font-size: 13px; font-weight: 600; }
+svg.map .node text.badge { fill: var(--muted); font-size: 12px; font-weight: 600; }
 svg.map .node text.badge.bad { fill: var(--bad); }
 svg.map .node text.badge.warn { fill: var(--warn); }
 /* A machine (#260, #280): a frame like every box with its name, its parts
@@ -367,9 +372,9 @@ svg.map .node .dot.ok { fill: var(--ok); }
 svg.map .node .dot.warn { fill: var(--warn); }
 svg.map .node .dot.bad { fill: var(--bad); }
 svg.map .node .dot.off { fill: none; stroke: var(--muted); stroke-width: 1.5; }
-svg.map .node.row text.name, svg.map .node.machine g text.name { font-size: 14px; font-weight: 550; }
+svg.map .node.row text.name, svg.map .node.machine g text.name { font-size: 13px; font-weight: 450; }
 svg.map .node text.badge.off { fill: var(--muted); }
-svg.map .node text.why { font-size: 13px; font-weight: 500; fill: var(--muted); }
+svg.map .node text.why { font-size: 12px; font-weight: 500; fill: var(--muted); }
 svg.map .node text.why.warn { fill: var(--warn); }
 svg.map .node text.why.bad { fill: var(--bad); }
 /* A machine's services in its panel (#260 step 3): state, switch, answer. */
@@ -385,11 +390,26 @@ table.svc-legs tr.sel { outline: 2px solid var(--accent); outline-offset: -2px; 
    line's look: its state colour, chosen, pointed at, stepped back. `.hov`
    is the line pointed at, or its label (the page marks both). */
 svg.map :is(.edge, .lbl) { cursor: pointer; }
-svg.map :is(.edge, .lbl).ok { color: var(--ok); }
 svg.map :is(.edge, .lbl).warn { color: var(--warn); }
 svg.map :is(.edge, .lbl).bad { color: var(--bad); }
 svg.map :is(.edge, .lbl).unknown { color: var(--muted); }
-svg.map .edge path.line { fill: none; stroke: currentColor; stroke-width: 2.2; }
+/* A good line's shade (#345, owner 25.12.2026): one family of green for the
+   arrows that point right, another for those that point left, a little
+   apart by the sender, so that a bunch of lines is not one colour. Amber
+   and red stay for trouble. */
+:is(svg.map, .legend) .r0 { --shade: hsl(172 58% 48%); }
+svg.map .r1 { --shade: hsl(186 52% 56%); }
+svg.map .r2 { --shade: hsl(180 48% 40%); }
+svg.map .r3 { --shade: hsl(176 50% 66%); }
+svg.map .r4 { --shade: hsl(188 40% 66%); }
+:is(svg.map, .legend) .l0 { --shade: hsl(128 46% 55%); }
+svg.map .l1 { --shade: hsl(100 44% 56%); }
+svg.map .l2 { --shade: hsl(114 38% 45%); }
+svg.map .l3 { --shade: hsl(88 48% 64%); }
+svg.map .l4 { --shade: hsl(138 42% 67%); }
+svg.map :is(.edge, .lbl).ok { color: var(--shade); }
+svg.map marker.arrow:is(.r0, .r1, .r2, .r3, .r4, .l0, .l1, .l2, .l3, .l4) path { fill: var(--shade); }
+svg.map .edge path.line { fill: none; stroke: currentColor; stroke-width: 1.4; }
 /* The only dotted line: one not measured (#213); every other line solid. */
 svg.map .edge.unknown path.line { stroke-dasharray: 2 5; }
 svg.map .edge path.hit { fill: none; stroke: transparent; stroke-width: 18; }
@@ -398,12 +418,12 @@ svg.map marker.arrow.warn path { fill: var(--warn); }
 svg.map marker.arrow.bad path { fill: var(--bad); }
 svg.map marker.arrow.unknown path { fill: var(--muted); }
 svg.map .lbl rect { fill: var(--bg); stroke: currentColor; stroke-width: 1; }
-svg.map .lbl text { fill: var(--text); font-size: 13px; font-weight: 600; text-anchor: middle; pointer-events: none; }
+svg.map .lbl text { fill: var(--text); font-size: 12px; font-weight: 600; text-anchor: middle; pointer-events: none; }
 svg.map .lbl text .lost { fill: var(--bad); }
 /* A JPEG XS line's quality trouble (#245): in its line's state colour. */
 svg.map .lbl text .trouble.warn { fill: var(--warn); }
 svg.map .lbl text .trouble.bad { fill: var(--bad); }
-svg.map .edge:is(:hover, .hov) path.line, svg.map .edge.sel path.line { stroke-width: 4.5; }
+svg.map .edge:is(:hover, .hov) path.line, svg.map .edge.sel path.line { stroke-width: 2.4; }
 svg.map .lbl.sel rect { fill: var(--surface-3); stroke-width: 2; }
 svg.map.has-sel :is(.edge, .lbl):not(.sel) { opacity: 0.6; }
 svg.map.has-sel :is(.edge, .lbl):not(.sel):is(:hover, .hov) { opacity: 1; }
@@ -411,6 +431,7 @@ svg.map.has-sel .node.rel rect { stroke: var(--accent); }
 .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; font-size: 0.8rem; color: var(--muted); margin-top: 0.5rem; }
 .legend i { display: inline-block; width: 22px; height: 3px; vertical-align: middle; margin-right: 0.35rem; border-radius: 2px; }
 .legend i.ok { background: var(--ok); }
+.legend i:is(.r0, .l0) { background: var(--shade); margin-right: 0.2rem; }
 .legend i.warn { background: var(--warn); }
 .legend i.bad { background: var(--bad); }
 .legend i.unknown { background: var(--muted); }
@@ -424,8 +445,6 @@ svg.map.has-sel .node.rel rect { stroke: var(--accent); }
 .fig.warn .v { color: var(--warn); }
 .act { display: inline-block; color: inherit; font-family: inherit; cursor: pointer; background: var(--surface-3); border: 1px solid var(--border); border-radius: var(--radius-s); padding: 0.3rem 0.7rem; font-size: 0.82rem; text-decoration: none; margin: 0.6rem 0.4rem 0 0; }
 .act:hover { border-color: var(--accent); }
-svg.map.dense .edge path.line { stroke-width: 1.6; }
-svg.map.dense .edge:is(:hover, .hov) path.line, svg.map.dense .edge.sel path.line { stroke-width: 4; }
 /* "Problems only" (#122): the good lines and the calm devices step back;
    a pointed or chosen one comes back. */
 svg.map.problems :is(.edge, .lbl).quiet { opacity: 0.1; }
@@ -468,11 +487,13 @@ input.find:focus { outline: none; border-color: var(--accent); }
 .seg.solo.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
 svg.map.focus-on :is(.edge, .lbl):not(.focus):not(.sel) { opacity: 0.12; }
 svg.map.focus-on :is(.edge, .lbl).focus { opacity: 1; }
-svg.map.focus-on .edge.focus path.line { stroke-width: 3.2; }
+svg.map.focus-on .edge.focus path.line { stroke-width: 2; }
 svg.map .node.sel rect { stroke: var(--accent); stroke-width: 2.4; }
 svg.map.has-device :is(.edge, .lbl):not(.of) { opacity: 0.12; }
 svg.map.has-device :is(.edge, .lbl).of { opacity: 1; }
-svg.map.has-device .edge.of path.line { stroke-width: 3; }
+svg.map.has-device .edge.of path.line { stroke-width: 2; }
+/* The one pointed at among them stands out still. */
+svg.map.has-device .edge.of:is(:hover, .hov) path.line, svg.map.focus-on .edge.focus:is(:hover, .hov) path.line { stroke-width: 2.6; }
 /* Problems only beats a chosen device: its good lines stay back too (owner 5.12). */
 svg.map.problems :is(.edge, .lbl).quiet:not(.sel):not(:hover):not(.hov) { opacity: 0.1; }
 /* A label stepped back takes no click: it lies over every line (#206), and

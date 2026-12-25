@@ -8,6 +8,7 @@
 
 use dcontroller_api::{Devices, LinkSummary, Links};
 
+pub mod address;
 #[cfg(test)]
 mod agree;
 mod boxes;
@@ -356,6 +357,10 @@ pub struct Node {
     /// `readiness::with_readiness`): a bad of its own state, said on its
     /// box and its row. Empty for every other box.
     pub ready: Vec<crate::readiness::Need>,
+    /// How the box is reached (#345, [`address`]): the name it answers to
+    /// and its addresses, a line each; its web pages.
+    pub at: Vec<String>,
+    pub pages: Vec<dcontroller_api::Page>,
 }
 
 /// The rig service a video node's box is too ([`Node::program`]).
@@ -427,6 +432,8 @@ impl Node {
             leg_lines: Vec::new(),
             leg: None,
             ready: Vec::new(),
+            at: Vec::new(),
+            pages: Vec::new(),
         }
     }
 }
@@ -1794,7 +1801,7 @@ pub fn edges_of(g: &Graph, node: usize) -> [Vec<&Edge>; 3] {
 
 /// A box's width. One unit of the drawing is one pixel or more on the
 /// screen (#345), so this is what the words get.
-const BOX_W: f64 = 232.0;
+const BOX_W: f64 = 250.0;
 /// A Dante device's box with its name alone.
 const BOX_H: f64 = 39.0;
 /// Between two columns: room for the lines, their labels and the arcs
@@ -1806,9 +1813,9 @@ const COL_GAP_MAX: f64 = 230.0;
 const ARC_ROOM: f64 = 104.0;
 const EDGE_ROOM: f64 = 28.0;
 /// The most a small view is enlarged on a big screen.
-const SCALE_MAX: f64 = 1.4;
+const SCALE_MAX: f64 = 1.1;
 /// A line's room on a box's side: one with a label, one without.
-const PORT_LABEL: f64 = 24.0;
+const PORT_LABEL: f64 = 15.0;
 const PORT_BARE: f64 = 9.0;
 const GAP: f64 = 18.0;
 /// Room between a bridge and its ASIO side, for the two lines' labels.
@@ -1842,6 +1849,8 @@ pub struct Geo {
     /// The first line of those that end in one arrow with it (#345): they
     /// carry one label.
     pub bundle: usize,
+    /// Its arrow points right (into a box's left side), else left.
+    pub right: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -2057,7 +2066,12 @@ fn label_width(e: &Edge, chosen: bool) -> f64 {
         Some(wrong) => format!("{shown} · {wrong}"),
         None => shown,
     };
-    text::width(&words, text::SMALL_PX) + 16.0
+    words_width(&words)
+}
+
+/// How wide a label saying `words` is.
+fn words_width(words: &str) -> f64 {
+    text::width(words, text::SMALL_PX) + 14.0
 }
 
 /// How wide the label of a line in trouble is without its words (#345:
@@ -2065,7 +2079,7 @@ fn label_width(e: &Edge, chosen: bool) -> f64 {
 /// whose label says one thing only.
 fn short_width(e: &Edge) -> Option<f64> {
     let shown = e.shown(false);
-    (!shown.is_empty() && e.wrong().is_some()).then(|| text::width(&shown, text::SMALL_PX) + 16.0)
+    (!shown.is_empty() && e.wrong().is_some()).then(|| words_width(&shown))
 }
 
 /// Which lines end in one arrow at a receiver (#345), per line the first
@@ -2519,6 +2533,7 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
                 short,
             },
             bundle: bundle[k],
+            right: points_right(e, sides[k]),
         });
     }
     let (titles, areas) = if placed {
@@ -2537,6 +2552,46 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
         areas,
         none: grid.none,
     }
+}
+
+/// Whether line `e`'s arrow points right (#345, owner 25.12.2026: the two
+/// ways are told apart by their shade): into a box's left side. A leg with
+/// its arrow at its start alone points into that end's side.
+fn points_right(e: &Edge, sides: Option<(Side, Side)>) -> bool {
+    let Some((a, z)) = sides else {
+        return true;
+    };
+    match &e.leg {
+        Some(l) if l.arrows == (true, false) => a == Side::Left,
+        _ => z == Side::Left,
+    }
+}
+
+/// How many shades the lines of one way have.
+pub const SHADES: usize = 5;
+
+/// Each line's shade class (#345): its way's letter and its sender's
+/// number, so that a bunch of lines is not one colour and the lines of one
+/// sender are; the senders of a column take the shades in turn.
+fn shades(g: &Graph, p: &Placed) -> Vec<String> {
+    let mut from: Vec<usize> = g.edges.iter().map(|e| e.from).collect();
+    from.sort_by(|&a, &b| {
+        let at = |i: usize| (p.cols[i], p.nodes[i].y);
+        at(a)
+            .0
+            .cmp(&at(b).0)
+            .then(at(a).1.total_cmp(&at(b).1))
+            .then(a.cmp(&b))
+    });
+    from.dedup();
+    g.edges
+        .iter()
+        .zip(&p.edges)
+        .map(|(e, geo)| {
+            let k = from.iter().position(|&i| i == e.from).unwrap_or(0) % SHADES;
+            format!("{}{k}", if geo.right { 'r' } else { 'l' })
+        })
+        .collect()
 }
 
 /// How far apart two lines pass between the same two boxes.
@@ -2682,8 +2737,11 @@ pub fn svg(g: &Graph, p: &Placed, chosen: Option<&Sel>) -> String {
 
 /// A line's arrows, and for a rig service's leg (#198) its class and data:
 /// drawn like every line, an arrow per way, its kind only as data (#206).
-fn marks(e: &Edge) -> (&'static str, String, String) {
-    let class = e.state.class();
+fn marks(e: &Edge, shade: &str) -> (&'static str, String, String) {
+    let class = match e.state {
+        State::Ok => shade,
+        s => s.class(),
+    };
     let end = format!(r#" marker-end="url(#map-arrow-{class})""#);
     match &e.leg {
         None => ("", String::new(), end),
@@ -2725,7 +2783,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     let hover = show.hover.as_deref().filter(|_| !at.is_empty());
     let pointed = |e: &Edge| at.contains(&e.from) || at.contains(&e.to);
     // The labels that fit, trouble first (#206).
-    let kept = labels::of(g, p, chosen, hover);
+    let kept = labels::of(g, p, chosen, hover, show.line.as_deref());
     let mut s = format!(
         r#"<svg class="map{}{}{}{}{}" style="min-width:{:.0}px" viewBox="0 0 {:.0} {:.0}" role="img" aria-label="Devices and their connections">"#,
         if chosen.is_some() { " has-sel" } else { "" },
@@ -2738,13 +2796,16 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         p.height
     );
     s.push_str("<defs>");
-    for c in ["ok", "warn", "bad", "unknown"] {
+    // A good line's arrow has its shade.
+    let shaded = (0..SHADES).flat_map(|k| [format!("r{k}"), format!("l{k}")]);
+    let arrows = ["ok", "warn", "bad", "unknown"].map(str::to_owned);
+    for c in arrows.into_iter().chain(shaded) {
         s.push_str(&format!(
-            r#"<marker id="map-arrow-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
+            r#"<marker id="map-arrow-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
         ));
         // A leg coming to its service (#198): the arrow at the line's start.
         s.push_str(&format!(
-            r#"<marker id="map-arrow-start-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
+            r#"<marker id="map-arrow-start-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
         ));
     }
     s.push_str("</defs>");
@@ -2804,6 +2865,8 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     // The kept labels, one layer over every line and under every box
     // (#206): a label inside its own line lay under every later line.
     let mut lbls = String::new();
+    let shades = shades(g, p);
+    let say = labels::say(g, chosen, hover, show.line.as_deref());
     for k in order {
         let (e, geo) = (&g.edges[k], &p.edges[k]);
         // A leg to a part of its service inside its frame (#280): the
@@ -2817,8 +2880,13 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         // The line's look, its label's too: its state, chosen, of the
         // chosen device, its box pointed at, stepped back, itself pointed
         // at (or its label).
+        // A good line's shade: amber, red and grey have none.
+        let shade = match e.state {
+            State::Ok => format!(" {}", shades[k]),
+            _ => String::new(),
+        };
         let look = format!(
-            "{class}{}{}{}{}{}",
+            "{class}{shade}{}{}{}{}{}",
             if on(e) { " sel" } else { "" },
             if of(e) { " of" } else { "" },
             if pointed(e) { " focus" } else { "" },
@@ -2835,9 +2903,9 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         );
         // Its label, when it fits (#206).
         if let Some(l) = kept[k] {
-            lbls.push_str(&labels::svg(e, &l, &look, &hash, on(e)));
+            lbls.push_str(&labels::svg(e, &l, &look, &hash, say[k]));
         }
-        let (leg, leg_attrs, arrows) = marks(e);
+        let (leg, leg_attrs, arrows) = marks(e, &shades[k]);
         // Every kind of line drawn alike (#213): its state is its look.
         s.push_str(&format!(
             r#"<g class="edge {look}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs}><path class="line" d="{}"{arrows}/><path class="hit" data-group="{}" d="{}"><title>{}</title></path></g>"#,
@@ -3868,9 +3936,13 @@ mod tests {
             Some(("quality now: 25.0 fps, below 27", State::Warn))
         );
         assert_eq!(wrong.last().map(|w| w.0.as_str()), Some("cam2 → strih"));
-        // The drawing's labels: the latency, the quality's trouble in its
-        // state's colour, frames lost in red.
-        let s = svg(&g, &layout(&g), None);
+        // The drawing's labels, their receiver pointed at: the latency, the
+        // quality's trouble in its state's colour, frames lost in red.
+        let show = Show {
+            hover: Some("strih".into()),
+            ..Show::default()
+        };
+        let s = svg_with(&g, &layout(&g), None, &show);
         assert!(
             s.contains(r#">36 ms<tspan class="trouble warn"> · 25 fps</tspan><"#),
             "{s}"
@@ -4654,22 +4726,18 @@ mod tests {
         let (b, a) = (p.nodes[1], p.nodes[8]);
         assert_eq!(a.x, b.x);
         assert_eq!(a.y, b.y + b.h + ASIO_GAP);
-        // A small view keeps every label (#206), each on the canvas, off
-        // the boxes and off each other; a line whose latency is not known
-        // has none (#213: no "–").
-        let all = labels::of(&g, &p, None, None);
-        for (e, l) in g.edges.iter().zip(&all) {
+        // Every line pointed at has its label (#206), on the canvas and
+        // off the boxes; one whose latency is not known has none (#213: no
+        // "–").
+        for (k, e) in g.edges.iter().enumerate() {
+            let line = e.sel.hash();
+            let kept = labels::of(&g, &p, None, None, Some(&line));
             let text = !e.label.is_empty() || e.lost.is_some();
-            assert_eq!(l.is_some(), text, "{:?}", e.sel);
-        }
-        let kept: Vec<Rect> = all.into_iter().flatten().collect();
-        assert!(!kept.is_empty());
-        for (i, l) in kept.iter().enumerate() {
-            assert!(l.x >= 0.0 && l.x + l.w <= p.width, "label {i} on canvas");
-            assert!(l.y >= 0.0 && l.y + l.h <= p.height, "label {i} on canvas");
-            assert!(!p.nodes.iter().any(|n| n.hits(l)), "label {i} on a box");
-            for o in &kept[i + 1..] {
-                assert!(!l.hits(o), "labels overlap");
+            assert_eq!(kept[k].is_some(), text, "{line}");
+            for l in kept.iter().flatten() {
+                assert!(l.x >= 0.0 && l.x + l.w <= p.width, "{line} on canvas");
+                assert!(l.y >= 0.0 && l.y + l.h <= p.height, "{line} on canvas");
+                assert!(!p.nodes.iter().any(|n| n.hits(l)), "{line} on a box");
             }
         }
         // The same network lays out the same way every time.
@@ -4708,7 +4776,7 @@ mod tests {
         let s = svg_with(&g, &layout(&g), None, &show);
         assert!(s.starts_with(r#"<svg class="map dense problems" "#));
         assert!(s.contains(r#"class="edge bad" data-testid"#));
-        assert_eq!(s.matches(r#"class="edge ok quiet""#).count(), 1);
+        assert_eq!(s.matches(r#"class="edge ok r0 quiet""#).count(), 1);
         assert_eq!(s.matches(r#"class="edge unknown quiet""#).count(), 12);
         // The source and the receiver losing audio stay; 13 devices are calm.
         assert_eq!(s.matches(" calm").count(), 13);
@@ -4761,16 +4829,16 @@ mod tests {
                 g.nodes[i].name
             );
         }
-        // A small view keeps every label (#206), on the canvas; a line
+        // Every line pointed at has its label (#206), on the canvas; one
         // whose latency is not known has none (#213).
-        let kept = labels::of(&g, &p, None, None);
-        assert_eq!(kept.len(), g.edges.len());
-        for (e, l) in g.edges.iter().zip(kept) {
+        for (k, e) in g.edges.iter().enumerate() {
+            let line = e.sel.hash();
+            let l = labels::of(&g, &p, None, None, Some(&line))[k];
             if e.label.is_empty() && e.lost.is_none() {
-                assert!(l.is_none(), "{:?}", e.sel);
+                assert!(l.is_none(), "{line}");
                 continue;
             }
-            let l = l.expect("a small view keeps every label");
+            let l = l.expect("a line pointed at says its latency");
             assert!(l.x >= 0.0 && l.x + l.w <= p.width);
         }
         // Inside a place the devices stand as the owner put them.
@@ -5043,7 +5111,7 @@ mod tests {
         let p = layout(&g);
         assert_eq!(p.cols, [1]);
         assert!(p.edges[0].d.starts_with('M') && p.edges[0].d.contains('C'));
-        let kept = labels::of(&g, &p, None, None);
+        let kept = labels::of(&g, &p, None, Some("solo"), None);
         assert!(!p.nodes[0].hits(&kept[0].expect("its label fits")));
     }
 

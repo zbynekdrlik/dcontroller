@@ -4,8 +4,48 @@ import { createHash } from "node:crypto";
 import { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createServer, type Server } from "node:http";
-import { DSYNC, EVENT, INTERCOM, NOSETTINGS, PIN, QUALITY, RIG, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
+import { createSocket, type Socket } from "node:dgram";
+import { DSYNC, EVENT, INTERCOM, NAMES, NOSETTINGS, PIN, QUALITY, RIG, SERVICE, VDISPLAY, VIDEO, run, root, routed } from "./env";
 import { startSwitches } from "./fake-switch";
+
+// The venue's DNS (#345), on loopback (`isolated.sh`'s resolv.conf): the
+// test device's address has two names, its own last; both lead back to it.
+// Everything else has none.
+function startDns(): Promise<Socket> {
+  const labels = (n: string) => Buffer.concat([...n.split(".").map((l) => Buffer.from([l.length, ...Buffer.from(l)])), Buffer.from([0])]);
+  const ptr = `${routed.ip.split(".").reverse().join(".")}.in-addr.arpa`;
+  return new Promise((ok, fail) => {
+    const sock = createSocket("udp4");
+    sock.on("message", (ask, from) => {
+      const words: string[] = [];
+      let at = 12;
+      while (ask[at] > 0) {
+        words.push(ask.subarray(at + 1, at + 1 + ask[at]).toString());
+        at += ask[at] + 1;
+      }
+      const question = ask.subarray(12, at + 5);
+      const name = words.join(".").toLowerCase();
+      const type = ask.readUInt16BE(at + 1);
+      const ours = name === ptr || name === NAMES.host || name === NAMES.other;
+      const data =
+        type === 12 && name === ptr ? [labels(NAMES.other), labels(NAMES.host)] : type === 1 && ours && name !== ptr ? [Buffer.from(routed.ip.split(".").map(Number))] : [];
+      const head = Buffer.alloc(12);
+      ask.copy(head, 0, 0, 2);
+      // An answer, recursion as asked; NXDOMAIN for a name not ours.
+      head.writeUInt16BE(0x8180 | (ours ? 0 : 3), 2);
+      head.writeUInt16BE(1, 4);
+      head.writeUInt16BE(data.length, 6);
+      const answers = data.map((d) => {
+        const r = Buffer.from([0xc0, 12, 0, type, 0, 1, 0, 0, 0, 0, 0, 0]);
+        r.writeUInt16BE(d.length, 10);
+        return Buffer.concat([r, d]);
+      });
+      sock.send(Buffer.concat([head, question, ...answers]), from.port, from.address);
+    });
+    sock.once("error", fail);
+    sock.bind(53, "127.0.0.1", () => ok(sock));
+  });
+}
 
 // The rig's pin file (#277), in the shape of camera-box's `*-release.pin`.
 function startPin(): Promise<Server> {
@@ -425,6 +465,8 @@ function startService(at: string): Promise<Server> {
       req.on("end", () => {
         const at = `${req.method} ${req.url}`;
         if (silent && !req.url?.startsWith("/_test/")) res.destroy();
+        // Its own page (#345), and the one the box's config names.
+        else if (at === "GET /" || at === "GET /desk") res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end("<title>stand-in</title>");
         else if (at === "GET /api/status") send(200, status());
         else if (at === "GET /api/config") send(200, config, true);
         else if (at === "GET /api/schema") send(200, schema);
@@ -1047,6 +1089,7 @@ export default async function globalSetup(config: FullConfig) {
     await startDsync(DSYNC.newer, 2),
     await startSilent(DSYNC.down),
   ];
+  const dns = await startDns();
   const pin = await startPin();
   const video = await startVideo();
   const service = await startService(SERVICE.at);
@@ -1058,6 +1101,7 @@ export default async function globalSetup(config: FullConfig) {
   await linkRead(config.projects[0].use.baseURL!);
   return async () => {
     await switches();
+    dns.close();
     for (const s of [...dsync, pin, ...video, service, intercom, vdisplay, nosettings, rig]) await new Promise((done) => s.close(done));
     for (const [c, what] of [
       [child, "dstack-dev"],

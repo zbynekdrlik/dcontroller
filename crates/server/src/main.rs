@@ -257,6 +257,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         carry,
         reroute: Arc::default(),
         dstack_pins,
+        addresses: Arc::new(dcontroller::addresses::Addresses::new(cfg.pages.clone())),
         tally_wifi: Arc::new(cfg.tally_wifi.clone()),
         late_accepted: Arc::new(cfg.late_accepted.clone()),
         readiness: Arc::new(
@@ -272,6 +273,8 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     };
     // The venue's alarms (#259 step 5): judged from the readers above.
     dcontroller::alarms::start(shared.clone(), Arc::clone(&stop));
+    // The boxes' names and pages (#345).
+    dcontroller::addresses::start(shared.clone(), Arc::clone(&stop));
     let router = app(&cfg.web_dir, shared);
     // The same router on the TLS listeners (each request marked by its
     // peer: a LAN client is no Access user and not the box) and on the

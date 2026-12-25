@@ -4,6 +4,7 @@
 mod cli;
 mod common;
 mod http;
+mod http_addresses;
 mod http_alarms;
 mod http_carry;
 mod http_channel;

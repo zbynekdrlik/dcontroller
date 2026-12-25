@@ -29,6 +29,9 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 # late or foreign answers skipped, a walk always moves forward. CC0.
 csnmp = "0.6"
 toml = "0.9"
+# The names the venue's DNS gives an address (#345): every PTR record,
+# which the system's getnameinfo cuts to one of them in any order.
+hickory-resolver = { version = "0.26", default-features = false, features = ["tokio", "system-config"] }
 # The dsync service nodes' status over the LAN: one plain HTTP GET each
 # (no TLS: the nodes serve http on the rig LAN).
 ureq = { version = "2", default-features = false }

@@ -38,6 +38,7 @@ pub fn off() -> dcontroller::Shared {
         netcfg: std::sync::Arc::default(),
         tls: None,
         dstack_pins: std::sync::Arc::default(),
+        addresses: std::sync::Arc::default(),
         tally_wifi: std::sync::Arc::default(),
         late_accepted: std::sync::Arc::default(),
         readiness: std::sync::Arc::default(),

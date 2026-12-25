@@ -21,6 +21,8 @@ mod rules;
 pub use rules::*;
 mod alarms;
 pub use alarms::*;
+mod addresses;
+pub use addresses::*;
 pub mod machines;
 pub mod rigtest;
 pub mod service;
