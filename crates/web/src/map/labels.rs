@@ -456,16 +456,27 @@ mod tests {
     }
 
     #[test]
-    fn a_dense_view_has_room_for_every_label() {
+    fn a_dense_view_keeps_the_labels_that_fit_and_every_trouble_label() {
         let g = dense(16, 5);
         assert_eq!(g.edges.len(), 80);
         let p = layout(&g);
         let kept = of(&g, &p, None, None);
-        // Each arrow has room for its label beside it (#345), a line in
-        // trouble too; none on a box or on another.
+        let bad = g
+            .edges
+            .iter()
+            .position(|e| e.state == State::Bad)
+            .expect("one line in trouble");
         assert_eq!(g.edges.iter().filter(|e| e.state == State::Bad).count(), 1);
+        // The trouble label stays; some others give way; the kept ones sit
+        // off the boxes and off each other.
+        assert!(kept[bad].is_some());
         let shown: Vec<Rect> = kept.iter().flatten().copied().collect();
-        assert_eq!(shown.len(), 80);
+        let dropped = kept.len() - shown.len();
+        assert!(
+            dropped > 0 && !shown.is_empty(),
+            "{dropped} of {} dropped",
+            kept.len()
+        );
         for (i, l) in shown.iter().enumerate() {
             assert!(!p.nodes.iter().any(|n| n.hits(l)), "label {i} on a box");
             for o in &shown[i + 1..] {
@@ -482,24 +493,7 @@ mod tests {
     #[test]
     fn pointing_at_a_box_or_choosing_it_brings_its_lines_labels_back() {
         let g = dense(16, 5);
-        let mut p = layout(&g);
-        // Two fine lines with no box in common want the one place left
-        // between two walls: the first has it.
-        let ends = |k: usize| [g.edges[k].from, g.edges[k].to];
-        let fine = |k: &usize| g.edges[*k].state == State::Ok;
-        let first = (0..80).find(fine).unwrap();
-        let second = (first + 1..80)
-            .filter(fine)
-            .find(|&k| ends(k).iter().all(|n| !ends(first).contains(n)))
-            .unwrap();
-        let x = p.width + 200.0;
-        p.width += 400.0;
-        for k in [first, second] {
-            p.edges[k].spots.at = vec![(x, 300.0)];
-        }
-        for y in [0.0, 311.0] {
-            p.nodes.push(r(x - 200.0, y, 400.0, 289.0));
-        }
+        let p = layout(&g);
         let calm = of(&g, &p, None, None);
         // Lines that end in one arrow share one label (#345).
         let said = |kept: &[Option<Rect>], k: usize| {
@@ -509,7 +503,6 @@ mod tests {
         let k = (0..g.edges.len())
             .find(|&k| !said(&calm, k))
             .expect("a dropped label");
-        assert_eq!(k, second);
         let name = g.nodes[g.edges[k].to].name.clone();
         let mine = |kept: &[Option<Rect>]| {
             g.edges
@@ -668,20 +661,9 @@ mod tests {
                     .iter()
                     .filter(|c| !["edge", "video", "leg"].contains(&c.as_str()))
                     .collect();
-                let back = |c: &str| ["far", "aside"].contains(&c);
-                let label: Vec<&String> =
-                    class.iter().filter(|c| *c != "lbl" && !back(c)).collect();
+                let label: Vec<&String> = class.iter().filter(|c| *c != "lbl").collect();
                 assert_eq!(class[0], "lbl");
                 assert_eq!(label, line, "{edge}");
-                // Its line lies in the layer that steps back as far.
-                let at = s.find(&format!(r#"data-testid="map-edge" data-edge="{edge}""#));
-                let layer = s[..at.unwrap()]
-                    .rsplit(r#"<g class="lines"#)
-                    .next()
-                    .unwrap();
-                let layer = layer.split_once('"').unwrap().0.trim();
-                let depth = class.iter().find(|c| back(c)).map_or("", |c| c.as_str());
-                assert_eq!(depth, layer, "{edge}");
             }
             for w in want {
                 assert!(
@@ -790,11 +772,14 @@ mod tests {
                 blind.push_str(sel);
             }
         }
-        assert!(looks >= 4, "{looks} looks");
-        // Whatever steps back takes its label with it (`map::Depth`), far
-        // back without its clicks.
-        assert!(css.contains("svg.map :is(.lines, .lbl).far { opacity:"));
-        assert!(css.contains("svg.map :is(.lines, .lbl).aside { opacity:"));
-        assert!(blind.contains("svg.map .lbl.far"), "{blind}");
+        assert!(looks >= 10, "{looks} looks");
+        // Stepped back by "problems only" or by a chosen device; never the
+        // chosen line's label or the one pointed at.
+        for dim in [
+            "svg.map.problems .lbl.quiet:not(.sel):not(.hov)",
+            "svg.map.has-device .lbl:not(.of):not(.sel)",
+        ] {
+            assert!(blind.contains(dim), "{dim} takes no click: {blind}");
+        }
     }
 }

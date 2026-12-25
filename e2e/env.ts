@@ -91,32 +91,6 @@ export async function scrollTo(l: import("@playwright/test").Locator) {
   }
 }
 
-// A point of a Map line where a click lands on that line: lines of one
-// source share a trunk (#345), a label or a crossing line can lie over it.
-export async function lineAt(line: import("@playwright/test").Locator): Promise<{ x: number; y: number }> {
-  for (let i = 0; i < 50; i++) {
-    const at = await line
-      .locator("path.hit")
-      .evaluate((p) => {
-        const path = p as SVGPathElement;
-        const edge = path.closest("[data-edge]")!;
-        const len = path.getTotalLength();
-        const m = path.getScreenCTM()!;
-        for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82, 0.1, 0.9, 0.05, 0.95]) {
-          const pt = path.getPointAtLength(len * t);
-          const x = pt.x * m.a + pt.y * m.c + m.e;
-          const y = pt.x * m.b + pt.y * m.d + m.f;
-          if (document.elementFromPoint(x, y)?.closest("[data-edge]") === edge) return { x, y };
-        }
-        return null;
-      })
-      .catch(() => null);
-    if (at) return at;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error("no free point on the line");
-}
-
 // The entries a later read of `/api/changes` has that an earlier read had
 // not, newest first. The list keeps only the newest 200 changes people made
 // and the newest 200 status entries (#123): once a run fills it, the oldest
