@@ -432,6 +432,19 @@ mod tests {
         assert!(p.nodes[4].h > short, "{} {short}", p.nodes[4].h);
     }
 
+    /// SNV, 25.12.2026: fohmixer (`https`) and AbleSet (`http`) are at one
+    /// address and both read `10.77.7.30`; typed so, a browser opens AbleSet.
+    #[test]
+    fn two_pages_at_one_address_inside_the_rig_read_apart() {
+        for (url, words) in [
+            ("http://10.0.7.30/", "10.0.7.30"),
+            ("https://10.0.7.30/", "https://10.0.7.30"),
+            ("http://mbc.lan:8490/", "mbc.lan:8490"),
+        ] {
+            assert_eq!(dcontroller_api::typed_inside(url), words);
+        }
+    }
+
     #[test]
     fn a_page_is_said_as_it_is_typed() {
         for (url, words) in [

@@ -49,6 +49,11 @@ impl Page {
     }
 }
 
+/// A way inside the rig's network as it is typed.
+pub fn typed_inside(url: &str) -> &str {
+    typed(url)
+}
+
 /// An address as it is typed: `http://mbc.lan:80/` is `mbc.lan`.
 pub fn typed(url: &str) -> &str {
     let bare = url.split_once("://").map_or(url, |(_, r)| r);
