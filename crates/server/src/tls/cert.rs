@@ -15,7 +15,8 @@ use wstack_https::{Certificate, Kept, Store};
 
 /// How long the self-signed certificate is valid: a year.
 pub const SELF_SIGNED_SECS: i64 = 365 * 24 * 60 * 60;
-/// Where 1.5.x kept the key and the chain, in the store's folder.
+/// Where the versions before #376 kept the key and the chain, in the store's
+/// folder.
 pub const BEFORE_WSTACK: &str = "tls.pem";
 
 /// A self-signed certificate for `name`, valid from a day ago for a year,
@@ -69,7 +70,7 @@ pub fn asker(host: &str) -> String {
     format!("dcontroller-{:08x}", hash.finish() >> 32)
 }
 
-/// Whether `store` has a certificate for `name`. The one that 1.5.x left in
+/// Whether `store` has a certificate for `name`. The one that a version before #376 left in
 /// `dir` is taken over first, so none is asked for again; its file stays, for
 /// a step back. What is wrong with either is logged, and wstack gets a new
 /// one then.
@@ -87,17 +88,17 @@ pub fn stored(store: &Store, dir: &Path, name: &str) -> bool {
         Ok(pem) => pem,
         Err(e) if e.kind() == ErrorKind::NotFound => return false,
         Err(e) => {
-            tracing::warn!(file = %before.display(), error = %e, "TLS: the certificate of 1.5 is not taken over");
+            tracing::warn!(file = %before.display(), error = %e, "TLS: the certificate of the version before is not taken over");
             return false;
         }
     };
     let kept = Certificate::read(pem, name).and_then(|c| store.keep_certificate(&c));
     match &kept {
         Ok(()) => {
-            tracing::info!(%name, file = %before.display(), "TLS: took over the certificate of 1.5");
+            tracing::info!(%name, file = %before.display(), "TLS: took over the certificate of the version before");
         }
         Err(why) => {
-            tracing::warn!(%name, file = %before.display(), %why, "TLS: the certificate of 1.5 is not taken over");
+            tracing::warn!(%name, file = %before.display(), %why, "TLS: the certificate of the version before is not taken over");
         }
     }
     kept.is_ok()

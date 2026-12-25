@@ -166,8 +166,9 @@ pub struct Status {
     pub listen: Vec<ListenStatus>,
     /// The `proxied` addresses (behind the SNI proxy).
     pub proxied: Vec<ListenStatus>,
-    /// Why there is no certificate, or no newer one; also why the TLS side
-    /// did not start.
+    /// Why there is no certificate, no newer one, or why the new one is only
+    /// in memory (it names the store's file then); also why the TLS side did
+    /// not start.
     pub error: Option<String>,
 }
 

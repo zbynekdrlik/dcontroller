@@ -183,9 +183,10 @@ fn free() -> SocketAddr {
     l.local_addr().unwrap()
 }
 
-/// [`start`] on two addresses with the store in `dir` and no token, once both
-/// listen.
-async fn started(dir: &std::path::Path) -> (Running, Arc<State>, Vec<SocketAddr>) {
+/// [`start`] on two addresses with the store in `dir`, the token in
+/// `no.token` there (none, unless the test writes one), and the source of the
+/// certificate at the very moment both listen.
+async fn started(dir: &std::path::Path) -> (Running, Arc<State>, Vec<SocketAddr>, Source) {
     let config = Config {
         listen: vec![free(), free()],
         name: NAME.into(),
@@ -195,18 +196,22 @@ async fn started(dir: &std::path::Path) -> (Running, Arc<State>, Vec<SocketAddr>
     };
     let state = Arc::new(State::new(&config));
     let running = start(&config, &state, axum::Router::new()).unwrap();
-    for _ in 0..1000 {
-        if state.snapshot(now_secs()).listen.iter().all(|l| l.bound) {
-            return (running, state, config.listen);
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        let s = state.snapshot(now_secs());
+        if s.listen.iter().all(|l| l.bound) {
+            return (running, state, config.listen, s.source);
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        // Never a pause: it would give the keeper the time that the
+        // listeners have to wait for.
+        tokio::task::yield_now().await;
     }
     panic!("not bound: {:?}", state.snapshot(now_secs()));
 }
 
-/// Until the keeper says that there is no token (it looks for one only when a
-/// certificate is due).
-async fn says_no_token(state: &State) -> Status {
+/// Until the keeper says why there is no certificate (it looks for a token
+/// only when one is due).
+async fn says_why(state: &State) -> Status {
     for _ in 0..1000 {
         let s = state.snapshot(now_secs());
         if s.error.is_some() {
@@ -228,7 +233,8 @@ async fn a_stored_certificate_is_shown_from_the_first_connection_on() {
     store.keep_certificate(&kept).unwrap();
     // Several times, as the keeper reads it in a thread of its own.
     for _ in 0..5 {
-        let (running, state, addrs) = started(dir.path()).await;
+        let (running, state, addrs, first) = started(dir.path()).await;
+        assert_eq!(first, Source::Issued, "before the first connection");
         for addr in addrs {
             assert_eq!(handshake(addr, NAME, &ca.pem).await, Ok(end));
         }
@@ -248,19 +254,31 @@ async fn the_certificate_of_the_version_before_is_taken_over() {
     let ca = TestCa::new();
     let end = now_secs() + 60 * DAY;
     let (chain, key) = ca.leaf(&[NAME], now_secs() - DAY, end);
-    // The key, then the chain with the CA after the leaf, as 1.5 wrote it.
+    // The key, then the chain with the CA after the leaf, as it was written.
     let before = format!("{key}{chain}{}", ca.pem);
     std::fs::write(tls.join(BEFORE_WSTACK), &before).unwrap();
-    let (running, state, addrs) = started(dir.path()).await;
+    let (running, _, addrs, first) = started(dir.path()).await;
+    assert_eq!(first, Source::Issued);
     assert_eq!(handshake(addrs[0], NAME, &ca.pem).await, Ok(end));
-    assert_eq!(state.snapshot(now_secs()).source, Source::Issued);
     running.https.stop(Duration::from_millis(10));
     // It stays for a step back, and is not read again: the store's counts.
     let left = std::fs::read_to_string(tls.join(BEFORE_WSTACK)).unwrap();
     assert_eq!(left, before);
     std::fs::write(tls.join(BEFORE_WSTACK), "nothing").unwrap();
-    let (running, _, addrs) = started(dir.path()).await;
+    let (running, _, addrs, _) = started(dir.path()).await;
     assert_eq!(handshake(addrs[0], NAME, &ca.pem).await, Ok(end));
+    running.https.stop(Duration::from_millis(10));
+}
+
+#[tokio::test]
+async fn the_token_is_read_from_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("no.token"), "not a token\n").unwrap();
+    let (running, state, _, _) = started(dir.path()).await;
+    let error = says_why(&state).await.error.unwrap();
+    let file = dir.path().join("no.token").display().to_string();
+    assert!(error.starts_with(&format!("{file}: ")), "{error}");
+    assert!(!error.contains("not a token"), "{error}");
     running.https.stop(Duration::from_millis(10));
 }
 
@@ -285,10 +303,10 @@ async fn without_a_usable_certificate_the_self_signed_one_is_shown_and_why() {
         if let Some(file) = file {
             std::fs::write(tls.join(file), text).unwrap();
         }
-        let (running, state, addrs) = started(dir.path()).await;
+        let (running, state, addrs, _) = started(dir.path()).await;
         let error = handshake(addrs[0], NAME, &ca.pem).await.unwrap_err();
         assert!(error.contains("certificate"), "{file:?}: {error}");
-        let s = says_no_token(&state).await;
+        let s = says_why(&state).await;
         assert_eq!(s.source, Source::SelfSigned, "{file:?}");
         assert!((364..=365).contains(&s.days_left), "{s:?}");
         let error = s.error.unwrap();
@@ -652,7 +670,7 @@ fn tls_config_defaults_and_its_check() {
         toml::from_str::<Config>("name = \"a.example.org\"\n").is_err(),
         "listen is needed"
     );
-    // `directory`: a key of 1.5, gone with the code that read it.
+    // `directory`: a key of before, gone with the code that read it.
     for key in ["typo = 1", "directory = \"https://ca.example.org\""] {
         assert!(
             toml::from_str::<Config>(&format!("{text}{key}\n")).is_err(),
