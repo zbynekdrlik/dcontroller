@@ -12,8 +12,16 @@ use super::*;
 fn page_on(on: &str, url: &str) -> api::Page {
     api::Page {
         on: on.into(),
-        name: String::new(),
         url: url.into(),
+        ..api::Page::default()
+    }
+}
+
+/// The page of a service the config does not name.
+fn found_on(on: &str, local: &[String]) -> api::Page {
+    api::Page {
+        local: local.to_vec(),
+        ..page_on(on, "")
     }
 }
 
@@ -58,7 +66,15 @@ fn the_config_names_a_box_and_a_web_address() {
         ("desk", "http://desk.lan/ x"),
     ] {
         assert!(check(&[page_on(on, url)]).is_err(), "{on:?} {url:?}");
+        let local = api::Page {
+            url: "https://desk.example.org/".into(),
+            ..found_on(on, &[url.to_owned()])
+        };
+        assert!(check(&[local]).is_err(), "{on:?} local {url:?}");
     }
+    let local = found_on("desk", &["http://desk.lan/".into()]);
+    assert_eq!(check(&[local]), Ok(()), "a page nobody published");
+    assert!(check(&[page_on("desk", "")]).is_err(), "no address at all");
 }
 
 #[test]
@@ -278,7 +294,8 @@ fn a_service_that_answers_with_a_web_page_has_one_unless_the_config_names_it() {
     let a = Addresses::new(vec![desk.clone()]);
     let now = Instant::now();
     a.read_pages(&crate::noanswer::agent().build(), &k, now);
-    let own = page_on(&ui, &format!("http://{ui}/"));
+    let at = [format!("http://{ui}/")];
+    let own = found_on(&ui, &at);
     assert_eq!(a.now(&k).pages, [desk.clone(), own]);
     // One that did not answer is asked again at the next round, the others
     // only in their time.
@@ -286,36 +303,79 @@ fn a_service_that_answers_with_a_web_page_has_one_unless_the_config_names_it() {
     assert!(a.found().pages.contains_key(&none));
     // One the page's list has no more has no page.
     assert_eq!(a.now(&Known::default()).pages, [desk]);
-    // The config's word goes first.
+    // The config names its published address: it keeps its own beside it.
     let named = page_on(&ui, "https://ui.example.org/");
     let b = Addresses::new(vec![named.clone()]);
+    assert_eq!(b.now(&k).pages, std::slice::from_ref(&named));
     b.read_pages(&crate::noanswer::agent().build(), &k, now);
-    assert_eq!(b.now(&k).pages, [named]);
+    let both = api::Page {
+        local: at.to_vec(),
+        ..named
+    };
+    assert_eq!(b.now(&k).pages, [both]);
+}
+
+/// `a` as if the DNS had said `names` of `ip`.
+fn say(a: &Addresses, ip: &str, names: &[&str]) {
+    let got = names.iter().map(|n| (*n).to_owned()).collect();
+    let at = Instant::now();
+    (a.found_mut().names).insert(ip.parse().unwrap(), Read { at, got });
 }
 
 #[test]
-fn a_page_is_said_by_the_machines_name_where_it_answers_there() {
+fn a_page_is_said_by_each_way_it_answers_the_name_first() {
     let ui = web("200 OK\r\nContent-Type: text/html");
-    let k = |name: &str| {
-        let a = Addresses::default();
-        let got = vec![name.to_owned()];
-        a.found_mut().names.insert(
-            Ipv4Addr::LOCALHOST,
-            Read {
-                at: Instant::now(),
-                got,
-            },
-        );
-        let k = Known {
-            ips: [Ipv4Addr::LOCALHOST].into(),
-            services: vec![ui.to_string()],
-            ..Known::default()
-        };
-        a.read_pages(&crate::noanswer::agent().build(), &k, Instant::now());
-        a.now(&k).pages[0].url.clone()
+    let port = ui.port();
+    let agent = crate::noanswer::agent().build();
+    let a = Addresses::default();
+    let k = |id: String| Known {
+        ips: [Ipv4Addr::LOCALHOST].into(),
+        services: vec![id],
+        ..Known::default()
     };
+    let by_ip = k(ui.to_string());
+    let start = Instant::now();
+    let both = [
+        format!("http://localhost.:{port}/"),
+        format!("http://127.0.0.1:{port}/"),
+    ];
     // `localhost.` is a name with a dot that is loopback everywhere.
-    assert_eq!(k("localhost."), format!("http://localhost.:{}/", ui.port()));
-    // A name that leads nowhere: its address.
-    assert_eq!(k("nobody.invalid"), format!("http://{ui}/"));
+    say(&a, "127.0.0.1", &["localhost."]);
+    a.read_pages(&agent, &by_ip, start);
+    assert_eq!(a.now(&by_ip).pages[0].local, both);
+    // A service the config reaches by its name: its address too.
+    let by_name = k(format!("localhost.:{port}"));
+    a.read_pages(&agent, &by_name, start);
+    assert_eq!(a.now(&by_name).pages[0].local, both);
+    // A name that leads nowhere: its address alone.
+    let b = Addresses::default();
+    say(&b, "127.0.0.1", &["nobody.invalid"]);
+    b.read_pages(&agent, &by_ip, start);
+    assert_eq!(b.now(&by_ip).pages[0].local, both[1..]);
+    // One that led there before the DNS went down stays.
+    let was = vec![format!("http://nobody.invalid:{port}/"), both[1].clone()];
+    let (id, got) = (ui.to_string(), was.clone());
+    (b.found_mut().pages).insert(id, Read { at: start, got });
+    b.read_pages(&agent, &by_ip, start + EVERY);
+    assert_eq!(b.now(&by_ip).pages[0].local, was);
+}
+
+/// A page may answer its address and not its name (fohmixer's, SNV
+/// 25.12.2026): what the config says is said as it stands.
+#[test]
+fn the_ways_the_config_names_are_said_as_it_names_them() {
+    let ui = web("200 OK\r\nContent-Type: text/html").to_string();
+    let k = Known {
+        ips: [Ipv4Addr::LOCALHOST].into(),
+        services: vec![ui.clone()],
+        ..Known::default()
+    };
+    let named = api::Page {
+        local: vec!["https://10.0.7.30/".into()],
+        ..page_on(&ui, "https://desk.example.org/")
+    };
+    let a = Addresses::new(vec![named.clone()]);
+    say(&a, "10.0.7.30", &["desk.lan"]);
+    a.read_pages(&crate::noanswer::agent().build(), &k, Instant::now());
+    assert_eq!(a.now(&k).pages, [named]);
 }

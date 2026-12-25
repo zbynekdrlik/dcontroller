@@ -14,7 +14,8 @@ async fn the_configs_pages_are_given_before_anything_is_read() {
     let page = dcontroller_api::Page {
         on: "desk".into(),
         name: "Desk".into(),
-        url: "http://desk.lan:8490/".into(),
+        url: "https://desk.example.org/".into(),
+        local: vec!["http://desk.lan:8490/".into()],
     };
     let mut shared = off();
     shared.addresses =

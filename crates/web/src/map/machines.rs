@@ -91,10 +91,11 @@ struct Link {
     lines: Vec<String>,
 }
 
-/// Box `n`'s pages in lines of at most `room`.
+/// Box `n`'s published pages in lines of at most `room`.
 fn links(n: &Node, room: f64) -> Vec<Link> {
     n.pages
         .iter()
+        .filter(|p| !p.url.is_empty())
         .map(|p| Link {
             url: p.url.clone(),
             lines: match p.name.as_str() {

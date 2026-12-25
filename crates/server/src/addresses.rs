@@ -5,10 +5,12 @@
 //!   readers know: the Dante devices', the services' machines', the video
 //!   nodes'. An address with several names says one, always the same
 //!   ([`pick`]).
-//! - **Pages**: a rig service that answers `GET /` with a web page has one
-//!   at its own address; what is no rig service (or whose page is
-//!   elsewhere) is named by the box's config, `[[pages]] on, name, url`
-//!   (site facts).
+//! - **Pages**: the box's config names the published address of each,
+//!   `[[pages]] on, url` (site facts). Beside it stand the ways to the same
+//!   page inside the rig's own network, for when the published name does
+//!   not answer (owner, 25.12.2026): a rig service is asked for its page by
+//!   its machine's name and by its address, what is no rig service has its
+//!   `local` in the config.
 //!
 //! A name or page is asked again every [`EVERY`], a new address or service
 //! within a round ([`ROUND`]). A DNS server or a service that does not
@@ -44,8 +46,8 @@ struct Read<T> {
 struct Found {
     /// An address → every name the DNS gives it.
     names: BTreeMap<Ipv4Addr, Read<Vec<String>>>,
-    /// A service's id → its page, `None` for one with none.
-    pages: BTreeMap<String, Read<Option<String>>>,
+    /// A service's id → the ways its page answered, none for one with none.
+    pages: BTreeMap<String, Read<Vec<String>>>,
     /// The addresses the DNS last answered with an error.
     refused: BTreeSet<Ipv4Addr>,
     /// Why the DNS last gave no answer at all, while it gives none.
@@ -59,26 +61,39 @@ pub struct Addresses {
     found: RwLock<Found>,
 }
 
-/// Checks the config's pages: each on a named box, at an `http(s)://…`.
+/// Checks the config's pages: each on a named box, at an `http(s)://…`,
+/// published, local or both.
 pub fn check(pages: &[api::Page]) -> Result<(), String> {
     for p in pages {
         let plain = |t: &str| !t.chars().any(char::is_control);
         if p.on.trim().is_empty() || !plain(&p.on) || !plain(&p.name) {
             return Err(format!("[[pages]] on {:?} names no box", p.on));
         }
-        let host = ["http://", "https://"]
-            .iter()
-            .find_map(|s| p.url.strip_prefix(s))
-            .unwrap_or("");
+        if p.ways().next().is_none() {
+            return Err(format!("[[pages]] on {:?} has no url and no local", p.on));
+        }
         let bad = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>');
-        if host.is_empty() || host.starts_with('/') || p.url.contains(bad) {
-            return Err(format!(
-                "[[pages]] url {:?} is no http:// or https:// address",
-                p.url
-            ));
+        for url in p.ways() {
+            let (_, at, _) = parts(url).unwrap_or_default();
+            if at.is_empty() || url.contains(bad) {
+                return Err(format!(
+                    "[[pages]] address {url:?} is no http:// or https:// address"
+                ));
+            }
         }
     }
     Ok(())
+}
+
+/// A web address cut before and after its host: `http://`, `mbc.lan`,
+/// `:8490/`.
+fn parts(url: &str) -> Option<(&str, &str, &str)> {
+    let from = ["http://", "https://"]
+        .iter()
+        .find(|s| url.starts_with(**s))?
+        .len();
+    let to = url[from..].find([':', '/']).map_or(url.len(), |n| from + n);
+    Some((&url[..from], &url[from..to], &url[to..]))
 }
 
 /// Whether what was read at `at` is to be asked again.
@@ -191,26 +206,54 @@ impl Addresses {
             .collect()
     }
 
-    /// `GET /api/addresses`: the config's pages before a service's own.
-    pub fn now(&self, k: &Known) -> api::Addresses {
-        let own = self
-            .found()
-            .pages
-            .iter()
-            .filter(|(id, _)| k.services.contains(id))
-            .filter(|(id, _)| !self.pages.iter().any(|p| p.on.eq_ignore_ascii_case(id)))
-            .filter_map(|(id, r)| {
-                Some(api::Page {
-                    on: id.clone(),
-                    name: String::new(),
-                    url: r.got.clone()?,
-                })
-            })
-            .collect::<Vec<_>>();
-        api::Addresses {
-            names: self.names(k),
-            pages: self.pages.iter().cloned().chain(own).collect(),
+    /// `url` by its host's name and by its address, as far as the DNS said
+    /// them: the name first.
+    fn by_name_and_ip(&self, url: &str, names: &BTreeMap<String, String>) -> Vec<String> {
+        let Some((scheme, host, rest)) = parts(url) else {
+            return vec![url.to_owned()];
+        };
+        let with = |h: &str| format!("{scheme}{h}{rest}");
+        if host.parse::<Ipv4Addr>().is_ok() {
+            let named = names.get(host).map(|n| with(n));
+            return named.into_iter().chain([url.to_owned()]).collect();
         }
+        let ip = (self.found().names.iter())
+            .find(|(_, r)| r.got.iter().any(|n| n.eq_ignore_ascii_case(host)))
+            .map(|(ip, _)| with(&ip.to_string()));
+        [url.to_owned()].into_iter().chain(ip).collect()
+    }
+
+    /// `GET /api/addresses`: the config's pages, then those of the services
+    /// it does not name.
+    pub fn now(&self, k: &Known) -> api::Addresses {
+        let names = self.names(k);
+        let found = |id: &str| -> Vec<String> {
+            (self.found().pages.iter())
+                .filter(|(at, _)| k.services.contains(at))
+                .find(|(at, _)| at.eq_ignore_ascii_case(id))
+                .map(|(_, r)| r.got.clone())
+                .unwrap_or_default()
+        };
+        let mut pages: Vec<api::Page> = (self.pages.iter())
+            .map(|p| api::Page {
+                local: match p.local.as_slice() {
+                    [] => found(&p.on),
+                    own => own.to_vec(),
+                },
+                ..p.clone()
+            })
+            .collect();
+        for id in &k.services {
+            let local = found(id);
+            if !local.is_empty() && !pages.iter().any(|p| p.on.eq_ignore_ascii_case(id)) {
+                pages.push(api::Page {
+                    on: id.clone(),
+                    local,
+                    ..api::Page::default()
+                });
+            }
+        }
+        api::Addresses { names, pages }
     }
 
     /// A round of the names: `dns` is made by `build` (the box's own
@@ -311,42 +354,33 @@ impl Addresses {
         };
         let names = self.names(k);
         for id in due {
-            let named = names
-                .get(host_of(id))
-                .map(|n| id.replacen(host_of(id), n, 1));
-            // By its name first: that is what a person types. A server may
-            // take its address only.
-            let mut said = Err(String::new());
-            for at in named.iter().chain([id]) {
-                said = page(agent, at);
-                if matches!(said, Ok(Some(_))) {
-                    break;
-                }
-            }
-            let Ok(got) = said else {
+            let was = (self.found().pages.get(id)).map_or_else(Vec::new, |r| r.got.clone());
+            let url = format!("http://{}/", id.trim_end_matches(":80"));
+            // Each way for itself: a server may take its address only.
+            let ways = self.by_name_and_ip(&url, &names);
+            let said: Vec<_> = ways.iter().map(|u| page(agent, u)).collect();
+            if said.iter().all(Result::is_err) {
                 continue;
-            };
-            let was = self.found_mut().pages.insert(
-                id.clone(),
-                Read {
-                    at: now,
-                    got: got.clone(),
-                },
-            );
-            if was.map(|w| w.got).unwrap_or_default() != got {
+            }
+            // One that gives no answer now (the DNS is down) stays as it was.
+            let got: Vec<String> = (ways.into_iter().zip(said))
+                .filter(|(u, s)| s.clone().unwrap_or_else(|_| was.contains(u)))
+                .map(|(u, _)| u)
+                .collect();
+            if was != got {
                 info!(service = %id, page = ?got, "addresses: a service's page");
             }
+            (self.found_mut().pages).insert(id.clone(), Read { at: now, got });
         }
     }
 }
 
-/// The page at `http://<at>/`, `None` when it has none there (another
-/// status, no HTML); `Err` when nothing answered.
-fn page(agent: &ureq::Agent, at: &str) -> Result<Option<String>, String> {
-    let url = format!("http://{}/", at.trim_end_matches(":80"));
-    match agent.get(&url).timeout(WAIT).call() {
-        Ok(r) => Ok((r.status() == 200 && r.content_type() == "text/html").then_some(url)),
-        Err(ureq::Error::Status(..)) => Ok(None),
+/// Whether there is a web page at `url` (another status or no HTML: none);
+/// `Err` when nothing answered.
+fn page(agent: &ureq::Agent, url: &str) -> Result<bool, String> {
+    match agent.get(url).timeout(WAIT).call() {
+        Ok(r) => Ok(r.status() == 200 && r.content_type() == "text/html"),
+        Err(ureq::Error::Status(..)) => Ok(false),
         Err(ureq::Error::Transport(t)) => Err(crate::noanswer::words(&t)),
     }
 }
