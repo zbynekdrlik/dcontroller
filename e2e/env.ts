@@ -87,10 +87,11 @@ export async function asPerson(page: import("@playwright/test").Page) {
 /** A click on a box of the Map. The drawing is replaced on a read and when
  * what the mouse points at changes (scrolling a box into view under a still
  * mouse is enough): a click that found its box gone ("Element is not
- * visible") was none, and is made again. */
+ * visible") was none, and is made again. In its corner: a page's link, which
+ * has a click of its own, may stand in its middle. */
 export async function clickBox(box: import("@playwright/test").Locator): Promise<void> {
   const { expect } = await import("@playwright/test");
-  await expect(() => box.locator("rect").first().click({ force: true, timeout: 2_000 })).toPass({ timeout: 20_000 });
+  await expect(() => box.locator("rect").first().click({ force: true, timeout: 2_000, position: { x: 6, y: 6 } })).toPass({ timeout: 20_000 });
 }
 
 // Scrolls an element of the Map into view. The Map's drawing is replaced
