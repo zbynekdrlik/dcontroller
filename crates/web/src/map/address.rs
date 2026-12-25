@@ -2,11 +2,17 @@
 //! je jasne ci to je .lan alebo nieco ine", "chybaju url ako sa dostat na
 //! jednotlive sluzby"): under a PC's name the name it answers to and its
 //! addresses, on a service's row its web page. Pure.
+//!
+//! A link is a page's published address only (owner, 25.12.2026: "vsade
+//! pouzviame predsa nieco.newlevel.media"). The ways to it inside the rig's
+//! own network ([`ways`]) are for the rare time the published names fail:
+//! the chosen box's closed "Details" says them.
 
 use dcontroller_api::{Addresses, Devices, Page};
 
+use super::machines::part_name;
 use super::machines::rows::lead_of;
-use super::views::machine_of;
+use super::views::{machine_of, rows_of};
 use super::{Graph, NodeKind};
 
 /// `g` with each box's address and pages.
@@ -58,6 +64,39 @@ pub fn with(g: &mut Graph, d: &Devices, a: &Addresses) {
         let n = &mut g.nodes[i];
         (n.at, n.pages) = (at, pages);
     }
+}
+
+/// A page of a box and its ways inside the rig's network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ways {
+    /// Its published address as it is typed, else the box it stands on.
+    pub of: String,
+    pub local: Vec<String>,
+}
+
+/// The pages of box `i`, for a machine with those of its rows, each once;
+/// one with no way inside the rig's network is left out.
+pub fn ways(g: &Graph, i: usize) -> Vec<Ways> {
+    let rows = match g.nodes[i].kind {
+        NodeKind::Machine => rows_of(g, i),
+        _ => Vec::new(),
+    };
+    let mut out: Vec<Ways> = Vec::new();
+    for n in [i].into_iter().chain(rows).map(|n| &g.nodes[n]) {
+        for p in n.pages.iter().filter(|p| !p.local.is_empty()) {
+            let of = match p.words() {
+                "" => part_name(n),
+                words => words,
+            };
+            if !out.iter().any(|w| w.local == p.local) {
+                out.push(Ways {
+                    of: of.to_owned(),
+                    local: p.local.clone(),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The id of the service of device `i`'s PC whose app begins the device's
@@ -222,6 +261,7 @@ mod tests {
             on: on.into(),
             name: name.into(),
             url: url.into(),
+            local: Vec::new(),
         }
     }
 
@@ -273,6 +313,43 @@ mod tests {
             super::super::layout(&g).nodes[0].h
         };
         assert!(p.nodes[0].h > bare + 2.0 * super::super::text::SMALL_H);
+    }
+
+    #[test]
+    fn the_ways_inside_the_rig_are_said_of_a_chosen_box_and_never_drawn() {
+        let mut g = rig();
+        let local = |all: &[&str]| all.iter().map(|u| (*u).to_owned()).collect::<Vec<_>>();
+        let ui = Page {
+            local: local(&["http://cut.lan:8920/", "http://10.0.9.22:8920/"]),
+            ..page("10.0.9.22:8920", "", "https://player.example.org/")
+        };
+        // A page nobody published, and one with no way inside.
+        let plain = Page {
+            local: local(&["http://rack.lan/", "http://10.0.7.16/"]),
+            ..page("rack", "", "")
+        };
+        let desk = page("cut", "", "https://desk.example.org/");
+        let a = Addresses {
+            pages: vec![ui.clone(), plain.clone(), desk],
+            ..venue()
+        };
+        with(&mut g, &Devices::default(), &a);
+        let said = |of: &str, p: &Page| Ways {
+            of: of.into(),
+            local: p.local.clone(),
+        };
+        let player = said("player.example.org", &ui);
+        // The PC says its rows' pages, each once: the program's device has
+        // its service's page too.
+        assert_eq!(ways(&g, 0), std::slice::from_ref(&player));
+        assert_eq!(ways(&g, 1), std::slice::from_ref(&player));
+        assert_eq!(ways(&g, 2), [player]);
+        assert_eq!(ways(&g, 3), []);
+        assert_eq!(ways(&g, 4), [said("rack", &plain)]);
+        let p = super::super::layout(&g);
+        let s = super::super::svg(&g, &p, None);
+        assert_eq!(s.matches(r#"data-testid="map-page""#).count(), 3);
+        assert!(!s.contains(":8920/") && !s.contains("rack.lan/"), "{s}");
     }
 
     #[test]

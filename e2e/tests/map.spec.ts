@@ -1148,10 +1148,23 @@ test("a box says the name it answers to and its address, a service its page, and
   await opened.close();
   await expect(page).toHaveURL(/#map$/);
 
-  // The service's own page, found by asking it, on the Video view.
+  // The ways to it when the published name fails (owner, 25.12.2026: "to
+  // potrebujem len v 0.1% situacii"): in the chosen box's closed Details.
+  const ways = page.getByTestId("map-ways");
+  await clickBox(box);
+  await expect(page.getByTestId("map-title")).toHaveText(DEVICE);
+  await expect(ways.first()).toBeHidden();
+  await page.getByTestId("map-details-open").click();
+  await expect(ways).toHaveText([/^e2e-desk\.lan:18790\/desk/]);
+  const hrefs = () => page.getByTestId("map-way").evaluateAll((all) => all.map((a) => a.getAttribute("href")));
+  expect(await hrefs()).toEqual(NAMES.page.local);
+
+  // A rig service nobody published: no link on the Map (never a `.lan`
+  // one), its page as it answered, by the name and by the address.
   await page.getByTestId("map-layer-video").click();
   const service = map.locator(`[data-testid="map-node"][data-service="${ip}:18790"]`);
-  await expect(service.getByTestId("map-page")).toHaveAttribute("href", /^http:\/\/.+:18790\/$/, { timeout: 60_000 });
-  await expect(page.locator('[data-testid="map-page"][href*="18791"]')).toHaveCount(0);
+  await clickBox(service);
+  await expect.poll(hrefs, { timeout: 60_000 }).toEqual([`http://${known.names[ip]}:18790/`, `http://${ip}:18790/`]);
+  await expect(service.getByTestId("map-page")).toHaveCount(0);
   expect(msgs).toEqual([]);
 });

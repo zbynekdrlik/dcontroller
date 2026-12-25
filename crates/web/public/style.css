@@ -512,6 +512,8 @@ section[data-testid="map-detail"] { min-height: calc(100vh - 2rem); }
 .map-meters { margin: 0.6rem 0; }
 .map-meters .meters h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .map-details { margin: 0.6rem 0; }
+.ways { display: flex; flex-wrap: wrap; gap: 0.2rem 1.2rem; margin: 0.5rem 0 0; font-size: 0.85rem; }
+.ways a { color: var(--accent); }
 .map-details > summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
 .map-details > summary:hover { color: var(--text); }
 [data-testid="map-actions"] { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.8rem; }

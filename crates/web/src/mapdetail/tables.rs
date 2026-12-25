@@ -8,8 +8,33 @@ use super::Detail;
 use super::rows::{Row, links_head, row, row_of, video_of};
 use crate::mappage::MapCtl;
 
-/// The tables for what is shown.
+/// The ways to the chosen box's pages (who needs them needs them fast),
+/// then the tables for what is shown.
 pub(super) fn tables(d: Detail) -> AnyView {
+    view! { {ways(d)} {shown(d)} }.into_any()
+}
+
+/// The addresses of the chosen box's pages inside the rig's own network
+/// (#345), for when the published names do not answer.
+fn ways(d: Detail) -> Option<impl IntoView> {
+    let i = d.chosen_box()?;
+    let all = d.all.with(|g| map::address::ways(g, i));
+    let lines = all.into_iter().map(|w| {
+        let links = w.local.into_iter().map(|url| {
+            let words = dcontroller_api::typed(&url).to_owned();
+            view! { <a href=url target="_blank" rel="noopener noreferrer" data-testid="map-way">{words}</a> }
+        });
+        view! {
+            <p class="ways" data-testid="map-ways">
+                <span class="muted">{w.of}</span>
+                {links.collect_view()}
+            </p>
+        }
+    });
+    Some(lines.collect_view())
+}
+
+fn shown(d: Detail) -> AnyView {
     let Some(sel) = d.shown.get() else {
         return ().into_any();
     };
