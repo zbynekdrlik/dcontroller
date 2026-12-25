@@ -10,7 +10,9 @@
 //! format.
 //!
 //! `GET /api/v1/cameras` (vswitcher's docs/API.md): for each camera its
-//! `way`, its `signal` and counts since the start of vswitcher.
+//! `way`, its `signal` and counts since the start of vswitcher. From 1.2.0
+//! on `GET /api/v1/performance` has the bits a pixel of each that comes over
+//! JPEG XS; the program's own come with the read of the PC that takes it.
 
 use std::collections::HashMap;
 
@@ -24,6 +26,7 @@ use super::{ConnRead, Listed, NodeRead};
 /// Its `app` in the contract, and the kind of a node read from it.
 pub const APP: &str = api::VSWITCHER;
 const CAMERAS: &str = "/api/v1/cameras";
+const PERFORMANCE: &str = "/api/v1/performance";
 
 /// The vswitcher that cuts on the machine of `node`: one the services
 /// name there and that said `on` in its newest answer; `held`: the node is
@@ -96,6 +99,28 @@ pub fn url(s: &Service) -> String {
     format!("http://{}{CAMERAS}", s.id)
 }
 
+/// Where the quality of what comes is read.
+pub fn quality_url(s: &Service) -> String {
+    format!("http://{}{PERFORMANCE}", s.id)
+}
+
+/// Each camera's bits a pixel, now and the lowest of the last hour, as
+/// `/api/v1/performance` gives them; none from a version before 1.2.0.
+fn qualities(body: &str) -> HashMap<String, (f64, Option<f64>)> {
+    let v: Value = serde_json::from_str(body).unwrap_or_default();
+    let cameras = v.get("cameras").and_then(Value::as_array);
+    cameras
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let q = c.get("quality")?;
+            let bits = |k: &str| q.get(k).and_then(Value::as_f64);
+            let name = c.get("camera")?.as_str()?.to_lowercase();
+            Some((name, (bits("bitsPerPixel")?, bits("lowestInHour"))))
+        })
+        .collect()
+}
+
 /// One camera as `/api/v1/cameras` gives it. As read: a field that is not
 /// there (NDI names no damaged or lost picture) or of another type never
 /// refuses the read.
@@ -123,11 +148,13 @@ struct Camera {
     too_late: Value,
 }
 
-/// The read of `node` from what the vswitcher `s` answered. Only cameras
+/// The read of `node` from what the vswitcher `s` answered, `performance`
+/// its answer about the quality (empty: none). Only cameras
 /// of the venue (`cameras`, the node list's) are taken, as camera-box
 /// reports a strih's inputs (#1569). `now`: unix seconds.
 pub fn read(
     body: &str,
+    performance: &str,
     node: &str,
     s: &Service,
     cameras: &[&str],
@@ -146,13 +173,15 @@ pub fn read(
             t.format(&time::format_description::well_known::Rfc3339)
                 .ok()
         });
+    let qualities = qualities(performance);
     let connections = found
         .into_iter()
         .filter_map(|v| serde_json::from_value::<Camera>(v).ok())
         .filter_map(|c| {
             let name = c.camera.as_str()?.to_owned();
             let ours = cameras.iter().any(|x| x.eq_ignore_ascii_case(&name));
-            ours.then(|| line(name, c, node, &run_id))
+            let quality = qualities.get(&name.to_lowercase()).copied();
+            ours.then(|| line(name, c, quality, node, &run_id))
         })
         .collect();
     Ok(NodeRead {
@@ -163,7 +192,13 @@ pub fn read(
     })
 }
 
-fn line(camera: String, c: Camera, node: &str, run_id: &str) -> ConnRead {
+fn line(
+    camera: String,
+    c: Camera,
+    quality: Option<(f64, Option<f64>)>,
+    node: &str,
+    run_id: &str,
+) -> ConnRead {
     let ndi = c
         .way
         .as_str()
@@ -193,6 +228,7 @@ fn line(camera: String, c: Camera, node: &str, run_id: &str) -> ConnRead {
         (_, None) if ndi => Value::Null,
         _ => c.dropped,
     };
+    let quality = quality.filter(|_| !ndi);
     ConnRead {
         id: format!("{kind}:{node}:{input}"),
         source: camera,
@@ -212,6 +248,13 @@ fn line(camera: String, c: Camera, node: &str, run_id: &str) -> ConnRead {
         jxs_recovered: c.recovered,
         jxs_too_late: c.too_late,
         counters_since: run_id.to_owned(),
+        bpp: quality.map_or(Value::Null, |q| json!(q.0)),
+        quality_detail: quality.map_or(Value::Null, |(now, lowest)| {
+            json!(match lowest {
+                Some(l) => format!("{now} bpp · lowest in the last hour {l} bpp"),
+                None => format!("{now} bpp"),
+            })
+        }),
         quality_health: if judged { json!(health) } else { Value::Null },
         quality_problems: problem
             .filter(|_| judged)
@@ -385,7 +428,7 @@ mod tests {
             {"camera": "cam5", "way": "jpeg-xs", "signal": "ok", "received": 9,
              "damaged": 0, "lost": 0, "latencyMs": 70}]"#;
         let cams = ["cam2", "cam3", "cam4", "cam5"];
-        let r = read(body, "strih-a", &vswitcher("on"), &cams, 0).unwrap();
+        let r = read(body, "", "strih-a", &vswitcher("on"), &cams, 0).unwrap();
         // A line whose losses are not said never reads as a clean one.
         let ms: Vec<_> = r.connections.iter().map(|c| c.latency_ms).collect();
         assert_eq!(ms, [None, None, None, Some(70.0)]);
@@ -406,6 +449,7 @@ mod tests {
     fn its_counts_are_the_strihs_lines_by_the_ids_they_had() {
         let r = read(
             CAMERAS,
+            "",
             "strih-a",
             &vswitcher("on"),
             &["cam2", "cam3"],
@@ -434,11 +478,56 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_over_jpeg_xs_has_its_bits_a_pixel_and_a_lower_one_is_no_trouble() {
+        let cameras = r#"[
+            {"camera": "cam2", "way": "jpeg-xs", "signal": "ok", "damaged": 0, "lost": 0},
+            {"camera": "cam3", "way": "jpeg-xs", "signal": "ok", "damaged": 0, "lost": 0},
+            {"camera": "cam5", "way": "jpeg-xs", "signal": "ok", "damaged": 0, "lost": 0},
+            {"camera": "cam6", "way": "ndi", "signal": "ok"}]"#;
+        // docs/API.md of vswitcher 1.2.0.
+        let performance = r#"{"slotMs": 33.3, "cameras": [
+            {"camera": "cam2", "reserveMs": 19, "quality": {"bitsPerPixel": 8, "lowestInHour": 8}},
+            {"camera": "Cam3", "reserveMs": 18, "quality": {"bitsPerPixel": 6, "lowestInHour": 4}},
+            {"camera": "cam5", "reserveMs": 21},
+            {"camera": "cam6", "quality": {"bitsPerPixel": 8}}, 7],
+            "stream": {"quality": {"bitsPerPixel": 8, "lowestInHour": 8}}}"#;
+        let cams = ["cam2", "cam3", "cam5", "cam6"];
+        let of = |performance: &str| -> Vec<(Option<f64>, Option<String>, Option<String>)> {
+            read(cameras, performance, "strih-a", &vswitcher("on"), &cams, 0)
+                .unwrap()
+                .connections
+                .iter()
+                .map(|c| {
+                    let (q, misfits) = Quality::of(c);
+                    assert!(misfits.is_empty(), "{misfits:?}");
+                    (q.bpp, q.detail, q.health)
+                })
+                .collect()
+        };
+        let ok = || Some("ok".to_owned());
+        let said = |bpp, t: &str| (Some(bpp), Some(t.to_owned()), ok());
+        assert_eq!(
+            of(performance),
+            [
+                said(8.0, "8 bpp · lowest in the last hour 8 bpp"),
+                said(6.0, "6 bpp · lowest in the last hour 4 bpp"),
+                (None, None, ok()),
+                // NDI has none.
+                (None, None, None),
+            ]
+        );
+        // Before 1.2.0, or not answered: the lines as they were.
+        for older in ["", r#"{"cameras": [{"camera": "cam2", "reserveMs": 19}]}"#] {
+            assert!(of(older).iter().all(|q| q.0.is_none() && q.1.is_none()));
+        }
+    }
+
+    #[test]
     fn what_a_later_vswitcher_says_of_latency_and_resend_is_read() {
         let body = r#"[{"camera": "cam2", "way": "jpeg-xs", "signal": "lost", "received": 9,
             "damaged": 0, "lost": 0, "asked": 8, "latencyMs": 70.5, "resendHoldMs": 27,
             "askedSlices": 5, "recovered": 4, "tooLate": 1}]"#;
-        let r = read(body, "strih-a", &vswitcher("on"), &["cam2"], 0).unwrap();
+        let r = read(body, "", "strih-a", &vswitcher("on"), &["cam2"], 0).unwrap();
         let c = &r.connections[0];
         assert_eq!(c.latency_ms, Some(70.5));
         assert_eq!(c.resend_hold_ms.as_u64(), Some(27));
@@ -462,6 +551,7 @@ mod tests {
     fn late(camera: &str) -> Option<u64> {
         let r = read(
             &format!(r#"[{{"camera": "cam2", "signal": "ok", {camera}}}]"#),
+            "",
             "strih-a",
             &vswitcher("on"),
             &["cam2"],
@@ -492,11 +582,19 @@ mod tests {
 
     #[test]
     fn an_answer_that_is_no_list_of_cameras_is_a_node_not_read() {
-        let e = read(r#"{"error": "off"}"#, "strih-a", &vswitcher("on"), &[], 0).unwrap_err();
+        let e = read(
+            r#"{"error": "off"}"#,
+            "",
+            "strih-a",
+            &vswitcher("on"),
+            &[],
+            0,
+        )
+        .unwrap_err();
         assert!(e.starts_with("its cameras are not read"), "{e}");
         // The simulator's own answer (0.10.0, 23.12.2026).
         let sim = include_str!("../../../../e2e/fixtures/vswitcher-0.10.0/cameras.json");
-        let r = read(sim, "strih-a", &vswitcher("on"), &["cam2", "cam5"], 0).unwrap();
+        let r = read(sim, "", "strih-a", &vswitcher("on"), &["cam2", "cam5"], 0).unwrap();
         assert_eq!(r.connections.len(), 2);
     }
 }
