@@ -943,7 +943,22 @@ function startDsync(at: string, schema: number | null): Promise<Server> {
   return new Promise((ok, fail) => {
     const server = createServer((req, res) => {
       const lock = /^\/lock\?locked=([01])$/.exec(req.url ?? "");
-      if (lock) {
+      const run = /^\/run\?node=([\d.:]+)&on=([01])$/.exec(req.url ?? "");
+      if (run) {
+        // Another stand-in's dsync stops or starts again: its port refuses
+        // meanwhile, as on a PC that runs without dsync (#259).
+        const other = dsyncs.get(run[1])!;
+        const done = () => res.writeHead(200, { "content-type": "application/json" }).end("{}");
+        if (run[2] === "1" && !other.listening) {
+          const [h, p] = run[1].split(":");
+          other.listen(Number(p), h, done);
+        } else if (run[2] === "0" && other.listening) {
+          other.close(done);
+          other.closeAllConnections();
+        } else {
+          done();
+        }
+      } else if (lock) {
         status.ptp_phase_locked = lock[1] === "1";
         status.mode = lock[1] === "1" ? "LOCK" : "ACQ";
         res.writeHead(200, { "content-type": "application/json" });
@@ -955,6 +970,19 @@ function startDsync(at: string, schema: number | null): Promise<Server> {
         res.writeHead(404).end();
       }
     });
+    dsyncs.set(at, server);
+    server.once("error", fail);
+    server.listen(Number(port), host, () => ok(server));
+  });
+}
+
+const dsyncs = new Map<string, Server>();
+
+// A PC whose dsync hangs: it takes the ask and never answers.
+function startSilent(at: string): Promise<Server> {
+  const [host, port] = at.split(":");
+  return new Promise((ok, fail) => {
+    const server = createServer(() => {});
     server.once("error", fail);
     server.listen(Number(port), host, () => ok(server));
   });
@@ -1017,6 +1045,7 @@ export default async function globalSetup(config: FullConfig) {
     await startDsync(DSYNC.up, 1),
     await startDsync(DSYNC.old, null),
     await startDsync(DSYNC.newer, 2),
+    await startSilent(DSYNC.down),
   ];
   const pin = await startPin();
   const video = await startVideo();

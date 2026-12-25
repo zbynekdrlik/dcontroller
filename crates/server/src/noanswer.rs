@@ -86,4 +86,27 @@ mod tests {
         let said = words(&t);
         assert!(dcontroller_api::service::no_host(&said), "{said}");
     }
+
+    /// The video reader's client stood 30 s an ask in the trial of
+    /// 25.12.2026: a client with a builder of its own brings that back.
+    #[test]
+    fn every_http_client_of_the_server_starts_from_the_one_builder() {
+        fn own(dir: &std::path::Path, found: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    own(&p, found);
+                } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("noanswer.rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    if text.contains("ureq::Agent::new") || text.contains("ureq::AgentBuilder") {
+                        found.push(p.display().to_string());
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        own(&src, &mut found);
+        assert_eq!(found, Vec::<String>::new());
+    }
 }

@@ -1947,66 +1947,151 @@ fn an_input_named_after_its_camera_is_that_inputs_line_too() {
     }
 }
 
-/// stream's own OBS as a rig service of its box, its status `status`.
-fn stream_obs(r: &mut Reads, health: &str, problems: &[&str]) -> usize {
+/// stream's own OBS as a rig service of its box.
+fn stream_obs(r: &mut Reads, health: &str, problems: &[&str]) {
     r.services.push(service(
         &format!("{STREAM}:8899"),
-        json!({"app": "obs", "health": health, "problems": problems,
+        json!({"app": "obs", "state": "on", "health": health, "problems": problems,
             "machine": {"name": "stream-snv", "addresses": [STREAM]}}),
     ));
-    r.services.len() - 1
 }
 
 /// stream's second input, over NDI: its node names no source of it.
 const BACKUP: &str = "ndi:stream-snv:Zaloha kamera";
 
+/// [`well`] with stream's second input and its OBS's own status, strih's
+/// OBS's status `strih`, and the inputs `still` standing still.
+fn two_obs(strih: serde_json::Value, stream: (&str, &[&str]), still: &[&str]) -> Reads {
+    let mut r = unstored();
+    r.video.connections.push(line(BACKUP, "stream-snv", ""));
+    stored(&mut r);
+    strih_obs(&mut r, strih);
+    stream_obs(&mut r, stream.0, stream.1);
+    for id in still {
+        conn(&mut r, id).received = Some(0);
+    }
+    r
+}
+
 #[test]
-fn an_obs_that_answers_runs_whatever_its_inputs_get() {
-    // 25.12.2026, strih's OBS stopped: both inputs of stream's OBS come
-    // from it, and "OBS on stream-snv: no input receives frames" stood
-    // beside strih's alarm while stream's OBS ran and said why.
-    let mut r = unstored();
-    r.video.connections.push(line(BACKUP, "stream-snv", ""));
-    stored(&mut r);
-    let i = strih_obs(&mut r, json!({}));
-    down(&mut r.services[i]);
-    for id in [LINE2, LINE3, GRAPHICS, PGM, BACKUP] {
-        conn(&mut r, id).received = Some(0);
-    }
-    stream_obs(&mut r, "bad", &["Program zo strih-snv: obraz vypadol"]);
-    let l = look(&r);
-    assert_eq!(keys(&l), ["silent:strih-snv"]);
-    assert_eq!(l.get("silent:stream-snv"), Some(&Verdict::Over("")));
-    for key in [
-        "obs:stream-snv".to_owned(),
-        format!("still:{PGM}"),
-        format!("still:{BACKUP}"),
+fn an_obs_that_is_off_is_its_boxs_one_alarm_though_its_status_answers() {
+    // 25.12.2026, strih's OBS stopped: the status of an OBS is served by a
+    // program of its own and answers on. Both inputs of stream's OBS come
+    // from strih, and "OBS on stream-snv: no input receives frames" stood
+    // beside strih's alarm while stream's OBS ran.
+    let all = [LINE2, LINE3, GRAPHICS, PGM, BACKUP];
+    let lost = ["Program zo strih-snv: obraz vypadol"];
+    let closed = json!({"state": "off"});
+    // A crash is said after 45 s; until then the status is well.
+    let crashed = json!({"state": "on", "health": "bad",
+        "problems": ["OBS nebeží alebo zamrzlo: nič nezapísalo už 45 s"]});
+    let not_yet = json!({"state": "on"});
+    let still = "OBS on strih-snv: no input receives frames";
+    for (status, words) in [
+        (closed.clone(), "OBS on strih-snv is off"),
+        (crashed, still),
+        (not_yet, still),
     ] {
-        assert_eq!(part(&l, &key), Some("silent:strih-snv"), "{key}");
+        let r = two_obs(status, ("bad", &lost), &all);
+        let l = look(&r);
+        assert_eq!(wrongs(&l), [("silent:strih-snv", words, "obs")]);
+        assert_eq!(l.get("silent:stream-snv"), Some(&Verdict::Over("")));
+        for key in [
+            "obs:stream-snv",
+            "event:graphics",
+            "event:program",
+            &format!("still:{LINE2}"),
+            &format!("still:{PGM}"),
+            &format!("still:{BACKUP}"),
+        ] {
+            assert_eq!(part(&l, key), Some("silent:strih-snv"), "{key}");
+        }
     }
-    // strih's OBS runs: what stands still is said for itself, never as
-    // stream's OBS that does not run.
-    let mut r = unstored();
-    r.video.connections.push(line(BACKUP, "stream-snv", ""));
-    stored(&mut r);
-    stream_obs(&mut r, "bad", &["Program zo strih-snv: obraz vypadol"]);
-    for id in [PGM, BACKUP] {
+    // Off says so before an input stands still; an old word says nothing.
+    let mut r = two_obs(closed, ("ok", &[]), &[]);
+    assert_eq!(keys(&look(&r)), ["silent:strih-snv"]);
+    let s = r
+        .services
+        .iter_mut()
+        .find(|s| s.id == format!("{STRIH}:8899"))
+        .unwrap();
+    s.age_s = Some(600);
+    assert_eq!(keys(&look(&r)), [] as [&str; 0]);
+}
+
+#[test]
+fn a_dead_obs_beside_another_that_is_off_and_a_fault_of_its_own_stay_said() {
+    let lost: &[&str] = &["Program zo strih-snv: obraz vypadol"];
+    let on = || json!({"state": "on"});
+    let backup = format!("still:{BACKUP}");
+    // strih's OBS runs, every input of stream's stands still: stream's.
+    let r = two_obs(on(), ("bad", lost), &[PGM, BACKUP]);
+    assert_eq!(keys(&look(&r)), ["silent:stream-snv"]);
+    // strih's status is silent, its program still arrives: the backup input
+    // that stands still by itself is no part of strih's alarm.
+    let mut r = two_obs(on(), ("ok", &[]), &[BACKUP]);
+    let i = r.services.len() - 2;
+    down(&mut r.services[i]);
+    assert_eq!(keys(&look(&r)), ["silent:strih-snv", backup.as_str()]);
+    // Alone, too.
+    let r = two_obs(on(), ("ok", &[]), &[BACKUP]);
+    assert_eq!(keys(&look(&r)), [backup.as_str()]);
+    // Two boxes that take from each other: one of them is the cause.
+    let mut r = two_obs(on(), ("ok", &[]), &[LINE2, LINE3, GRAPHICS, PGM, BACKUP]);
+    for id in [LINE2, LINE3] {
+        conn(&mut r, id).source = "stream-snv".into();
+    }
+    assert_eq!(keys(&look(&r)).len(), 1, "{:?}", keys(&look(&r)));
+    // strih's two cameras are off, the graphics stand still for a cause of
+    // their own (no event entry reads them here): said beside the cameras.
+    let mut r = well();
+    for (cam, host, id) in [("cam2", CAM2, LINE2), ("cam3", CAM3, LINE3)] {
+        node_down(&mut r, cam);
+        host_down(&mut r, host);
         conn(&mut r, id).received = Some(0);
     }
+    let mut other = line("ndi:strih-snv:other", "strih-snv", "");
+    other.received = Some(0);
+    r.video.connections.push(other);
     let l = look(&r);
-    assert_eq!(l.get("silent:stream-snv"), Some(&Verdict::Over("")));
-    assert_eq!(
-        keys(&l),
-        ["event:program", format!("still:{BACKUP}").as_str()]
+    assert!(
+        matches!(l.get("still:ndi:strih-snv:other"), Some(Verdict::Wrong(_))),
+        "{l:?}"
     );
-    // One input with no source still, the program from strih arrives: its
-    // own alarm, strih's OBS off or not.
-    let mut r = unstored();
-    r.video.connections.push(line(BACKUP, "stream-snv", ""));
-    stored(&mut r);
-    stream_obs(&mut r, "ok", &[]);
-    conn(&mut r, BACKUP).received = Some(0);
-    assert_eq!(keys(&look(&r)), [format!("still:{BACKUP}").as_str()]);
+}
+
+#[test]
+fn a_device_on_its_pcs_dsync_is_a_part_of_that_dsyncs_alarm() {
+    // strih-snv-obs keeps time by its PC's dsync: that one stopped or
+    // unlocked is one fault, not two (review of 25.12.2026).
+    let mut r = well();
+    let c = r
+        .clocks
+        .nodes
+        .iter_mut()
+        .find(|n| n.device == "strih-snv-obs")
+        .unwrap();
+    *c = api::ClockNode {
+        device: "strih-snv-obs".into(),
+        source: "service".into(),
+        ready: true,
+        service: Some(api::ServicePoll {
+            poll: "no reply".into(),
+            ..api::ServicePoll::default()
+        }),
+        ..api::ClockNode::default()
+    };
+    let key = format!("clock-service:{STRIH}:8898");
+    // Its own alone while the service is well.
+    assert_eq!(keys(&look(&r)), ["clock:strih-snv-obs"]);
+    r.clocks.services[0].error =
+        Some("Connection Failed: Connect error: Connection refused (os error 111)".into());
+    let l = look(&r);
+    assert_eq!(keys(&l), [key.as_str()]);
+    assert_eq!(part(&l, "clock:strih-snv-obs"), Some(key.as_str()));
+    // Another PC's device is not.
+    r.clocks.nodes[0] = clock("dsg", false);
+    assert_eq!(keys(&look(&r)), ["clock:dsg", key.as_str()]);
 }
 
 #[test]
