@@ -401,6 +401,9 @@ pub struct Services {
     /// Tally sets, one at a time (#246): their own lock, never a config
     /// save's.
     tallying: Mutex<()>,
+    /// Who each service was when it last answered (#345, `services/seen.rs`).
+    /// Its lock is taken after `slots`', never before it.
+    seen: Mutex<seen::Memory>,
     /// The services said in the log to serve no settings (#202): said once
     /// while it holds.
     no_settings: Mutex<std::collections::BTreeSet<String>>,
@@ -453,6 +456,7 @@ impl Services {
             names,
             saving: Mutex::default(),
             tallying: Mutex::new(()),
+            seen: Mutex::default(),
             no_settings: Mutex::new(std::collections::BTreeSet::new()),
             odd_machine: Mutex::new(std::collections::BTreeSet::new()),
             drivers_file: None,
@@ -465,9 +469,11 @@ impl Services {
     }
 
     /// Keeps on disk, beside the history DB, what has to outlive a restart:
-    /// the tally drivers last seen (#246).
+    /// who each service was when it last answered (#345) and the tally
+    /// drivers last seen (#246).
     pub fn kept_beside(self, history_db: &std::path::Path) -> Self {
-        self.keep_drivers_in(drivers::beside(history_db))
+        self.keep_seen_beside(history_db)
+            .keep_drivers_in(drivers::beside(history_db))
     }
 
     /// Each configured service's bearer token file (#260), by its id
@@ -556,7 +562,7 @@ impl Services {
     /// and is dropped (`false`). Each answer's tally drivers are remembered
     /// per letter, and written to disk when they change.
     fn take_in(&self, id: &str, started: Instant, read: Result<svc::Service, String>) -> bool {
-        let (changed, odd) = {
+        let (changed, odd, seen) = {
             let mut slots = self.slots.write().unwrap_or_else(|e| e.into_inner());
             let Some(s) = slots.iter_mut().find(|s| s.service.id == id) else {
                 return false;
@@ -603,8 +609,12 @@ impl Services {
                     .status
                     .get("machine")
                     .is_some_and(Value::is_object);
-            (changed, odd)
+            let seen = answered.then(|| seen::Seen::of(&s.service));
+            (changed, odd, seen)
         };
+        if let Some(seen) = seen {
+            self.saw(id, seen);
+        }
         if changed {
             self.save_drivers();
         }
@@ -669,6 +679,7 @@ impl Services {
             self.take_in(id, started, read);
             (venue && self.asks_venue(id)).then(|| self.venue_of(id, answered))
         });
+        self.save_seen();
         self.find_listed();
         self.take_venues(
             read.into_iter()
@@ -770,6 +781,7 @@ pub mod config;
 pub mod drivers;
 pub mod found;
 mod kept;
+mod seen;
 pub mod state;
 pub mod tally;
 

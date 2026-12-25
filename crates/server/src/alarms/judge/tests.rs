@@ -1443,8 +1443,15 @@ fn a_mdns_hub_the_event_names_is_its_entry_and_one_never_heard_is_not_judged() {
     let l = look_gfx(&r, &[named]);
     assert_eq!(keys(&l), ["event:hub"]);
     assert_eq!(part(&l, GFX_HUB), Some("event:hub"));
-    // Silent since before dcontroller started: nobody knows it for a hub,
-    // and an alarm open from before stays.
+    // Silent since before dcontroller started, known by its last word
+    // (#345): it is that hub, and it is judged.
+    gfx_hub(&mut r).age_s = None;
+    assert!(matches!(
+        look_gfx(&r, &[]).get(GFX_HUB),
+        Some(Verdict::Wrong(_))
+    ));
+    // Never heard: nobody knows it for a hub, and an alarm open from before
+    // stays.
     let h = gfx_hub(&mut r);
     *h = svc::Service {
         id: h.id.clone(),

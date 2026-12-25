@@ -134,8 +134,9 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&stop),
     );
     // The rig services under the common contract (#197); the config was
-    // checked when it was read. What has to outlive a restart (the tally
-    // drivers last seen, #246) is kept beside the history DB.
+    // checked when it was read. What has to outlive a restart (who each one
+    // is, #345, the tally drivers last seen, #246) is kept beside the
+    // history DB.
     let services = Arc::new(
         dcontroller::services::Services::new(
             &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,

@@ -421,7 +421,8 @@ impl Services {
     ///   address, or by the machine's name in its own word) is that service
     ///   listed at another address: the config's one stands for it (every
     ///   one of that app there: the config may name two on purpose). An app
-    ///   is known once its service answered, and kept while it does not.
+    ///   is known once its service answered, and kept while it does not
+    ///   (over a restart too, `seen.rs`).
     /// - One of `stopped` is left out: its machine's problems say it, or
     ///   nothing is wrong.
     /// - A slot the list found goes only after [`MISSES`] answers in a row
@@ -581,11 +582,7 @@ impl Services {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|s| {
-                s.found.is_none()
-                    && s.at.is_some()
-                    && s.service.app.as_deref() == Some(svc::MACHINE_APP)
-            })
+            .filter(|s| s.found.is_none() && s.service.app.as_deref() == Some(svc::MACHINE_APP))
             .map(|s| {
                 let machine = s.service.machine.as_ref().map(|m| m.name.clone());
                 (s.service.id.clone(), machine)
@@ -754,6 +751,7 @@ impl Services {
                 break;
             }
             let mut slot = Slot::new(id);
+            self.recall(&mut slot.service, app.as_deref());
             slot.found = Some(Found {
                 by: by.to_owned(),
                 list,
@@ -767,7 +765,9 @@ impl Services {
                 slot.listed_by = Some(by.to_owned());
                 slot.service.listed_by = Some(by.to_owned());
                 // Its app as listed, until it answers itself.
-                slot.service.app.clone_from(app);
+                if app.is_some() {
+                    slot.service.app.clone_from(app);
+                }
             }
             info!(service = %id, by = %by, list = ?list, app = ?app, "services: found, read from now");
             slots.push(slot);
