@@ -213,7 +213,7 @@ fn a_service_that_answers_with_a_web_page_has_one_unless_the_config_names_it() {
     let desk = page_on("desk", "http://desk.lan:8490/");
     let a = Addresses::new(vec![desk.clone()]);
     let now = Instant::now();
-    a.read_pages(&ureq::Agent::new(), &k, now);
+    a.read_pages(&crate::noanswer::agent().build(), &k, now);
     let own = page_on(&ui, &format!("http://{ui}/"));
     assert_eq!(a.now(&k).pages, [desk.clone(), own]);
     // One that did not answer is asked again at the next round, the others
@@ -225,7 +225,7 @@ fn a_service_that_answers_with_a_web_page_has_one_unless_the_config_names_it() {
     // The config's word goes first.
     let named = page_on(&ui, "https://ui.example.org/");
     let b = Addresses::new(vec![named.clone()]);
-    b.read_pages(&ureq::Agent::new(), &k, now);
+    b.read_pages(&crate::noanswer::agent().build(), &k, now);
     assert_eq!(b.now(&k).pages, [named]);
 }
 
@@ -247,7 +247,7 @@ fn a_page_is_said_by_the_machines_name_where_it_answers_there() {
             services: vec![ui.to_string()],
             ..Known::default()
         };
-        a.read_pages(&ureq::Agent::new(), &k, Instant::now());
+        a.read_pages(&crate::noanswer::agent().build(), &k, Instant::now());
         a.now(&k).pages[0].url.clone()
     };
     // `localhost.` is a name with a dot that is loopback everywhere.

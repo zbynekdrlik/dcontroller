@@ -323,7 +323,7 @@ pub fn start(s: crate::Shared, stop: Arc<AtomicBool>) {
                 None
             }
         };
-        let agent = ureq::Agent::new();
+        let agent = crate::noanswer::agent().build();
         while !stop.load(Ordering::Relaxed) {
             let k = known(&s);
             let now = Instant::now();
