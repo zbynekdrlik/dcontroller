@@ -17,7 +17,7 @@ use dcontroller_api::machines::{Machine, goes_by, went_by};
 use dcontroller_api::service::{MACHINE_APP, Service};
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
-use super::text::{NAME_H, NAME_PX, ROW_PX, SMALL_H, SMALL_PX, width, wrap};
+use super::text::{NAME_H, NAME_PX, ROW_PX, SMALL_H, SMALL_PX, plain_width, width, wrap};
 use super::views::{machine_of, rows_of};
 use super::{Edge, Graph, Node, NodeKind, Rect, State, esc, show};
 
@@ -45,7 +45,7 @@ fn head_names(n: &Node, w: f64) -> Vec<String> {
 /// `text` in small lines of at most `room`: its parts (` · `: a name, an
 /// address) on a line each where they are too long for one.
 fn small(text: &str, room: f64) -> Vec<String> {
-    if width(text, SMALL_PX) <= room {
+    if plain_width(text) <= room {
         return vec![text.to_owned()];
     }
     text.split(" · ")

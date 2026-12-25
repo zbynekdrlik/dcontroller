@@ -336,7 +336,7 @@ mod tests {
                 .map(|t| &t[t.find('>').unwrap() + 1..t.find("</text>").unwrap()])
                 .collect();
             for t in &lines {
-                let w = super::super::text::width(t, super::super::text::SMALL_PX);
+                let w = super::super::text::plain_width(t);
                 assert!(w <= room, "{t}: {w}");
             }
             let whole = lines.concat().replace(" ·", "").replace(' ', "");
