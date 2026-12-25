@@ -12,7 +12,6 @@ use dcontroller_api::{Devices, LinkSummary, Links};
 mod agree;
 mod boxes;
 pub mod labels;
-mod lanes;
 pub mod machines;
 #[cfg(test)]
 mod onemodel;
@@ -23,7 +22,6 @@ pub use places::{place_of, placed_as, placed_under};
 pub mod problems;
 #[cfg(test)]
 mod readable;
-mod route;
 pub mod show;
 mod subcols;
 mod text;
@@ -1799,8 +1797,19 @@ pub fn edges_of(g: &Graph, node: usize) -> [Vec<&Edge>; 3] {
 const BOX_W: f64 = 232.0;
 /// A Dante device's box with its name alone.
 const BOX_H: f64 = 39.0;
+/// Between two columns: room for the lines, their labels and the arcs
+/// inside one; a wide page gives more, up to `COL_GAP_MAX`.
+const COL_GAP: f64 = 104.0;
+const COL_GAP_MAX: f64 = 230.0;
+/// The room beside the first and the last column: where a line runs as an
+/// arc there, else.
+const ARC_ROOM: f64 = 104.0;
+const EDGE_ROOM: f64 = 28.0;
 /// The most a small view is enlarged on a big screen.
 const SCALE_MAX: f64 = 1.4;
+/// A line's room on a box's side: one with a label, one without.
+const PORT_LABEL: f64 = 24.0;
+const PORT_BARE: f64 = 9.0;
 const GAP: f64 = 18.0;
 /// Room between a bridge and its ASIO side, for the two lines' labels.
 const ASIO_GAP: f64 = 72.0;
@@ -1835,15 +1844,6 @@ pub struct Geo {
     pub bundle: usize,
 }
 
-/// Where more than two ways of one source's trunk meet (#345): the lines
-/// that turn there. Lines that only cross have none.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Dot {
-    pub x: f64,
-    pub y: f64,
-    pub lines: Vec<usize>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Placed {
     pub width: f64,
@@ -1855,7 +1855,6 @@ pub struct Placed {
     /// with places set, its place's column.
     pub cols: Vec<usize>,
     pub edges: Vec<Geo>,
-    pub dots: Vec<Dot>,
     /// The words over the columns: where each starts, and what it says.
     pub titles: Vec<(f64, String)>,
     /// With places set: each place's frame.
@@ -2009,6 +2008,46 @@ fn columns(g: &Graph) -> Vec<usize> {
     cols
 }
 
+/// A box's side a line leaves or enters by.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// The sides line `e` leaves and enters by, with each box's column
+/// (`cols`), where each column starts (`xs`) and the boxes' rects; `None`
+/// for a line that keeps to no side (a bridge's way straight down to its
+/// ASIO side). Across two columns: out of the facing sides. Inside one: an
+/// arc at the right going down, at the left going up.
+fn sides_of(g: &Graph, e: &Edge, cols: &[usize], rects: &[Rect]) -> Option<(Side, Side)> {
+    // A bridge that is a machine's row (#260): its ASIO side stands under
+    // the frame, so its two ways run as arcs at the frame's sides (a
+    // straight line would cross the rows below it): into Dante on the left,
+    // out of it on the right.
+    if let Sel::Bridge { to_dante, .. } = e.sel {
+        let device = if to_dante { e.to } else { e.from };
+        return machine_of(g, device).map(|_| {
+            if to_dante {
+                (Side::Left, Side::Left)
+            } else {
+                (Side::Right, Side::Right)
+            }
+        });
+    }
+    // A leg to a part of its service inside its frame (#280): no line,
+    // no port on a side.
+    if !subcols::across(e) || machines::rows::hidden_leg(g, e) {
+        return None;
+    }
+    Some(match cols[e.from].cmp(&cols[e.to]) {
+        std::cmp::Ordering::Less => (Side::Right, Side::Left),
+        std::cmp::Ordering::Greater => (Side::Left, Side::Right),
+        std::cmp::Ordering::Equal if rects[e.from].y < rects[e.to].y => (Side::Right, Side::Right),
+        std::cmp::Ordering::Equal => (Side::Left, Side::Left),
+    })
+}
+
 fn label_width(e: &Edge, chosen: bool) -> f64 {
     // " · " between the latency (and bpp) and what is wrong, when there
     // are both.
@@ -2027,6 +2066,77 @@ fn label_width(e: &Edge, chosen: bool) -> f64 {
 fn short_width(e: &Edge) -> Option<f64> {
     let shown = e.shown(false);
     (!shown.is_empty() && e.wrong().is_some()).then(|| text::width(&shown, text::SMALL_PX) + 16.0)
+}
+
+/// Which lines end in one arrow at a receiver (#345), per line the first
+/// line of its group: the Dante lines of one state and one latency into one
+/// side of one box. They are one thing to say, so they carry one label; a
+/// line in trouble always stands alone.
+fn bundles(g: &Graph, sides: &[Option<(Side, Side)>]) -> Vec<usize> {
+    let key = |k: usize| {
+        let e = &g.edges[k];
+        let one = matches!(e.sel, Sel::Link { .. })
+            && e.from != e.to
+            && e.wrong().is_none()
+            && matches!(e.state, State::Ok | State::Unknown);
+        one.then(|| (e.to, sides[k].map(|s| s.1), e.state, e.shown(false)))
+    };
+    (0..g.edges.len())
+        .map(|k| {
+            let mine = key(k);
+            (0..k)
+                .find(|&j| mine.is_some() && key(j) == mine)
+                .unwrap_or(k)
+        })
+        .collect()
+}
+
+/// How the lines share box `node`'s side `side`, top to bottom: each port
+/// with its lines and its room. The lines leaving a box leave by one port;
+/// those coming in end by their bundle, each with room for its label.
+/// Ordered by where they head, so none crosses another at the box.
+fn ports(
+    g: &Graph,
+    sides: &[Option<(Side, Side)>],
+    bundle: &[usize],
+    (node, side): (usize, Side),
+    toward: &dyn Fn(usize) -> f64,
+) -> Vec<(Vec<usize>, f64)> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut into: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (k, e) in g.edges.iter().enumerate() {
+        let Some((a, z)) = sides[k] else { continue };
+        if e.from == node && a == side {
+            out.push(k);
+        }
+        if e.to == node && z == side {
+            match into.iter_mut().find(|(b, _)| *b == bundle[k]) {
+                Some((_, ks)) => ks.push(k),
+                None => into.push((bundle[k], vec![k])),
+            }
+        }
+    }
+    let mut all: Vec<(Vec<usize>, f64)> = into
+        .into_iter()
+        .map(|(b, ks)| {
+            let room = if g.edges[b].has_text() {
+                PORT_LABEL
+            } else {
+                PORT_BARE
+            };
+            (ks, room)
+        })
+        .collect();
+    if !out.is_empty() {
+        all.push((out, PORT_BARE));
+    }
+    let mean = |ks: &[usize]| ks.iter().map(|&k| toward(k)).sum::<f64>() / ks.len() as f64;
+    all.sort_by(|a, b| {
+        mean(&a.0)
+            .total_cmp(&mean(&b.0))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    all
 }
 
 /// [`layout_in`] on the narrowest page.
@@ -2076,6 +2186,34 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
     // "no place set" in sub-columns by its own lines (#213, `subcols`).
     let grid = subcols::Grid::of(g, &cols, places, none);
     let lcols = &grid.cols;
+    // The columns' starts: the gaps between them take what the page gives,
+    // the rest stands beside them.
+    let beside = |c: usize| {
+        let arc = |e: &Edge| {
+            lcols[e.from] == c
+                && lcols[e.to] == c
+                && !machines::rows::hidden_leg(g, e)
+                && (e.from == e.to || subcols::across(e) || machine_of(g, e.from).is_some())
+        };
+        if g.edges.iter().any(arc) {
+            ARC_ROOM
+        } else {
+            EDGE_ROOM
+        }
+    };
+    let (left, right) = (beside(0), beside(grid.count - 1));
+    let boxes_w = grid.count as f64 * BOX_W;
+    let gaps = (grid.count - 1) as f64;
+    let gap = if gaps > 0.0 {
+        ((room - left - right - boxes_w) / gaps).clamp(COL_GAP, COL_GAP_MAX)
+    } else {
+        COL_GAP
+    };
+    let used = left + right + boxes_w + gaps * gap;
+    let width = used.max(room);
+    let lxs: Vec<f64> = (0..grid.count)
+        .map(|c| (width - used) / 2.0 + left + c as f64 * (BOX_W + gap))
+        .collect();
     let lower = |i: usize| g.nodes[i].name.to_lowercase();
     // A column's order: its devices (an ASIO side follows its bridge), in
     // "no place set" every box heading a stack of its own, and the gaps.
@@ -2095,8 +2233,8 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
             col.into_iter().map(Slot::Box).collect()
         })
         .collect();
-    for (k, gap) in grid.gaps.iter().enumerate() {
-        order[gap.col].push(Slot::Gap(k));
+    for (k, &(_, c)) in grid.gaps.iter().enumerate() {
+        order[c].push(Slot::Gap(k));
     }
     // The boxes attached to a box, in the graph's order: its ASIO side (with
     // room for the bridge's two lines), then its rig services (#197), each
@@ -2108,12 +2246,43 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
         a.sort_by_key(|&k| g.nodes[k].kind != NodeKind::Asio);
         a
     };
-    // The sides a line leaves and enters by, the lines that end in one
-    // arrow, and the room each box needs for them (#345).
-    let sides = route::sides(g, lcols, grid.count);
-    let bundle = route::bundles(g, &sides);
-    let least = route::least(g, &sides, &bundle);
-    // The columns stand at 0 until the lines between them are known.
+    // The room each box needs for the lines at its sides (#345). Which side
+    // a line inside one column takes hangs on which of its ends is drawn
+    // lower, not known yet: the more of all at the left and all at the
+    // right.
+    let least: Vec<f64> = {
+        let flat = vec![Rect::default(); g.nodes.len()];
+        let room = |arcs: Side| -> Vec<f64> {
+            let sides: Vec<_> = g
+                .edges
+                .iter()
+                .map(|e| {
+                    let s = sides_of(g, e, lcols, &flat)?;
+                    let inside = matches!(e.sel, Sel::Bridge { .. });
+                    Some(if !inside && lcols[e.from] == lcols[e.to] {
+                        (arcs, arcs)
+                    } else {
+                        s
+                    })
+                })
+                .collect();
+            let bundle = bundles(g, &sides);
+            let need = |node: usize, side: Side| -> f64 {
+                ports(g, &sides, &bundle, (node, side), &|_| 0.0)
+                    .iter()
+                    .map(|p| p.1)
+                    .sum()
+            };
+            (0..g.nodes.len())
+                .map(|i| need(i, Side::Left).max(need(i, Side::Right)))
+                .collect()
+        };
+        room(Side::Left)
+            .into_iter()
+            .zip(room(Side::Right))
+            .map(|(a, b)| a.max(b))
+            .collect()
+    };
     // The boxes and each gap's height, column by column from the top.
     let place = |order: &[Vec<Slot>]| -> (Vec<Rect>, Vec<f64>, f64) {
         let mut rects = vec![
@@ -2149,7 +2318,8 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
                         // the frame, in the rows' order.
                         // Its rows and their parts (#280) stand inside it,
                         // a leg's own box too.
-                        let (frame, each) = machines::frame(g, k, (0.0, y), BOX_W, &|i| least[i]);
+                        let (frame, each) =
+                            machines::frame(g, k, (lxs[c], y), BOX_W, &|i| least[i]);
                         rects[k] = frame;
                         for &(row, r) in &each {
                             rects[row] = r;
@@ -2170,7 +2340,7 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
                     }
                     let h = boxes::height(g, k, BOX_W).max(least[k] + 8.0);
                     rects[k] = Rect {
-                        x: 0.0,
+                        x: lxs[c],
                         y,
                         w: BOX_W,
                         h,
@@ -2204,12 +2374,10 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
         for &c in &turns {
             let key = |s: Slot| -> f64 {
                 let partners: Vec<f64> = match s {
-                    Slot::Gap(k) => grid.gaps[k]
-                        .lines
-                        .iter()
-                        .map(|&l| &g.edges[l])
-                        .flat_map(|e| [rects[e.from].mid_y(), rects[e.to].mid_y()])
-                        .collect(),
+                    Slot::Gap(k) => {
+                        let e = &g.edges[grid.gaps[k].0];
+                        vec![rects[e.from].mid_y(), rects[e.to].mid_y()]
+                    }
                     // A machine's lines are its rows' (#260).
                     Slot::Box(i) => g
                         .edges
@@ -2246,31 +2414,89 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
             (rects, gy, height) = place(&order);
         }
     }
-    // The lines' ways, then the columns: the gaps between them are as wide
-    // as their lines need, and take what the page gives.
-    let plan = route::plan(g, &grid, &rects, &gy, &sides, &bundle);
-    let height = height.max(plan.bottom + 14.0);
-    let at = plan.columns(room);
-    for (r, &c) in rects.iter_mut().zip(lcols) {
-        r.x += at.xs[c];
-    }
+    // The sides a line leaves and enters by, and the lines that end in one.
+    let sides: Vec<Option<(Side, Side)>> = g
+        .edges
+        .iter()
+        .map(|e| sides_of(g, e, lcols, &rects))
+        .collect();
+    let bundle = bundles(g, &sides);
+    let passed = passes(g, &grid, &rects, &gy);
+    // Where line `k` heads from `node`: where it passes the column nearest
+    // to it (#213), else its other end.
+    let toward = |k: usize, node: usize| -> f64 {
+        let e = &g.edges[k];
+        let other = if e.from == node { e.to } else { e.from };
+        passed[k]
+            .iter()
+            .min_by_key(|(c, _)| c.abs_diff(lcols[node]))
+            .map_or_else(|| rects[other].mid_y(), |&(_, y)| y)
+    };
+    // A line's height on a box's side: its port's, the ports in the middle
+    // of the side.
+    let port = |node: usize, side: Side, edge: usize| -> f64 {
+        let all = ports(g, &sides, &bundle, (node, side), &|k| toward(k, node));
+        let sum: f64 = all.iter().map(|p| p.1).sum();
+        // Every port the same share more than it needs.
+        let more = ((rects[node].h - sum) / (all.len() + 1) as f64).max(0.0);
+        let mut y = rects[node].y;
+        for (ks, room) in &all {
+            y += more;
+            // Out and in may share a box's side: the end meant is `node`'s.
+            if ks.contains(&edge) {
+                return y + room / 2.0;
+            }
+            y += room;
+        }
+        rects[node].mid_y()
+    };
     // Per line: its path, the places its label may sit, the label's width.
     let mut edges: Vec<Geo> = Vec::with_capacity(g.edges.len());
     for (k, e) in g.edges.iter().enumerate() {
         let (a, z) = (rects[e.from], rects[e.to]);
         // The path, and where a label `lw` wide may sit, best first.
         let way = |lw: f64| -> (String, Vec<(f64, f64)>) {
-            match (&e.sel, sides[k]) {
-                (_, Some(s)) => {
-                    let w = plan.way(k, (a, z), s, &at);
-                    // Its arrow comes from the gap: the label stands there.
-                    let into = if s.1 == route::Side::Left { -1.0 } else { 1.0 };
-                    (paths::line(&w), paths::spots(&w.points, into, lw))
+            if let (Sel::Bridge { to_dante, .. }, None) = (&e.sel, sides[k]) {
+                paths::bridge(a, z, *to_dante)
+            } else if e.from == e.to {
+                paths::self_loop(a, lw)
+            } else {
+                let (sa, sz) = sides[k].unwrap_or((Side::Right, Side::Left));
+                let x1 = if sa == Side::Right { a.x + a.w } else { a.x };
+                let x2 = if sz == Side::Right { z.x + z.w } else { z.x };
+                let (y1, y2) = (port(e.from, sa, k), port(e.to, sz, k));
+                if sa == sz {
+                    // Inside one column: an arc out of the side and back,
+                    // its label beside the boxes.
+                    let (d, mut spots) = paths::arc((x1, y1), (x2, y2), sa == Side::Right);
+                    let out = (lw / 2.0 + 14.0) * if sa == Side::Right { 1.0 } else { -1.0 };
+                    let at = spots.iter().map(|&(x, y)| {
+                        let off = x - x1;
+                        (x1 + if off.abs() < out.abs() { out } else { off }, y)
+                    });
+                    spots = at.collect();
+                    (d, spots)
+                } else {
+                    // Across: straight between the boxes of each column it
+                    // passes, in the way it runs (#213, #345).
+                    let mut via = passed[k].clone();
+                    if sa == Side::Left {
+                        via.reverse();
+                    }
+                    let mut points = vec![(x1, y1)];
+                    for (c, y) in via {
+                        let (l, r) = (lxs[c], lxs[c] + BOX_W);
+                        let (into, out) = if sa == Side::Right { (l, r) } else { (r, l) };
+                        points.extend([(into, y), (out, y)]);
+                    }
+                    points.push((x2, y2));
+                    let (d, mut spots) = paths::through(&points);
+                    // First beside its receiver's arrow (#345): the latency
+                    // is the receiver's, and the labels stand in a column.
+                    let off = (lw / 2.0 + 16.0) * if sz == Side::Left { -1.0 } else { 1.0 };
+                    spots.insert(0, (x2 + off, y2));
+                    (d, spots)
                 }
-                (Sel::Bridge { to_dante, .. }, None) => paths::bridge(a, z, *to_dante),
-                _ if e.from == e.to => paths::self_loop(a, lw),
-                // A leg inside its service's frame: never drawn.
-                _ => (String::new(), Vec::new()),
             }
         };
         let lw = label_width(e, false);
@@ -2296,14 +2522,13 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
         });
     }
     let (titles, areas) = if placed {
-        heads(names, &at.xs, &grid, height)
+        heads(names, &lxs, &grid, height)
     } else {
-        (sides_titles(&cols, &at.xs), Vec::new())
+        (sides_titles(&cols, &lxs), Vec::new())
     };
     Placed {
-        dots: plan.dots(&at),
-        least: at.width,
-        width: at.width,
+        least: width,
+        width,
         height,
         nodes: rects,
         cols,
@@ -2312,6 +2537,77 @@ pub fn layout_in(g: &Graph, room: f64) -> Placed {
         areas,
         none: grid.none,
     }
+}
+
+/// How far apart two lines pass between the same two boxes.
+const PASS_STEP: f64 = 4.0;
+
+/// Where each line passes the columns between its two ends, per line
+/// (column, height) from the left: the gap it keeps in a sub-column of "no
+/// place set" (`gy`, [`subcols::Grid::gaps`]), and in any other column the
+/// room between two boxes (or under the last) nearest to its straight way
+/// (#345): a line behind a box reads as that box's.
+fn passes(g: &Graph, grid: &subcols::Grid, rects: &[Rect], gy: &[f64]) -> Vec<Vec<(usize, f64)>> {
+    let mut out: Vec<Vec<(usize, f64)>> = (0..g.edges.len())
+        .map(|k| {
+            grid.gaps_of(k)
+                .into_iter()
+                .map(|(c, i)| (c, gy[i]))
+                .collect()
+        })
+        .collect();
+    for c in 0..grid.count {
+        // The column's boxes top to bottom: a machine by its frame.
+        let mut col: Vec<&Rect> = (0..g.nodes.len())
+            .filter(|&i| {
+                grid.cols[i] == c
+                    && machine_of(g, i).is_none()
+                    && machines::rows::framed(g, i).is_none()
+            })
+            .map(|i| &rects[i])
+            .collect();
+        col.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let Some(last) = col.last() else {
+            continue;
+        };
+        let rooms: Vec<f64> = col
+            .windows(2)
+            .map(|w| (w[0].y + w[0].h + w[1].y) / 2.0)
+            .chain([last.y + last.h + GAP / 2.0])
+            .collect();
+        // Each line's room: the nearest to its straight way.
+        let mut through: Vec<(usize, usize, f64)> = Vec::new();
+        for (k, e) in g.edges.iter().enumerate() {
+            let (a, z) = (grid.cols[e.from], grid.cols[e.to]);
+            let kept = out[k].iter().any(|p| p.0 == c);
+            if !subcols::across(e) || machines::rows::hidden_leg(g, e) || kept {
+                continue;
+            }
+            if c <= a.min(z) || c >= a.max(z) {
+                continue;
+            }
+            let t = (c as f64 - a as f64) / (z as f64 - a as f64);
+            let (y1, y2) = (rects[e.from].mid_y(), rects[e.to].mid_y());
+            let way = y1 + (y2 - y1) * t;
+            let near = (0..rooms.len())
+                .min_by(|&i, &j| (rooms[i] - way).abs().total_cmp(&(rooms[j] - way).abs()))
+                .unwrap_or(0);
+            through.push((near, k, way));
+        }
+        for (r, room) in rooms.iter().enumerate() {
+            let mut mine: Vec<&(usize, usize, f64)> = through.iter().filter(|x| x.0 == r).collect();
+            mine.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)));
+            let step = PASS_STEP.min((GAP - 4.0) / mine.len().max(1) as f64);
+            for (n, &&(_, k, _)) in mine.iter().enumerate() {
+                let off = (n as f64 - (mine.len() - 1) as f64 / 2.0) * step;
+                out[k].push((c, room + off));
+            }
+        }
+    }
+    for p in &mut out {
+        p.sort_by_key(|x| x.0);
+    }
+    out
 }
 
 /// With places: each place's title over its column and its area, "no
@@ -2411,34 +2707,6 @@ fn marks(e: &Edge) -> (&'static str, String, String) {
     }
 }
 
-/// How far a line steps back while others are looked at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Depth {
-    Far,
-    Aside,
-    Front,
-}
-
-impl Depth {
-    fn class(self) -> &'static str {
-        match self {
-            Depth::Far => " far",
-            Depth::Aside => " aside",
-            Depth::Front => "",
-        }
-    }
-}
-
-/// Which state lies over which where lines share their way.
-fn weight(s: State) -> u8 {
-    match s {
-        State::Unknown => 0,
-        State::Ok => 1,
-        State::Warn => 2,
-        State::Bad => 3,
-    }
-}
-
 /// The schema with what the owner switched on: only the problems bright,
 /// a device looked for marked.
 pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> String {
@@ -2472,11 +2740,11 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
     s.push_str("<defs>");
     for c in ["ok", "warn", "bad", "unknown"] {
         s.push_str(&format!(
-            r#"<marker id="map-arrow-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
+            r#"<marker id="map-arrow-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
         ));
         // A leg coming to its service (#198): the arrow at the line's start.
         s.push_str(&format!(
-            r#"<marker id="map-arrow-start-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
+            r#"<marker id="map-arrow-start-{c}" class="arrow {c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z"/></marker>"#
         ));
     }
     s.push_str("</defs>");
@@ -2530,99 +2798,57 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
         })
         .collect();
     ends.extend(with);
-    let hov = |e: &Edge| show.line.as_deref().is_some_and(|l| l == e.sel.hash());
-    // How far a line steps back. The line chosen or pointed at never does;
-    // with the problems shown a good one always; then a chosen box's lines
-    // stand before the rest, then those of the box pointed at.
-    let depth = |e: &Edge| {
-        let front = |is: bool| if is { Depth::Front } else { Depth::Far };
-        if on(e) || hov(e) {
-            Depth::Front
-        } else if show.problems && good(e) {
-            Depth::Far
-        } else if device.is_some() {
-            front(of(e))
-        } else if hover.is_some() {
-            front(pointed(e))
-        } else if chosen.is_some() {
-            Depth::Aside
-        } else {
-            Depth::Front
-        }
-    };
+    // The chosen line last: on top of the others.
+    let mut order: Vec<usize> = (0..g.edges.len()).collect();
+    order.sort_by_key(|&k| on(&g.edges[k]));
     // The kept labels, one layer over every line and under every box
     // (#206): a label inside its own line lay under every later line.
     let mut lbls = String::new();
-    for layer in [Depth::Far, Depth::Aside, Depth::Front] {
-        let mut order: Vec<usize> = (0..g.edges.len())
-            .filter(|&k| depth(&g.edges[k]) == layer)
-            // A leg to a part of its service inside its frame (#280): the
-            // part is a row under it, no line.
-            .filter(|&k| !machines::rows::hidden_leg(g, &g.edges[k]))
-            .collect();
-        if order.is_empty() {
+    for k in order {
+        let (e, geo) = (&g.edges[k], &p.edges[k]);
+        // A leg to a part of its service inside its frame (#280): the
+        // part is a row under it, no line.
+        if machines::rows::hidden_leg(g, e) {
             continue;
         }
-        // One source's lines share their trunk (#345): a line in trouble
-        // lies over the fine ones, the chosen line on top. Those that step
-        // back do so as one drawing: each by itself, a trunk of ten would
-        // be as bright as a line in front.
-        order.sort_by_key(|&k| (on(&g.edges[k]), weight(g.edges[k].state)));
-        s.push_str(&format!(r#"<g class="lines{}">"#, layer.class()));
-        for k in order {
-            let (e, geo) = (&g.edges[k], &p.edges[k]);
-            let class = e.state.class();
-            let (from, to) = (&g.nodes[e.from].name, &g.nodes[e.to].name);
-            let hash = esc(&e.sel.hash());
-            // The line's look, its label's too: its state, chosen, of the
-            // chosen device, its box pointed at, a good one while only the
-            // problems are asked for, itself pointed at (or its label).
-            let marked = |is: bool, word: &'static str| if is { word } else { "" };
-            let look = format!(
-                "{class}{}{}{}{}{}",
-                marked(on(e), " sel"),
-                marked(of(e), " of"),
-                marked(pointed(e), " focus"),
-                marked(show.problems && good(e), " quiet"),
-                marked(hov(e), " hov"),
-            );
-            // Its label, when it fits (#206).
-            if let Some(l) = kept[k] {
-                let look = format!("{look}{}", layer.class());
-                lbls.push_str(&labels::svg(e, &l, &look, &hash, on(e)));
-            }
-            let (leg, leg_attrs, arrows) = marks(e);
-            // Every kind of line drawn alike (#213): its state is its look.
-            s.push_str(&format!(
-                r#"<g class="edge {look}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs}><path class="line" d="{}"{arrows}/><path class="hit" data-group="{}" d="{}"><title>{}</title></path></g>"#,
-                hash,
-                esc(from),
-                esc(to),
-                geo.d,
-                geo.bundle,
-                geo.d,
-                esc(&e.title),
-            ));
+        let class = e.state.class();
+        let (from, to) = (&g.nodes[e.from].name, &g.nodes[e.to].name);
+        let hash = esc(&e.sel.hash());
+        // The line's look, its label's too: its state, chosen, of the
+        // chosen device, its box pointed at, stepped back, itself pointed
+        // at (or its label).
+        let look = format!(
+            "{class}{}{}{}{}{}",
+            if on(e) { " sel" } else { "" },
+            if of(e) { " of" } else { "" },
+            if pointed(e) { " focus" } else { "" },
+            if show.problems && good(e) {
+                " quiet"
+            } else {
+                ""
+            },
+            if show.line.as_deref().is_some_and(|l| esc(l) == hash) {
+                " hov"
+            } else {
+                ""
+            },
+        );
+        // Its label, when it fits (#206).
+        if let Some(l) = kept[k] {
+            lbls.push_str(&labels::svg(e, &l, &look, &hash, on(e)));
         }
-        // Where a trunk branches: with the frontmost of the lines that
-        // turn there, in the state of the worst of those.
-        for d in &p.dots {
-            let lines = || d.lines.iter().map(|&k| &g.edges[k]);
-            if lines().map(depth).max() != Some(layer) {
-                continue;
-            }
-            let worst = lines()
-                .filter(|&e| depth(e) == layer)
-                .map(|e| e.state)
-                .max_by_key(|&s| weight(s));
-            s.push_str(&format!(
-                r#"<circle class="turn {}" data-testid="map-turn" cx="{:.1}" cy="{:.1}" r="4"/>"#,
-                worst.unwrap_or(State::Unknown).class(),
-                d.x,
-                d.y
-            ));
-        }
-        s.push_str("</g>");
+        let (leg, leg_attrs, arrows) = marks(e);
+        // Every kind of line drawn alike (#213): its state is its look.
+        s.push_str(&format!(
+            r#"<g class="edge {look}{leg}" data-testid="map-edge" data-edge="{}" data-from="{}" data-to="{}" data-state="{class}"{leg_attrs}><path class="line" d="{}"{arrows}/><path class="hit" data-group="{}" d="{}"><title>{}</title></path></g>"#,
+            hash,
+            esc(from),
+            esc(to),
+            geo.d,
+            geo.bundle,
+            geo.d,
+            esc(&e.title),
+        ));
     }
     s.push_str(&lbls);
     let marks = boxes::Marks {

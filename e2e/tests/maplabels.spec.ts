@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { lineAt, problem, scrollTo } from "../env";
+import { problem, scrollTo } from "../env";
 
 // #206 (owner, 7.12.2026): a Map line keeps its label (its latency) only
 // where it fits, off every box and every other label. The lines in trouble
@@ -276,57 +276,5 @@ test("a label lies over every line and under every box; a click on it chooses it
   await expect(label(page, from, to)).toHaveClass(/\bsel\b/);
   await expect(label(page, BAD.from, BAD.to)).toHaveCSS("opacity", "0.6");
   await expect(label(page, from, to)).toHaveCSS("opacity", "1");
-  expect(msgs).toEqual([]);
-});
-
-// The arcs of up to 1.1.6 crossed 56 times in SNV's Audio and no line could
-// be followed (#345, mockup `map-lines-v1.html`): each source has one trunk
-// in a gap, a dot where it branches, and never lies over another source's.
-test("each source's lines run in one trunk, apart from the others', and a line can be followed and chosen", async ({ page }) => {
-  const msgs = watch(page);
-  await measured(page);
-  await page.setViewportSize({ width: 1536, height: 760 });
-  await dense(page);
-  const drawn = await map(page)
-    .locator("svg.map")
-    .evaluate((svg) => {
-      type Run = { from: string; x: number; top: number; end: number };
-      const runs: Run[] = [];
-      const slanted: string[] = [];
-      for (const e of svg.querySelectorAll('[data-testid="map-edge"]')) {
-        const from = e.getAttribute("data-from")!;
-        if (from === e.getAttribute("data-to")) continue;
-        let at = [0, 0];
-        for (const [, kind, rest] of e.querySelector("path.line")!.getAttribute("d")!.matchAll(/([MLC])([^MLC]*)/g)) {
-          const n = rest.match(/-?\d+(\.\d+)?/g)!.map(Number);
-          const to = n.slice(-2);
-          if (kind === "L" && at[0] !== to[0] && at[1] !== to[1]) slanted.push(`${from}: ${at} → ${to}`);
-          if (kind === "L" && at[0] === to[0]) runs.push({ from, x: to[0], top: Math.min(at[1], to[1]), end: Math.max(at[1], to[1]) });
-          at = to;
-        }
-      }
-      // Two sources' trunks at one place on the page, one over the other.
-      const over = runs.flatMap((a, i) =>
-        runs.slice(i + 1).filter((b) => a.from !== b.from && Math.abs(a.x - b.x) < 8 && Math.min(a.end, b.end) - Math.max(a.top, b.top) > 1).map((b) => `${a.from} over ${b.from} at ${a.x}`),
-      );
-      const boxes = [...svg.querySelectorAll('g.node[data-node^="dc-e2e-rig-"] > rect')].map((r) => (r as SVGGraphicsElement).getBBox());
-      const behind = runs.filter((r) => boxes.some((b) => r.x > b.x + 1 && r.x < b.x + b.width - 1 && r.end > b.y && r.top < b.y + b.height));
-      return { runs: runs.length, slanted, over, behind: behind.length, dots: svg.querySelectorAll('[data-testid="map-turn"]').length };
-    });
-  expect(drawn.runs).toBeGreaterThan(N);
-  expect(drawn.dots).toBeGreaterThan(0);
-  expect(drawn.slanted).toEqual([]);
-  expect(drawn.over).toEqual([]);
-  expect(drawn.behind).toBe(0);
-  // A real click on a line, where it runs by itself, chooses that line.
-  const line = map(page).locator(`[data-testid="map-edge"][data-from="${BAD.from}"][data-to="${BAD.to}"]`);
-  await scrollTo(line);
-  const at = await lineAt(line);
-  await page.mouse.click(at.x, at.y);
-  await expect(page).toHaveURL(new RegExp(`#map/link/${BAD.from}/${BAD.to}$`));
-  await expect(line).toHaveClass(/\bsel\b/);
-  // The rest stand aside as one drawing; the chosen one lies over them.
-  await expect(map(page).locator("svg.map g.lines.aside")).toHaveCSS("opacity", "0.6");
-  await expect(map(page).locator('svg.map g.lines:not(.aside) [data-testid="map-edge"]')).toHaveCount(1);
   expect(msgs).toEqual([]);
 });

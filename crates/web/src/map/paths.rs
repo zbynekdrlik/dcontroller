@@ -1,11 +1,27 @@
-//! The Map's line paths (#213, #345): a line between two boxes is level
-//! and upright pieces with round bends (its points from [`super::route`]),
-//! a device's loop on itself one curve, a bridge's way a short straight
-//! line. Each gives its SVG path and where its label may sit, best first
-//! ([`super::labels`] picks the ones drawn). Pure.
+//! The Map's line paths (#213): every line is drawn from one cubic
+//! formatter — a curve between two columns (straight through the gap it
+//! keeps in each sub-column of "no place set" it passes), an arc out of a
+//! column's side and back, a device's loop on itself — and a bridge's way
+//! as a short straight line. Each gives its SVG path and where its label
+//! may sit, best first ([`super::labels`] picks the ones drawn). Pure.
 
 use super::Rect;
-use super::route::Way;
+
+/// A cubic's point at `t`.
+pub fn bezier(p: [(f64, f64); 4], t: f64) -> (f64, f64) {
+    let u = 1.0 - t;
+    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    (
+        (0..4).map(|i| w[i] * p[i].0).sum(),
+        (0..4).map(|i| w[i] * p[i].1).sum(),
+    )
+}
+
+/// Where a label may sit along a curve, best first: a line that crosses a
+/// column has fewer free places, so along all of it.
+const ALONG: [f64; 13] = [
+    0.5, 0.36, 0.64, 0.26, 0.74, 0.18, 0.82, 0.44, 0.56, 0.31, 0.69, 0.12, 0.88,
+];
 
 /// `p`'s three last points as a path's `C` piece.
 fn cubic(p: [(f64, f64); 4]) -> String {
@@ -15,56 +31,49 @@ fn cubic(p: [(f64, f64); 4]) -> String {
     )
 }
 
-/// How round a line's bends are.
-const BEND: f64 = 7.0;
-
-/// A line through its points: straight from each to the next, round where
-/// it bends.
-pub fn line(w: &Way) -> String {
-    let p = &w.points;
-    let mut d = format!("M{:.1},{:.1}", p[0].0, p[0].1);
-    for i in 1..p.len() {
-        let (x, y) = p[i];
-        let next = p.get(i + 1).filter(|_| w.round[i]);
-        let Some(&(nx, ny)) = next else {
-            d.push_str(&format!(" L{x:.1},{y:.1}"));
-            continue;
-        };
-        let (px, py) = p[i - 1];
-        let long = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() + (a.1 - b.1).abs();
-        // Half of a short piece: the bend at its other end has the rest.
-        let r = BEND
-            .min(long((px, py), (x, y)) / 2.0)
-            .min(long((x, y), (nx, ny)) / 2.0);
-        let toward = |(ax, ay): (f64, f64), by: f64| {
-            (x + (ax - x).clamp(-by, by), y + (ay - y).clamp(-by, by))
-        };
-        let (a, z) = (toward((px, py), r), toward((nx, ny), r));
-        d.push_str(&format!(" L{:.1},{:.1}", a.0, a.1));
-        // A quarter of a circle, near enough.
-        let k = r * 0.45;
-        d.push_str(&cubic([a, toward((px, py), k), toward((nx, ny), k), z]));
-    }
-    d
+/// One curve as a whole path, its label's places along all of it.
+fn one(p: [(f64, f64); 4]) -> (String, Vec<(f64, f64)>) {
+    (
+        format!("M{:.1},{:.1}{}", p[0].0, p[0].1, cubic(p)),
+        ALONG.iter().map(|&t| bezier(p, t)).collect(),
+    )
 }
 
-/// Where a line's label, `lw` wide, may sit: beside its receiver's arrow
-/// first (`into`: which way the gap is from there), as the latency is the
-/// receiver's, then back along the line.
-pub fn spots(points: &[(f64, f64)], into: f64, lw: f64) -> Vec<(f64, f64)> {
-    let (x, y) = points[points.len() - 1];
-    let mut out = vec![(x + (lw / 2.0 + 16.0) * into, y)];
-    for w in points.windows(2).rev() {
-        let (a, z) = (w[1], w[0]);
-        let steps = (((a.0 - z.0).abs() + (a.1 - z.1).abs()) / 24.0)
-            .ceil()
-            .max(1.0) as usize;
-        out.extend((1..=steps).map(|i| {
-            let t = i as f64 / steps as f64;
-            (a.0 + (z.0 - a.0) * t, a.1 + (z.1 - a.1) * t)
-        }));
+/// A line through `points`: from the first to the last, curving from each
+/// point to the next and straight through each gap (`points` = start, a
+/// gap's way in and out per gap passed, end). Its label's places: along the
+/// middle curve first.
+pub fn through(points: &[(f64, f64)]) -> (String, Vec<(f64, f64)>) {
+    let mut d = format!("M{:.1},{:.1}", points[0].0, points[0].1);
+    let mut curves = Vec::new();
+    for (k, pair) in points.chunks(2).enumerate() {
+        let [(x1, y1), (x2, y2)] = [pair[0], pair[pair.len() - 1]];
+        if k > 0 {
+            d.push_str(&format!(" L{x1:.1},{y1:.1}"));
+        }
+        let bend = ((x2 - x1).abs() * 0.45).max(60.0) * (x2 - x1).signum();
+        let p = [(x1, y1), (x1 + bend, y1), (x2 - bend, y2), (x2, y2)];
+        d.push_str(&cubic(p));
+        curves.push(p);
     }
-    out
+    let mid = curves.len() / 2;
+    let mut order: Vec<usize> = (0..curves.len()).collect();
+    order.sort_by_key(|&k| k.abs_diff(mid));
+    let spots = order
+        .into_iter()
+        .flat_map(|k| {
+            let p = curves[k];
+            ALONG.iter().map(move |&t| bezier(p, t))
+        })
+        .collect();
+    (d, spots)
+}
+
+/// Inside one column: an arc out of a side (`right`) from `(x1, y1)` and
+/// back in at `(x2, y2)`.
+pub fn arc((x1, y1): (f64, f64), (x2, y2): (f64, f64), right: bool) -> (String, Vec<(f64, f64)>) {
+    let out = (36.0 + (y2 - y1).abs() * 0.25).min(110.0) * if right { 1.0 } else { -1.0 };
+    one([(x1, y1), (x1 + out, y1), (x2 + out, y2), (x2, y2)])
 }
 
 /// A bridge's way: a short vertical line between the bridge and its ASIO
@@ -88,15 +97,11 @@ pub fn bridge(a: Rect, z: Rect, to_dante: bool) -> (String, Vec<(f64, f64)>) {
 /// label (`lw` wide) beside it.
 pub fn self_loop(a: Rect, lw: f64) -> (String, Vec<(f64, f64)>) {
     let (x, y) = (a.x + a.w, a.mid_y());
-    let d = format!(
-        "M{x:.1},{:.1}{}",
-        y - 12.0,
-        cubic([
-            (x, y - 12.0),
-            (x + 64.0, y - 34.0),
-            (x + 64.0, y + 34.0),
-            (x, y + 12.0),
-        ])
-    );
+    let (d, _) = one([
+        (x, y - 12.0),
+        (x + 64.0, y - 34.0),
+        (x + 64.0, y + 34.0),
+        (x, y + 12.0),
+    ]);
     (d, vec![(x + 48.0 + lw / 2.0, y)])
 }

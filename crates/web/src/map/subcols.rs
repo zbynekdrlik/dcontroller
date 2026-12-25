@@ -58,17 +58,10 @@ pub struct Grid {
     pub none: Option<usize>,
     /// Its sub-columns past the first.
     pub deepest: usize,
-    /// A gap per sub-column of "no place set" a box's lines pass: they run
-    /// straight through it together, so they never run under a box there.
-    pub gaps: Vec<Gap>,
-}
-
-/// The room box `from`'s `lines` keep in column `col`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Gap {
-    pub from: usize,
-    pub col: usize,
-    pub lines: Vec<usize>,
+    /// A gap per sub-column of "no place set" a line passes without a box
+    /// of its own there: (the line, the column), by line, then column. The
+    /// line runs straight through it, so it never runs under a box there.
+    pub gaps: Vec<(usize, usize)>,
 }
 
 impl Grid {
@@ -77,20 +70,18 @@ impl Grid {
         let sub = of(g, cols, none);
         let lcols: Vec<usize> = cols.iter().zip(&sub.depth).map(|(c, d)| c + d).collect();
         let deepest = sub.depth.iter().copied().max().unwrap_or(0);
-        let mut gaps: Vec<Gap> = Vec::new();
-        for (k, e) in g.edges.iter().enumerate().filter(|(_, e)| across(e)) {
-            let (a, z) = (lcols[e.from], lcols[e.to]);
-            for col in (a.min(z) + 1..a.max(z)).filter(|&c| none.is_some_and(|n| c >= n)) {
-                match gaps.iter_mut().find(|x| x.from == e.from && x.col == col) {
-                    Some(x) => x.lines.push(k),
-                    None => gaps.push(Gap {
-                        from: e.from,
-                        col,
-                        lines: vec![k],
-                    }),
-                }
-            }
-        }
+        let gaps = g
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| across(e))
+            .flat_map(|(k, e)| {
+                let (a, z) = (lcols[e.from], lcols[e.to]);
+                (a.min(z) + 1..a.max(z))
+                    .filter(move |&c| none.is_some_and(|n| c >= n))
+                    .map(move |c| (k, c))
+            })
+            .collect();
         Grid {
             sub,
             cols: lcols,
@@ -99,6 +90,16 @@ impl Grid {
             deepest,
             gaps,
         }
+    }
+
+    /// The gaps line `k` passes, as (column, gap index), in column order.
+    pub fn gaps_of(&self, k: usize) -> Vec<(usize, usize)> {
+        self.gaps
+            .iter()
+            .enumerate()
+            .filter(|(_, (e, _))| *e == k)
+            .map(|(i, &(_, c))| (c, i))
+            .collect()
     }
 }
 
@@ -234,6 +235,7 @@ impl Walk<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::paths::bezier;
     use super::super::testkit::{dev, rig};
     use super::super::*;
     use dcontroller_api::service::Service;
@@ -276,17 +278,7 @@ mod tests {
         cmds.zip(nums).collect()
     }
 
-    /// A cubic's point at `t`.
-    fn bezier(p: [(f64, f64); 4], t: f64) -> (f64, f64) {
-        let u = 1.0 - t;
-        let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-        (
-            (0..4).map(|i| w[i] * p[i].0).sum(),
-            (0..4).map(|i| w[i] * p[i].1).sum(),
-        )
-    }
-
-    /// Points along a drawn path: its bends and its straight pieces.
+    /// Points along a drawn path: its curves and its straight pieces.
     fn along(d: &str) -> Vec<(f64, f64)> {
         let mut out = Vec::new();
         let mut at = (0.0, 0.0);
@@ -313,21 +305,23 @@ mod tests {
         out
     }
 
-    /// Where line `e` heads from its box `node`: the height it passes the
-    /// column nearest to that box at (`pts`: along its path), else the
-    /// other box.
-    fn heads(p: &Placed, e: &Edge, pts: &[(f64, f64)], node: usize) -> f64 {
-        let other = if e.from == node { e.to } else { e.from };
-        let (a, z) = (p.nodes[node].x, p.nodes[other].x);
-        p.nodes
-            .iter()
-            .map(|r| r.x)
-            .filter(|&x| x > a.min(z) + BOX_W && x < a.max(z) - BOX_W)
-            .min_by(|x, y| (x - a).abs().total_cmp(&(y - a).abs()))
-            .map_or(p.nodes[other].mid_y(), |x| {
-                let at = pts.iter().filter(|q| q.0 > x && q.0 < x + BOX_W);
-                at.map(|q| q.1).next().unwrap()
-            })
+    /// Where a path leaves its start and comes into its end: its start, the
+    /// end of its first curve, the start of its last curve, its end.
+    fn heads(d: &str) -> [(f64, f64); 4] {
+        let ps = pieces(d);
+        let mut at = (0.0, 0.0);
+        let mut curves = Vec::new();
+        for (cmd, n) in &ps {
+            match cmd {
+                'C' => {
+                    curves.push((at, (n[4], n[5])));
+                    at = (n[4], n[5]);
+                }
+                _ => at = (n[0], n[1]),
+            }
+        }
+        let (first, last) = (curves[0], curves[curves.len() - 1]);
+        [first.0, first.1, last.0, last.1]
     }
 
     /// Every line with an end in "no place set" (the other there or in a
@@ -386,11 +380,15 @@ mod tests {
                     geo.d
                 );
             }
-            let (start, end) = (pts[0], pts[pts.len() - 1]);
-            for (node, at) in [(e.from, start), (e.to, end)] {
-                let to = heads(p, e, &pts, node);
-                sides.push(((node, at.0.round() as i64), (at.1, to)));
-            }
+            let [start, first, last, end] = heads(&geo.d);
+            // Where it heads: the gap it passes, else the other box.
+            let (to, back) = if first == end {
+                (p.nodes[e.to].mid_y(), p.nodes[e.from].mid_y())
+            } else {
+                (first.1, last.1)
+            };
+            sides.push(((e.from, start.0.round() as i64), (start.1, to)));
+            sides.push(((e.to, end.0.round() as i64), (end.1, back)));
         }
         // The lines of one port (one arrow, or all that leave) head to
         // their middle; the ports stand in the order of those.
@@ -403,9 +401,8 @@ mod tests {
             })
             .collect();
         for w in ports.windows(2) {
-            // (A pass moves a little in its room, off other lines.)
             assert!(
-                w[0].0 != w[1].0 || w[0].2 <= w[1].2 + 20.0,
+                w[0].0 != w[1].0 || w[0].2 <= w[1].2 + 0.5,
                 "lines cross at {}'s side: ports {:.1} {:.1} head to {:.1} {:.1}",
                 name(w[0].0.0),
                 w[0].1,
@@ -641,16 +638,7 @@ mod tests {
         );
         let p = layout(&g);
         assert!(x(&g, &p, "a") < x(&g, &p, "d"));
-        let pts = along(&p.edges[3].d);
-        for name in ["b", "c"] {
-            let left = x(&g, &p, name);
-            let ys: Vec<f64> = pts
-                .iter()
-                .filter(|q| q.0 > left && q.0 < left + BOX_W)
-                .map(|q| q.1)
-                .collect();
-            assert!(!ys.is_empty() && ys.iter().all(|y| *y == ys[0]), "{ys:?}");
-        }
+        assert_eq!(p.edges[3].d.matches(" L").count(), 2, "{}", p.edges[3].d);
         runs_left_to_right(&g, &p);
     }
 
