@@ -66,15 +66,12 @@ async fn healthz_carries_the_certificate_state_with_tls() {
     )
     .unwrap();
     let state = std::sync::Arc::new(dcontroller::tls::State::new(c.tls.as_ref().unwrap()));
-    state.serving(
-        dcontroller::tls::Source::SelfSigned,
-        dcontroller::tls::cert::CertInfo {
-            names: vec!["dc.example.org".into()],
-            not_after: 4_000_000_000,
-        },
-    );
-    state.attempt(1_700_000_000);
-    state.acme_failed("no Cloudflare API token: /etc/dcontroller/acme.token is missing".into());
+    state.own(4_000_000_000);
+    state.told(wstack_https::Https {
+        name: "dc.example.org".into(),
+        until: None,
+        error: Some("no Cloudflare API token: /etc/dcontroller/acme.token is missing".into()),
+    });
     let shared = dcontroller::Shared {
         tls: Some(state),
         ..off()
@@ -92,8 +89,6 @@ async fn healthz_carries_the_certificate_state_with_tls() {
     assert_eq!(t["name"], "dc.example.org");
     assert_eq!(t["source"], "self-signed");
     assert_eq!(t["not_after"], 4_000_000_000_i64);
-    assert_eq!(t["last_attempt"], 1_700_000_000_i64);
-    assert_eq!(t["failures"], 1);
     assert_eq!(
         t["error"],
         "no Cloudflare API token: /etc/dcontroller/acme.token is missing"
@@ -102,7 +97,7 @@ async fn healthz_carries_the_certificate_state_with_tls() {
     assert_eq!(t["listen"][0]["bound"], false);
     // The typed body reads back whole.
     let h: Health = serde_json::from_slice(&body).unwrap();
-    assert_eq!(h.tls.unwrap().failures, 1);
+    assert_eq!(h.tls.unwrap().not_after, 4_000_000_000);
 }
 
 /// A `bind` on one of the box's addresses (`allow_remote`; the far
@@ -235,8 +230,8 @@ fn a_tls_section_is_checked_with_the_config() {
             "a DNS name",
         ),
         (
-            "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\ndirectory = \"http://ca.example.org/dir\"\n",
-            "[tls] directory",
+            "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\ndirectory = \"https://ca.example.org/dir\"\n",
+            "unknown field `directory`",
         ),
         (
             "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\ntoken = \"x\"\n",

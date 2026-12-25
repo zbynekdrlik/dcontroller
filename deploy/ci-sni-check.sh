@@ -55,8 +55,6 @@ proxied = ["127.0.0.1:4443"]
 name = "presenter.example.org"
 store = "$sb/tls"
 token_file = "$sb/none.token"
-directory = "http://127.0.0.1:9/directory"
-cloudflare_api = "http://127.0.0.1:9/client/v4"
 EOF
 ( setsid /opt/dcontroller/dcontroller "$sb/config.toml" > "$sb/log" 2>&1 < /dev/null & )
 
@@ -66,8 +64,6 @@ sudo tee -a "$cfg" >/dev/null <<'EOF'
 listen = ["127.0.0.1:2053"]
 proxied = ["127.0.0.1:2054"]
 name = "dcontroller.newlevel.media"
-directory = "http://127.0.0.1:9/directory"
-cloudflare_api = "http://127.0.0.1:9/client/v4"
 
 [sni]
 listen = ["10.96.7.2:443", "127.0.0.1:443"]

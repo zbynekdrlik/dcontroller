@@ -7,10 +7,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::cert::*;
-use super::doubles::test_ca::TestCa;
 use super::listen::{Https, bind_and_serve_every};
-use super::tests::{DAY, NAME, bounded, cfg, connect, connect_over, get_over};
+use super::test_ca::TestCa;
+use super::tests::{DAY, NAME, bounded, cfg, connect, connect_over, get_over, own, showing};
 use super::*;
 
 /// A PROXY protocol v2 header naming `from` reaching `to` over TCP (what
@@ -60,7 +59,7 @@ fn proxied(ip: &str, limits: super::listen::Limits) -> (Arc<Https>, TestCa, Sock
     let ca = TestCa::new();
     let now = now_secs();
     let (chain, key) = ca.leaf(&[NAME], now - 3600, now + DAY);
-    let https = Arc::new(Https::with_limits(&checked(chain, key, NAME).unwrap(), limits).unwrap());
+    let https = Arc::new(Https::with_limits(showing(&chain, &key), limits));
     let l = std::net::TcpListener::bind((ip.parse::<std::net::IpAddr>().unwrap(), 0)).unwrap();
     let addr = l.local_addr().unwrap();
     https
@@ -266,8 +265,7 @@ async fn the_header_and_the_handshake_share_the_handshake_bound() {
 
 #[tokio::test]
 async fn a_proxied_address_is_bound_and_shown_with_the_others() {
-    let pem = self_signed(NAME).unwrap();
-    let https = Arc::new(Https::new(&pem).unwrap());
+    let https = Arc::new(Https::new(own()));
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = free.local_addr().unwrap();
     drop(free);

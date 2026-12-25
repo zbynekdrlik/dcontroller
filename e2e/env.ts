@@ -315,21 +315,15 @@ export const SWITCHES = {
 
 // The web UI's own TLS (#247): the server listens with TLS on the routed
 // address and on loopback (`[tls] listen`: a box's LAN address and the
-// tunnel's origin), for `name`. Its certificate comes by DNS-01 from the
-// ACME and Cloudflare doubles (`target/debug/examples/acme_double`, the
-// unit tests' doubles), started before the server; the double writes its
-// test CA to `caPem`, which the spec trusts. `token` is a low-entropy test
-// value, never a real one.
+// tunnel's origin), for `name`. Its certificate is in its store before it
+// starts (`examples/store_certificate`, a test CA of the run, written to
+// `caPem`, which the spec trusts); there is no token file.
 export const TLS = {
   port: 18443,
   name: "dc-e2e.example.org",
-  zone: "example.org",
-  acme: "127.0.0.1:18720",
-  cloudflare: "127.0.0.1:18721",
-  token: "e2e_".padEnd(28, "t"),
-  tokenFile: resolve(run, "acme.token"),
+  tokenFile: resolve(run, "no.token"),
   store: resolve(run, "tls"),
-  caPem: resolve(run, "acme-ca.pem"),
+  caPem: resolve(run, "tls-ca.pem"),
   // A LAN client: a request from another of the namespace's addresses
   // (`isolated.sh`'s fifth). One from the routed address itself is the box
   // asking its own address, never a LAN client.

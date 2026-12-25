@@ -283,13 +283,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     let tls = match (&cfg.tls, &tls_state) {
         (Some(t), Some(state)) => {
             info!(name = %t.name, listen = ?t.listen, proxied = ?t.proxied, store = %t.store.display(),
-                token_file = %t.token_file.display(), directory = %t.directory, "TLS");
+                token_file = %t.token_file.display(), "TLS");
             match dcontroller::tls::start(t, state, router.clone()) {
                 Ok(running) => Some(running),
                 Err(e) => {
                     let why = format!("TLS did not start: {e:#}");
                     tracing::error!(name = %t.name, "{why}");
-                    state.acme_failed(why);
+                    state.failed(why);
                     None
                 }
             }
