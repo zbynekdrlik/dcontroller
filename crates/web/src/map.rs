@@ -1482,6 +1482,9 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         for (source, channels) in sources {
             let from = match find(&g, &source) {
                 Some(i) => i,
+                // Nobody lists the name and only a receiver that is off asks
+                // for it (the source was renamed meanwhile): no device (#345).
+                None if off => continue,
                 None => {
                     g.nodes.push(Node {
                         tx: 1,
