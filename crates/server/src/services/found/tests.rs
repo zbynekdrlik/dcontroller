@@ -606,6 +606,72 @@ fn a_machine_service_the_config_names_is_not_found_again_at_the_machines_other_a
     );
 }
 
+/// A server started again while cam7 is off (#345): who its services are
+/// is known from the run before.
+#[test]
+fn who_a_silent_service_is_holds_in_the_lists_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("history.db");
+    let v2 = |app: &str| {
+        serde_json::json!({"app": app, "version": "1.0.0", "health": "ok", "contract": 2,
+            "machine": {"name": "cam7", "addresses": ["127.0.0.1"]}, "state": "on"})
+        .to_string()
+    };
+    let (capture, its_capture) = stand_in(&[("/api/status", 200, &v2("capture"))]);
+    let (tally, its_tally) = stand_in(&[("/api/status", 200, &v2("tally"))]);
+    let (cam7, its_cam7) = stand_in(&[("/api/status", 200, &machine_status("cam7", &[]))]);
+    let other = nobody();
+    let lists = |second: &str| {
+        machine_status(
+            "strih-snv",
+            &[("capture", capture.as_str()), (second, tally.as_str())],
+        )
+    };
+    let (strih, its_strih) = stand_in(&[("/api/status", 200, &lists("tally"))]);
+    its_strih.lock().unwrap().insert(
+        "/api/machines".into(),
+        (
+            200,
+            serde_json::json!([
+                {"name": "cam7", "status_url": format!("http://{other}/api/status")}
+            ])
+            .to_string(),
+        ),
+    );
+    let start = || Services::new(&[strih.clone(), cam7.clone()]).kept_beside(&db);
+    let before = start();
+    before.read_all();
+    // The round that found the two asks them in the next one.
+    before.read_all();
+    let mut all = vec![strih.clone(), cam7.clone(), capture.clone(), tally.clone()];
+    all.sort();
+    assert_eq!(ids(&before), all);
+
+    for silent in [&its_capture, &its_tally, &its_cam7] {
+        silent.lock().unwrap().clear();
+    }
+    // At tally's address strih-snv lists another app now.
+    its_strih
+        .lock()
+        .unwrap()
+        .insert("/api/status".into(), (200, lists("lipsync")));
+    let again = start();
+    again.read_all();
+    // cam7's machine service is the config's, not found again at the
+    // machine's other address.
+    assert_eq!(ids(&again), all);
+    let s = again.snapshot(Instant::now());
+    let who = |id: &str| {
+        let x = by_id(&s, id);
+        (x.app, x.machine.map(|m| m.name))
+    };
+    let named = |app: &str| (Some(app.to_owned()), Some("cam7".to_owned()));
+    assert_eq!(who(&cam7), named("machine"));
+    assert_eq!(who(&capture), named("capture"));
+    // The one seen there before is not the one listed there now.
+    assert_eq!(who(&tally), (Some("lipsync".to_owned()), None));
+}
+
 /// strih-snv's OBS at SNV on 20.12.2026.
 const OBS: &str =
     include_str!("../../../../../e2e/fixtures/rig-status-2026-12-20/strih-snv-obs.json");

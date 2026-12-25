@@ -44,3 +44,107 @@ pub(super) fn save<T: Serialize>(path: &Path, all: &T) -> Result<(), String> {
         .and_then(|d| d.sync_all())
         .map_err(|e| format!("sync {}: {e}", dir.display()))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::super::Services;
+    use super::super::tests::fake::{Fake, serve};
+    use dcontroller_api::service as svc;
+
+    /// songs-snv's own status (contract v2), `version` of it.
+    fn songs(version: &str, addresses: &[&str]) -> String {
+        serde_json::json!({"app": "songplayer", "version": version, "health": "warn",
+            "problems": ["no playlist"], "contract": 2, "state": "on", "switchable": true,
+            "machine": {"name": "songs-snv", "addresses": addresses}})
+        .to_string()
+    }
+
+    fn says(f: &std::sync::Mutex<Fake>, status: String) {
+        f.lock().unwrap().status = status;
+    }
+
+    fn first(s: &Services) -> svc::Service {
+        s.snapshot(Instant::now()).remove(0)
+    }
+
+    /// SNV 25.12.2026 (#345): songs-snv was off when dcontroller started
+    /// again, and the Map called it `10.77.9.26:8940`.
+    #[test]
+    fn a_pc_that_is_off_when_the_server_starts_keeps_its_name_and_nothing_of_its_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("history.db");
+        let (at, f) = serve();
+        says(&f, songs("2.1.0", &["10.77.9.26", "10.77.7.26"]));
+        let start = || Services::new(std::slice::from_ref(&at)).kept_beside(&db);
+        start().read_all();
+
+        f.lock().unwrap().off = true;
+        let again = start();
+        let who = |s: &svc::Service| {
+            let m = s.machine.clone().unwrap_or_default();
+            (s.app.clone(), s.version.clone(), m.name, m.addresses)
+        };
+        let songs_snv = (
+            Some("songplayer".to_owned()),
+            Some("2.1.0".to_owned()),
+            "songs-snv".to_owned(),
+            vec!["10.77.9.26".to_owned(), "10.77.7.26".to_owned()],
+        );
+        let s = first(&again);
+        assert_eq!(who(&s), songs_snv);
+        assert_eq!(s.state(), ("unknown", svc::NOT_ASKED.to_owned()));
+        // Asked and silent: who it is, and no reading of the run before.
+        again.read_all();
+        let s = first(&again);
+        assert_eq!(who(&s), songs_snv);
+        assert_eq!(s.state().0, "bad");
+        assert_eq!((s.health, s.state, s.age_s), (None, None, None));
+        assert!(s.problems.is_empty() && s.status.is_null());
+    }
+
+    #[test]
+    fn a_name_is_written_when_it_changes_and_not_with_every_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("history.db");
+        let file = dir.path().join("services-seen.json");
+        let (at, f) = serve();
+        says(&f, songs("2.1.0", &["10.77.9.26", "10.77.7.26"]));
+        let s = Services::new(std::slice::from_ref(&at)).kept_beside(&db);
+        s.read_all();
+        assert!(file.exists());
+        std::fs::remove_file(&file).unwrap();
+        // The same again, its addresses in another order: nothing to write.
+        s.read_all();
+        says(&f, songs("2.1.0", &["10.77.7.26", "10.77.9.26"]));
+        s.read_all();
+        assert!(!file.exists());
+        says(&f, songs("2.1.1", &["10.77.7.26", "10.77.9.26"]));
+        s.read_all();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("2.1.1"));
+        // Asked once and silent: what is on the disk stays.
+        f.lock().unwrap().off = true;
+        let again = Services::new(std::slice::from_ref(&at)).kept_beside(&db);
+        again.read_all();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("2.1.1"));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_leaves_the_services_unnamed_and_is_written_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("history.db");
+        let file = dir.path().join("services-seen.json");
+        std::fs::write(&file, "{").unwrap();
+        let (at, f) = serve();
+        says(&f, songs("2.1.0", &[]));
+        let s = Services::new(std::slice::from_ref(&at)).kept_beside(&db);
+        assert_eq!(first(&s).app, None);
+        s.read_all();
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("songs-snv")
+        );
+    }
+}
