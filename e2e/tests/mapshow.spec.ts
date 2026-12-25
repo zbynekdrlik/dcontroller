@@ -5,13 +5,14 @@ import { newEntries } from "../env";
 // nothing leaves the Map by itself; the owner sets a device "only when on"
 // or "only on a problem" in its panel, on a confirm, logged in Changes. A
 // device left out has no box and no line, its receiver says "1 source
-// offline", and a chip in the bar draws it again.
+// offline", and one button in the bar draws every device left out too, marked.
 const DEVICE = "dc-e2e-device";
+const BRIDGE = "dc-e2e-bridge";
 const GONE = "dc-e2e-show-gone";
 
 type Entry = { kind: string; what: string; rx_device: string; name_before: string | null; name_after: string | null; ok: boolean; user: string };
 
-test("a device's Map setting leaves its box out, a chip draws it again, and every change is confirmed and logged", async ({ page }) => {
+test("a device's Map setting leaves its box out, the hidden button draws it marked, and every change is confirmed and logged", async ({ page }) => {
   test.setTimeout(180_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
@@ -36,18 +37,16 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
   const node = (name: string) => map.locator(`[data-testid="map-node"][data-node="${name}"]`);
   const line = map.locator(`[data-testid="map-edge"][data-from="${GONE}"][data-to="${DEVICE}"]`);
   const mark = node(DEVICE).getByTestId("map-node-hidden");
-  const offline = page.getByTestId("map-reveal-offline");
-  const quiet = page.getByTestId("map-reveal-quiet");
+  const hidden = page.getByTestId("map-hidden");
   await expect(node(DEVICE)).toBeVisible({ timeout: 40_000 });
   const before = await changes();
   try {
     expect((await subscribe({ channel: "Mic", device: GONE })).status()).toBe(200);
     // Drawn always until set (#255: the owner's correction, a key device
-    // stays): its box, its dotted line, no chip, no mark.
+    // stays): its box, its dotted line, no button, no mark.
     await expect(node(GONE)).toHaveClass(/\bmissing\b/, { timeout: 40_000 });
     await expect(line).toBeAttached();
-    await expect(offline).toHaveCount(0);
-    await expect(quiet).toHaveCount(0);
+    await expect(hidden).toHaveCount(0);
     await expect(mark).toHaveCount(0);
 
     // Its panel: the setting in force is "Always".
@@ -64,7 +63,7 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     expect(posted).toEqual([]);
 
     // "Only when on", confirmed: it is off, so its box and its line go;
-    // the receiver says so; the chip counts it.
+    // the receiver says so; the button counts it.
     let asked = "";
     page.once("dialog", (d) => {
       asked = d.message();
@@ -82,40 +81,52 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     await expect(mark).toHaveAttribute("data-count", "1");
     await expect(mark).toContainText("1 source offline");
     await expect(mark.locator("title")).toHaveText(`${GONE}: not on the network · not drawn`);
-    await expect(offline).toHaveText("1 offline");
-    await expect(offline).toHaveAttribute("aria-pressed", "false");
+    await expect(hidden).toHaveText("1 hidden");
+    await expect(hidden).toHaveAttribute("aria-pressed", "false");
     // Its panel stays: the box is chosen, only the drawing leaves it out.
     await expect(page.getByTestId("map-title")).toContainText(GONE);
 
-    // The chip draws it again with its line; the mark goes; again: out.
-    await offline.click();
-    await expect(offline).toHaveAttribute("aria-pressed", "true");
+    // The button draws it with its line, and the mark goes. Nothing is
+    // chosen meanwhile: what came stands out by its frame, the rest steps
+    // back (owner, 25.12.2026: "vobec neviem ktore zariadenia vlastne
+    // pribudli na mapu").
+    await page.goto("/#map");
+    await hidden.click();
+    await expect(hidden).toHaveAttribute("aria-pressed", "true");
     await expect(node(GONE)).toHaveCount(1);
     await expect(line).toBeAttached();
     await expect(mark).toHaveCount(0);
-    await offline.click();
-    await expect(offline).toHaveAttribute("aria-pressed", "false");
+    await page.mouse.move(2, 2);
+    await expect(node(GONE)).toHaveCSS("opacity", "1");
+    await expect(node(GONE).locator("text.name")).toHaveCSS("opacity", "1");
+    await expect(line).toHaveCSS("opacity", "1");
+    await expect(node(BRIDGE)).toHaveCSS("opacity", "0.3");
+    const frame = (name: string) => node(name).locator("rect").first().evaluate((r) => getComputedStyle(r).stroke);
+    expect(await frame(GONE)).not.toBe(await frame(BRIDGE));
+    await hidden.click();
+    await expect(hidden).toHaveAttribute("aria-pressed", "false");
     await expect(node(GONE)).toHaveCount(0);
+    await expect(node(BRIDGE)).toHaveCSS("opacity", "1");
+    await page.goto(`/#map/device/${GONE}`);
 
     // "Only on a problem": its line is not measured, nothing is wrong, so
-    // it is quiet: out, the quiet chip counts it. It is off the network
+    // it is out, and the button counts it. It is off the network
     // all the same, so its receiver still says so.
     page.once("dialog", (d) => void d.accept());
     await value("on-problem").click();
     await expect(edit).toHaveAttribute("data-show", "on-problem");
     expect(await setting()).toBe("on-problem");
-    await expect(quiet).toHaveText("1 quiet");
-    await expect(offline).toHaveCount(0);
+    await expect(hidden).toHaveText("1 hidden");
     await expect(node(GONE)).toHaveCount(0);
     await expect(mark).toContainText("1 source offline");
-    await quiet.click();
+    await hidden.click();
     await expect(node(GONE)).toHaveCount(1);
     await expect(mark).toHaveCount(0);
-    await quiet.click();
+    await hidden.click();
     await expect(node(GONE)).toHaveCount(0);
 
     // Its line in trouble (it left the network two minutes ago while its
-    // receiver takes from it: amber, #345) draws it with no chip. The suite's
+    // receiver takes from it: amber, #345) draws it with no button. The suite's
     // absent source was never on the network, so the server's own answer is
     // passed on with it as one that just left (#206's way).
     await page.route("**/api/devices", async (route) => {
@@ -131,20 +142,20 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     });
     await expect(node(GONE)).toHaveCount(1, { timeout: 30_000 });
     await expect(line).toHaveAttribute("data-state", "warn");
-    await expect(quiet).toHaveCount(0);
+    await expect(hidden).toHaveCount(0);
     await expect(mark).toHaveCount(0);
     await page.unroute("**/api/devices");
     await expect(node(GONE)).toHaveCount(0, { timeout: 30_000 });
-    await expect(quiet).toHaveText("1 quiet");
+    await expect(hidden).toHaveText("1 hidden");
 
-    // Back to "Always": drawn as before, no chip.
+    // Back to "Always": drawn as before, no button.
     page.once("dialog", (d) => void d.accept());
     await value("always").click();
     await expect(edit).toHaveAttribute("data-show", "always");
     expect(await setting()).toBe("always");
     await expect(node(GONE)).toHaveCount(1);
     await expect(line).toBeAttached();
-    await expect(quiet).toHaveCount(0);
+    await expect(hidden).toHaveCount(0);
 
     // A device set "only when on" that is on stays drawn: the test device.
     await page.goto(`/#map/device/${DEVICE}`);
@@ -153,7 +164,7 @@ test("a device's Map setting leaves its box out, a chip draws it again, and ever
     await own.locator('[data-testid="map-show-value"][data-value="when-on"]').click();
     await expect(own).toHaveAttribute("data-show", "when-on");
     await expect(node(DEVICE)).toBeVisible();
-    await expect(offline).toHaveCount(0);
+    await expect(hidden).toHaveCount(0);
     page.once("dialog", (d) => void d.accept());
     await own.locator('[data-testid="map-show-value"][data-value="always"]').click();
     await expect(own).toHaveAttribute("data-show", "always");

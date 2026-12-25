@@ -455,6 +455,12 @@ svg.map .node.calm:hover, svg.map .node.calm.sel, svg.map .node.calm.rel { opaci
 svg.map.has-device :is(.edge, .lbl):not(.of):not(.sel) { opacity: 0.1; }
 svg.map.has-device :is(.edge, .lbl).of { opacity: 1; }
 svg.map.has-device .node:not(.sel):not(.rel) { opacity: 0.3; }
+/* "N hidden" on (#345): what was hidden stands out, the rest steps back. */
+svg.map.shows-hidden .node:not(.was-hidden, .with-hidden):not(.sel, .rel, :hover) { opacity: 0.3; }
+svg.map.shows-hidden .node.with-hidden:not(.sel, .rel, :hover) > :is(text, a) { opacity: 0.45; }
+svg.map.shows-hidden :is(.edge, .lbl):not(.was-hidden, .sel, .of, .focus) { opacity: 0.12; }
+svg.map .node.was-hidden rect { stroke: var(--accent); stroke-width: 2; fill: var(--accent-soft); }
+svg.map .node.was-hidden.missing > * { opacity: 1; }
 svg.map .area { fill: rgb(255 255 255 / 2.5%); stroke: var(--border); stroke-dasharray: 6 5; }
 /* A box being dragged (`drag.rs`): its name at the pointer, the place it
    would land in, the line where it would stand, the "new place" target. */
