@@ -1443,8 +1443,40 @@ fn a_mdns_hub_the_event_names_is_its_entry_and_one_never_heard_is_not_judged() {
     let l = look_gfx(&r, &[named]);
     assert_eq!(keys(&l), ["event:hub"]);
     assert_eq!(part(&l, GFX_HUB), Some("event:hub"));
-    // Silent since before dcontroller started: nobody knows it for a hub,
-    // and an alarm open from before stays.
+    // Known by its last word of the run before (#345), not asked yet or
+    // silent since: no verdict, so an alarm of it open from before stays,
+    // and what leaves the network now is not its doing.
+    for error in [svc::NOT_ASKED, "timed out"] {
+        let h = gfx_hub(&mut r);
+        (h.error, h.age_s, h.health) = (Some(error.into()), None, None);
+        let l = judge(&event_set(), &r, &[GFX_HUB.to_owned()]);
+        assert_eq!(l.get(GFX_HUB), None, "{error}");
+        let mut off = r.clone();
+        off.dante.devices.devices.truncate(3);
+        for name in ["songplayer-snv", "arena", "keys"] {
+            off.dante_at.insert(name.into(), "10.7.0.41:4440".into());
+            off.dante_gone.push((name.into(), Duration::from_secs(20)));
+        }
+        assert!(
+            matches!(look_gfx(&off, &[]).get("dante"), Some(Verdict::Wrong(_))),
+            "{error}"
+        );
+    }
+    // Its machine service lists it: it is there, and asked and silent it is
+    // judged; before it was asked it is not.
+    for (error, judged) in [(svc::NOT_ASKED, false), ("timed out", true)] {
+        let h = gfx_hub(&mut r);
+        (h.error, h.listed_by) = (Some(error.into()), Some(format!("{GFX}:8893")));
+        let l = look_gfx(&r, &[]);
+        assert_eq!(l.contains_key(GFX_HUB), judged, "{error}");
+        assert_eq!(
+            matches!(l.get(GFX_HUB), Some(Verdict::Wrong(_))),
+            judged,
+            "{error}"
+        );
+    }
+    // Never heard: nobody knows it for a hub, and an alarm open from before
+    // stays.
     let h = gfx_hub(&mut r);
     *h = svc::Service {
         id: h.id.clone(),

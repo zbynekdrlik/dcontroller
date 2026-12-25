@@ -134,13 +134,14 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&stop),
     );
     // The rig services under the common contract (#197); the config was
-    // checked when it was read. The tally drivers last seen (#246) are kept
-    // beside the history DB, across restarts.
+    // checked when it was read. What has to outlive a restart (who each one
+    // is, #345, the tally drivers last seen, #246) is kept beside the
+    // history DB.
     let services = Arc::new(
         dcontroller::services::Services::new(
             &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
         )
-        .keep_drivers_in(dcontroller::services::drivers::beside(&cfg.history_db))
+        .kept_beside(&cfg.history_db)
         // The bearer token each one's switch sends (#260), by its file.
         .with_tokens(&dcontroller::services::token_files(&cfg.services)),
     );
