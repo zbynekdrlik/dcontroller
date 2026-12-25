@@ -94,6 +94,9 @@ def _bundle(tmp: Path) -> Path:
     probe = tmp / "probe-tools"
     probe.mkdir()
     (probe / "ndi-recv-probe").write_text("#!/bin/sh\nexit 0\n")
+    phone = tmp / "intercom-phone"
+    phone.mkdir()
+    (phone / "intercom-phone").write_text("#!/bin/sh\nexit 0\n")
     return tmp
 
 
@@ -129,10 +132,11 @@ class FakePorts(rt.Ports):
         logins.mkdir(exist_ok=True)
         (logins / "rig-cam-login").write_text("stand-in: the runner only checks that it is there\n")
         self.acquire_then = None
+        self.hub = "1.9.77"  # the version of the strih's intercom hub; None = no answer
         self.displays = {}  # a camera's address -> its video status' `display`s, one per read (the last one stays)
 
     def artifact(self, name):
-        return {"mediabox-helpers": self.tmp / "mediabox-helpers", "probe-tools": self.tmp / "probe-tools"}[name]
+        return {n: self.tmp / n for n in ("mediabox-helpers", "probe-tools", "intercom-phone")}[name]
 
     def http_json(self, url, timeout, address=None):
         if url == "http://stream-pp.remote.lan:8910/api/status":
@@ -141,6 +145,10 @@ class FakePorts(rt.Ports):
             if isinstance(got, BaseException):
                 raise got
             return got
+        if url.endswith(":8790/api/state"):
+            if self.hub is None:
+                raise OSError("no route")
+            return {"version": self.hub}
         if url.endswith(":8896/video.json"):
             got = self.displays.get(url.split("/")[2].split(":")[0], [])
             if not got:
@@ -376,6 +384,56 @@ def test_the_event_set_says_who_watches_on_a_monitor_and_everybody_else_has_a_ph
     _run(tmp_path, ports)
     _, _, env = next(c for c in ports.calls if c[0] == "load-start")
     assert (env.get("E2E_LOAD_DISPLAY_CAMS"), env.get("E2E_LOAD_PHONES")) == (displays, phones)
+
+
+@pytest.mark.parametrize("hub, program", [("2.0.4", True), ("10.0.0", True), ("1.9.77", False), (None, False), ("x", False)])
+def test_the_phones_take_their_picture_the_way_the_strihs_hub_gives_it(tmp_path, hub, program):
+    """SNV, 25.12.2026 21:05: the hub beside vswitcher (2.0.4) has no MJPEG, it answers 404: a phone's picture is in
+    its call. The hub beside OBS (PP, 1.9.77) has only the MJPEG."""
+    ports = FakePorts(tmp_path)
+    ports.hub = hub
+    _run(tmp_path, ports)
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env.get("E2E_LOAD_PHONE_BIN") == (str(tmp_path / "intercom-phone" / "intercom-phone") if program else None)
+
+
+def test_the_phone_program_must_be_in_its_pinned_input(tmp_path):
+    ports = FakePorts(tmp_path)
+    (tmp_path / "intercom-phone" / "intercom-phone").unlink()
+    rc, report = _run(tmp_path, ports)
+    assert rc == 2 and any("missing: the phone program" in ln for ln in report["steps"][0]["lines"]), report["steps"][0]
+
+
+IN_CALL = ("stream box stream-pp.remote.lan:\n"
+           "phone=1 pictures={} skipped=0 longest_pause_ms=120 video_kbps=4010 lost_packets=0 packets=300000 sound=30000 reconnects={}\n"
+           "phone=2 pictures=18020 skipped=1 longest_pause_ms=340 video_kbps=4005 lost_packets=2 packets=300100 sound=30000 reconnects=0\n"
+           "shading: previews=1800 preview_errors=0 steps=300 step_errors=0 skipped=40\n")
+
+
+@pytest.mark.parametrize("pictures, reconnects, fail", [
+    (18000, 0, None),
+    (15000, 0, None),
+    (14999, 0, "phone 1 got 14999 pictures in at least 600 s, 0 reconnects"),
+    (18000, 1, "phone 1 got 18000 pictures in at least 600 s, 1 reconnects"),
+    (0, 0, "phone 1 got 0 pictures in at least 600 s, 0 reconnects"),
+])
+def test_a_phone_in_the_call_has_its_picture_over_the_whole_load(tmp_path, pictures, reconnects, fail):
+    """25 of 30 pictures a second and no reconnect: camera-box's own measure (its vswitcher_e2e_judge.py)."""
+    ports = FakePorts(tmp_path, totals=IN_CALL.format(pictures, reconnects),
+                      start=(0, "cambox monitors on none ('STRIH-PP (interkom)'), 2 phone(s) in the call of the hub\n", ""))
+    ports.hub = "2.0.4"
+    ports.during_grade = lambda *a: ports.sleep(600)
+    _, report = _run(tmp_path, ports)
+    totals = report["steps"][-1]
+    assert totals["step"] == "load totals" and totals["ok"] is (fail is None), totals
+    assert f"2 phone(s) in the call: {pictures}, 18020 pictures, the longest pause 340 ms" in totals["lines"], totals
+    if fail:
+        assert fail in totals["lines"], totals
+
+
+def test_a_phone_in_the_call_that_says_nothing_got_no_picture():
+    step = rt.load_totals("phone=1 pictures=x reconnects=0\n", [], 2)
+    assert step.lines[:2] == ["phone 1 got no picture: no line in the totals", "phone 2 got no picture: no line in the totals"]
 
 
 def _shown(frames, state="receiving", **more):

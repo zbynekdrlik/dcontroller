@@ -21,7 +21,7 @@ fn ways(d: Detail) -> Option<impl IntoView> {
     let all = d.all.with(|g| map::address::ways(g, i));
     let lines = all.into_iter().map(|w| {
         let links = w.local.into_iter().map(|url| {
-            let words = dcontroller_api::typed(&url).to_owned();
+            let words = dcontroller_api::typed_inside(&url).to_owned();
             view! { <a href=url target="_blank" rel="noopener noreferrer" data-testid="map-way">{words}</a> }
         });
         view! {
