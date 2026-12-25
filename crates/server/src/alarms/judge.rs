@@ -63,6 +63,9 @@ pub struct Reads {
     /// each with when (unix) and how many times in a row, 10 minutes
     /// apart at most.
     pub restarts: Vec<(String, i64, u32)>,
+    /// The boxes whose program that cuts began a run in the last minute:
+    /// its pictures may still be on their way.
+    pub starting: Vec<String>,
     /// The Dante devices listed earlier that are not now, each with how
     /// long ago it was last listed.
     pub dante_gone: Vec<(String, Duration)>,

@@ -98,7 +98,13 @@ mod tests {
                     own(&p, found);
                 } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("noanswer.rs") {
                     let text = std::fs::read_to_string(&p).unwrap();
-                    if text.contains("ureq::Agent::new") || text.contains("ureq::AgentBuilder") {
+                    // `ureq::get(…)` and its like bring a client of 30 s too.
+                    let own = |s: &str| {
+                        s.starts_with(|c: char| c.is_lowercase())
+                            || s.starts_with("AgentBuilder")
+                            || s.starts_with("Agent::")
+                    };
+                    if text.split("ureq::").skip(1).any(own) {
                         found.push(p.display().to_string());
                     }
                 }

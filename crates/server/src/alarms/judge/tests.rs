@@ -176,6 +176,7 @@ fn unstored() -> Reads {
         history: None,
         unix: 1_797_000_000,
         restarts: Vec::new(),
+        starting: Vec::new(),
         dante_gone: Vec::new(),
         dante_at: [
             ("strih-snv-obs", "10.7.0.22:4440"),
@@ -1982,9 +1983,10 @@ fn an_obs_that_is_off_is_its_boxs_one_alarm_though_its_status_answers() {
     let all = [LINE2, LINE3, GRAPHICS, PGM, BACKUP];
     let lost = ["Program zo strih-snv: obraz vypadol"];
     let closed = json!({"state": "off"});
-    // A crash is said after 45 s; until then the status is well.
+    // A crash is said once OBS's log is silent for 30 s; until then the
+    // status is well.
     let crashed = json!({"state": "on", "health": "bad",
-        "problems": ["OBS nebeží alebo zamrzlo: nič nezapísalo už 45 s"]});
+        "problems": ["OBS nebeží alebo zamrzlo: nič nezapísalo už 31 s"]});
     let not_yet = json!({"state": "on"});
     let still = "OBS on strih-snv: no input receives frames";
     for (status, words) in [
@@ -2017,6 +2019,55 @@ fn an_obs_that_is_off_is_its_boxs_one_alarm_though_its_status_answers() {
         .unwrap();
     s.age_s = Some(600);
     assert_eq!(keys(&look(&r)), ["reader:services"]);
+}
+
+#[test]
+fn an_obs_whose_source_starts_again_is_not_down_while_the_pictures_are_on_their_way() {
+    // strih's OBS runs again, its first read lists no input yet, and
+    // stream's inputs stand still until its program is back: with a start
+    // of 15 s that was a second "no input receives frames" (review of
+    // 25.12.2026).
+    let mut r = two_obs(json!({"state": "on"}), ("ok", &[]), &[PGM, BACKUP]);
+    r.video.connections.retain(|c| c.node != "strih-snv");
+    let silent = |r: &Reads| look(r).get("silent:stream-snv").cloned();
+    assert!(matches!(silent(&r), Some(Verdict::Wrong(_))));
+    r.starting = vec!["strih-snv".into()];
+    assert_eq!(silent(&r), Some(Verdict::Over("")));
+    // Its own start hides nothing, and another box's neither.
+    for name in ["stream-snv", "strih-pp"] {
+        r.starting = vec![name.into()];
+        assert!(matches!(silent(&r), Some(Verdict::Wrong(_))), "{name}");
+    }
+}
+
+#[test]
+fn an_obs_already_said_to_be_down_stays_so_when_its_source_goes_off_too() {
+    // stream's OBS is dead, and somebody restarts strih's to help: the end
+    // of the first alarm and its second start would be told as a recovery.
+    let all = [LINE2, LINE3, GRAPHICS, PGM, BACKUP];
+    let r = two_obs(json!({"state": "off"}), ("bad", &["OBS nebeží"]), &all);
+    let l = judge(&event_set(), &r, &["silent:stream-snv".to_owned()]);
+    assert_eq!(keys(&l), ["silent:stream-snv", "silent:strih-snv"]);
+    // Not said yet: strih's is the one.
+    assert_eq!(l.get("obs:stream-snv"), None);
+    assert_eq!(look(&r).get("silent:stream-snv"), Some(&Verdict::Over("")));
+}
+
+#[test]
+fn an_obs_that_runs_though_it_is_switched_off_is_not_down() {
+    // Started by hand beside its unit: camera-box says `off` and `bad`, the
+    // pictures flow, and every fault of its lines was a part of "is off".
+    let why = "OBS beží, hoci je vypnuté";
+    let status = json!({"state": "off", "health": "bad", "problems": [why]});
+    let r = two_obs(status.clone(), ("ok", &[]), &[LINE2]);
+    let l = look(&r);
+    assert_eq!(
+        keys(&l),
+        ["obs:strih-snv", format!("still:{LINE2}").as_str()]
+    );
+    // Its inputs tell, as ever.
+    let r = two_obs(status, ("ok", &[]), &[LINE2, LINE3, GRAPHICS]);
+    assert_eq!(keys(&look(&r)), ["silent:strih-snv"]);
 }
 
 #[test]
@@ -2091,6 +2142,10 @@ fn a_device_on_its_pcs_dsync_is_a_part_of_that_dsyncs_alarm() {
     let l = look(&r);
     assert_eq!(keys(&l), [key.as_str()]);
     assert_eq!(part(&l, "clock:strih-snv-obs"), Some(key.as_str()));
+    // Named in the config, not addressed: its machine's name tells.
+    r.clocks.services[0].node = "strih-snv.lan:8898".into();
+    assert_eq!(keys(&look(&r)), ["clock-service:strih-snv.lan:8898"]);
+    r.clocks.services[0].node = format!("{STRIH}:8898");
     // Another PC's device is not (more clocks: three of six are the
     // network's).
     let more = ["a", "b", "c"].map(|n| clock(n, true));

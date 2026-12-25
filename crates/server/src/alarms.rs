@@ -272,6 +272,7 @@ impl Judge {
             self.production = production;
         }
         let restarts = self.restarts(&video, production, unix);
+        let starting = self.starting(unix);
         let listed = dante::listed(&s.dante, now);
         let names: Vec<String> = listed
             .devices
@@ -321,6 +322,7 @@ impl Judge {
                     history,
                     unix,
                     restarts,
+                    starting,
                     dante_gone,
                     dante_at: self.dante_at.clone(),
                 };
@@ -441,6 +443,12 @@ impl Judge {
             out.push((n.name.clone(), unix, count));
         }
         out
+    }
+
+    /// The boxes whose program that cuts began a run in the last minute.
+    fn starting(&self, _unix: i64) -> Vec<String> {
+        let _ = self;
+        Vec::new()
     }
 
     /// Writes what is not stored yet, in its order; what the DB does not

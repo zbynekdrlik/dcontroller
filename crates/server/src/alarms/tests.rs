@@ -281,6 +281,32 @@ fn a_production_service_that_never_answers_is_no_production_said_so() {
 }
 
 #[test]
+fn a_program_that_cuts_is_starting_for_a_minute_after_its_run_began() {
+    let mut j = Venue::new(&Arc::new(Store::memory().unwrap())).judge;
+    let node = |kind: &str, run: &str| api::VideoReport {
+        nodes: vec![api::VideoNode {
+            name: "strih-snv".into(),
+            kind: kind.into(),
+            run_id: Some(run.into()),
+            ..api::VideoNode::default()
+        }],
+        ..api::VideoReport::default()
+    };
+    let mut at = |kind: &str, run: &str, unix: i64| {
+        j.restarts(&node(kind, run), Some(api::Production::Off), unix);
+        j.starting(unix)
+    };
+    // The run found at the server's own start began no one knows when.
+    assert_eq!(at("obs", "r1", 0), NONE);
+    assert_eq!(at("obs", "r2", 100), ["strih-snv"]);
+    assert_eq!(at("obs", "r2", 160), ["strih-snv"]);
+    assert_eq!(at("obs", "r2", 165), NONE);
+    // vswitcher in OBS's place starts too, though it is no restart.
+    assert_eq!(at("vswitcher", "v1", 200), ["strih-snv"]);
+    assert_eq!(at("vswitcher", "v1", 265), NONE);
+}
+
+#[test]
 fn obs_started_again_during_a_production_is_one_row_however_often_within_ten_minutes() {
     let db = Arc::new(Store::memory().unwrap());
     let mut v = Venue::new(&db);
