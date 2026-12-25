@@ -791,7 +791,7 @@ def test_the_timer_runs_the_one_look_and_only_it_is_enabled_and_no_page_is_on():
     assert timer["Timer"]["OnCalendar"] == "*:*:00/30" and timer["Install"]["WantedBy"] == "timers.target"
     assert service["Service"]["Type"] == "oneshot" and "Install" not in service
     assert "Environment" not in service["Service"]
-    # two venues hung on both reads, the budget used up, then one last page and one last message
-    worst = 4 * watch.READ_TIMEOUT_S + watch.SEND_BUDGET_S + common.NOTIFY_TIMEOUT_S + common.PEER_TIMEOUT_S
+    # two venues hung on both reads, the lease, the budget used up, then one last page and one last message
+    worst = 4 * watch.READ_TIMEOUT_S + common.READ_TIMEOUT_S + watch.SEND_BUDGET_S + common.NOTIFY_TIMEOUT_S + common.PEER_TIMEOUT_S
     assert int(service["Service"]["TimeoutStartSec"]) > worst
     assert service["Service"]["ExecStart"].endswith("/opt/rig-live/current/watch/rig_alarm_watch.py")

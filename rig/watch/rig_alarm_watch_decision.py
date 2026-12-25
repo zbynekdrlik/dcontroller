@@ -14,6 +14,10 @@ An alarm is a `Record`, one per thing wrong from its start to its end, from thre
 
 Who is told (airuleset#1498): the alarm's project; when no session of it takes it, dcontroller. The end goes to whom
 took the start. An alarm that is over before anybody was told is one line, never two messages.
+
+dcontroller proves its alarms on real faults it makes itself, with the venue's machines under its lease (`TRIAL`). A
+`box` alarm that begins in such a trial is nobody's to fix: it stays in the journal, told to no session and no phone
+(#362). One still open when the machines are given back is told then, nobody made it; one that is over is done with.
 """
 from __future__ import annotations
 
@@ -24,9 +28,11 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-import rig_watch_common as common  # noqa: E402
+import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ on sys.path)
+import rig_lease_state as rls  # noqa: E402
 
 US, METER_PROJECT = common.US, "dstack"
+TRIAL = "alarm-trial"  # the lease's `job` of dcontroller's own trial of the alarms
 CONFIRM_S = 90
 WELL_S = 60
 JUDGED_S = 60     # the judge looks every 5 s; the page says it stopped from here on, too
@@ -71,9 +77,10 @@ class Record:
     done: bool = False       # the end was taken, too
     paged: bool = False
     gone: int | None = None  # since when the box does not list it
+    trial: bool = False      # it began in a trial that still ran when it was last looked at
 
     def due(self) -> bool:
-        return self.to is None or (self.end is not None and not self.done)
+        return not self.done and not self.trial and (self.to is None or self.end is not None)
 
 
 @dataclass
@@ -111,7 +118,8 @@ def restore(raw) -> Venue:
             and _is(v.well, dict) and all(_is(t, int) for t in [*v.wrong.values(), *v.well.values()])
             and all(all(_is(x, str) for x in (r.source, r.key, r.words, r.last, r.project, r.reason))
                     and all(_is(x, int, None) for x in (r.start, r.end, r.gone))
-                    and _is(r.to, str, None) and _is(r.done, bool) and _is(r.paged, bool) for r in v.records))
+                    and _is(r.to, str, None) and _is(r.done, bool) and _is(r.paged, bool)
+                    and _is(r.trial, bool) for r in v.records))
     if not fine:
         raise ValueError("a value of another type")
     return v
@@ -255,6 +263,36 @@ def _meter(v: Venue, e: dict) -> None:
     v.records.append(Record("mdns", key, e["at"], words, words, METER_PROJECT))
 
 
+# --- dcontroller's own trial of the alarms -------------------------------------------------------------------
+
+def trial_since(doc, atoms) -> int | None:
+    """Since when a living trial of ours holds one of ATOMS in DOC, the lease's answer; None when none does.
+    ValueError when DOC is no such answer."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("holders"), list):
+        raise ValueError("no list of the lease's holders")
+    since = [rls.parse_ts(h.get("acquired_at")) for h in doc["holders"] if isinstance(h, dict)
+             and h.get("job") == TRIAL and common.project_of(h) == US and h.get("stale") is not True
+             and (h.get("resources") is None or set(h["resources"]) & set(atoms))]
+    return min((int(t.timestamp()) for t in since if t is not None), default=None)
+
+
+def keep(v: Venue, since: int | None) -> list:
+    """Hold back what began in the trial that runs SINCE then (None: no trial). -> the alarms it made, as told by the
+    journal."""
+    kept = []
+    for r in v.records:
+        if r.source != "box" or r.to is not None or r.done:
+            continue
+        ours = since is not None and r.start >= since
+        if r.end is None:
+            r.trial = ours
+        elif ours or r.trial:
+            r.done = True
+        if r.trial or r.done:
+            kept.append(r)
+    return kept
+
+
 # --- who is told -------------------------------------------------------------------------------------------
 
 def due(venues: dict) -> list:
@@ -337,7 +375,7 @@ def pages_on(words: str) -> list:
 
 def page_of(r: Record, on: list) -> Page | None:
     """The page an open alarm still needs."""
-    if r.source != "box" or r.end is not None or r.paged:
+    if r.source != "box" or r.end is not None or r.paged or r.trial:
         return None
     return next((p for p in on if re.fullmatch(p.keys, r.key)), None)
 
