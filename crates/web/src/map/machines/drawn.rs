@@ -10,7 +10,7 @@ use super::super::{
     Graph, Layer, NodeKind, Placed, Rect, Sel, Span, build, layout, machine_node_of, machine_of,
     only, rows_of, svg,
 };
-use super::tests::{join, snv_boxes, snv_devices, snv_services, snv_video, with_mac};
+use super::tests::{at, join, snv_boxes, snv_devices, snv_services, snv_video, with_mac};
 use super::*;
 
 /// A path's first and last point.
@@ -415,6 +415,72 @@ fn in_no_place_set_a_machines_rows_stay_in_its_frame() {
     let phone = ic.nodes.iter().position(|n| n.name == "phone-ana").unwrap();
     assert_eq!(p.nodes[phone].x, f.x + SUB_X);
     assert!(p.nodes[phone].y > f.y && p.nodes[phone].y + p.nodes[phone].h < f.y + f.h);
+}
+
+/// SNV 25.12.2026 (#345): songs-snv off since before dcontroller started.
+/// Audio headed its box `10.77.7.26`, Video drew two boxes with a bare
+/// address. The server knows its services by their last word (`seen.rs`).
+#[test]
+fn a_pc_off_since_before_the_server_started_is_one_box_with_its_name() {
+    use dcontroller_api::service::{Service, ServiceMachine};
+    let mut d = snv_devices();
+    d.absent = ["songs-snv", "wall-songs-snv"]
+        .map(|name| Absent {
+            device: with_mac(at(name, "10.77.7.26", 2, &[]), "00:1d:c1:aa:00:26"),
+            ago_s: 7200,
+            ..Absent::default()
+        })
+        .into();
+    // A receiver still asks for each, so the Audio view has them.
+    let asks = [Some("songs-snv"), Some("wall-songs-snv")];
+    d.devices.push(at("ears", "10.77.7.200", 0, &asks));
+    let silent = |id: &str, app: Option<&str>| Service {
+        id: id.into(),
+        host: id.split(':').next().unwrap().into(),
+        app: app.map(Into::into),
+        machine: app.map(|_| ServiceMachine {
+            name: "songs-snv".into(),
+            addresses: vec!["10.77.9.26".into(), "10.77.7.26".into()],
+        }),
+        error: Some("Connect error: No route to host (os error 113)".into()),
+        unwell_ms: Some(dcontroller_api::HELD_MS),
+        ..Service::default()
+    };
+    let heads = |known: bool, layer: Layer| {
+        let mut services = snv_services();
+        services.push(silent("10.77.9.26:8940", known.then_some("songplayer")));
+        services.push(silent("songs-snv.lan:8898", known.then_some("wall-songs")));
+        let mut g = build(&d, None, Span::H1);
+        super::super::with_video(&mut g, &snv_video(), Span::H1);
+        crate::services::with_services(&mut g, &services, &d, Some(&snv_video()));
+        let g = only(
+            &with_machines(&g, &d, Some(&snv_video()), &services, &[]),
+            layer,
+        );
+        let mut all: Vec<(String, usize)> = (0..g.nodes.len())
+            .filter(|&i| machine_of(&g, i).is_none())
+            .filter(|&i| {
+                let of = |s: &str| s.contains("songs-snv") || s.contains(".26");
+                of(&g.nodes[i].name) || rows_of(&g, i).iter().any(|&r| of(&g.nodes[r].name))
+            })
+            .map(|i| (g.nodes[i].name.clone(), rows_of(&g, i).len()))
+            .collect();
+        all.sort();
+        all
+    };
+    for layer in [Layer::Audio, Layer::Video] {
+        assert_eq!(
+            heads(true, layer),
+            [("songs-snv".to_owned(), 2)],
+            "{layer:?}"
+        );
+        // What a server that never heard them has to show.
+        assert_ne!(
+            heads(false, layer),
+            [("songs-snv".to_owned(), 2)],
+            "{layer:?}"
+        );
+    }
 }
 
 #[test]

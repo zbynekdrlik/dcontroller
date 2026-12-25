@@ -1,12 +1,9 @@
 //! The tally drivers last seen (#246), kept on disk across restarts and
 //! deploys: a cambox's light that is switched off is still refused after
-//! the server starts again. One JSON file beside the server's other state
-//! (the history DB's directory: `/var/lib/dcontroller/tally-drivers.json`
-//! on a box), `{"<service id>": {"C": "cambox", "B": "wifi"}}`. Read once
-//! at start; written whole whenever a read changes a letter's driver (a
-//! temporary file renamed over it). A file that cannot be read or written
-//! is said in the log; the memory still holds for this run. The service's
-//! own `drivers` (camera-box issue 1587) comes before it once it is live.
+//! the server starts again. One file (`services/kept.rs`),
+//! `tally-drivers.json`: `{"<service id>": {"C": "cambox", "B": "wifi"}}`,
+//! written whenever a read changes a letter's driver. The service's own
+//! `drivers` (camera-box issue 1587) comes before it once it is live.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,37 +26,12 @@ pub fn beside(history_db: &Path) -> PathBuf {
 
 /// What the file holds; none when there is no file yet.
 pub fn load(path: &Path) -> Result<All, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| format!("{} is no tally drivers file: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(All::new()),
-        Err(e) => Err(format!("{} not read: {e}", path.display())),
-    }
+    super::kept::load(path, "tally drivers")
 }
 
-/// Writes the file whole: a temporary file beside it, on the disk
-/// (`sync_all`) before it is renamed over the file, then the directory
-/// synced, so neither a crash nor a power cut leaves half a file or an
-/// empty one.
+/// Writes the file whole ([`super::kept::save`]).
 pub fn save(path: &Path, all: &All) -> Result<(), String> {
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let text = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    let write = |tmp: &Path| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(tmp)?;
-        std::io::Write::write_all(&mut f, text.as_bytes())?;
-        f.sync_all()
-    };
-    write(&tmp).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename to {}: {e}", path.display()))?;
-    // The rename itself on the disk: the directory's entry.
-    std::fs::File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| format!("sync {}: {e}", dir.display()))
+    super::kept::save(path, all)
 }
 
 impl Services {

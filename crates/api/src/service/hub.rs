@@ -55,12 +55,13 @@ impl Service {
 
 /// Whether `d` announces itself although its PC's hub runs: its application
 /// is to be started again. A hub that is silent or bad is the trouble
-/// itself, and a restart would not help.
+/// itself, and a restart would not help; one not asked yet (known by its
+/// last word, #345) may be either.
 pub fn past_hub(d: &Device, services: &[Service]) -> bool {
     d.mdns_via.as_deref() == Some(OWN_PROCESS)
-        && services
-            .iter()
-            .any(|s| s.mdns_hub() && s.state().0 != "bad" && s.on_pc(&d.address))
+        && services.iter().any(|s| {
+            s.mdns_hub() && s.error.is_none() && s.state().0 != "bad" && s.on_pc(&d.address)
+        })
 }
 
 #[cfg(test)]
@@ -103,6 +104,10 @@ mod tests {
         for via in [None, Some("service"), Some("service_down")] {
             assert!(!past_hub(&device("10.77.7.107:4440", via), &[hub()]));
         }
+        // A hub known by its last word (#345), not asked yet.
+        let mut last = hub();
+        (last.error, last.age_s, last.health) = (Some(super::super::NOT_ASKED.into()), None, None);
+        assert!(!past_hub(&own, &[last]));
         // A PC without a hub: no service, a hub of another PC, another
         // service on its PC.
         assert!(!past_hub(&own, &[]));

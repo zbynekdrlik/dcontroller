@@ -421,7 +421,8 @@ impl Services {
     ///   address, or by the machine's name in its own word) is that service
     ///   listed at another address: the config's one stands for it (every
     ///   one of that app there: the config may name two on purpose). An app
-    ///   is known once its service answered, and kept while it does not.
+    ///   is known once its service answered in this run, and kept while it
+    ///   does not.
     /// - One of `stopped` is left out: its machine's problems say it, or
     ///   nothing is wrong.
     /// - A slot the list found goes only after [`MISSES`] answers in a row
@@ -440,7 +441,9 @@ impl Services {
         // is there too can be one of them.
         let here: Vec<&svc::Service> = slots
             .iter()
-            .filter(|s| s.found.is_none())
+            // One known only from a run before (`seen.rs`) may be an entry
+            // gone out of date.
+            .filter(|s| s.found.is_none() && s.at.is_some())
             .map(|s| &s.service)
             .filter(|s| {
                 at_machine(lister, &s.id)
@@ -521,7 +524,7 @@ impl Services {
     /// Those of `lines` the log has not said of `by` yet, as `kind`; they
     /// are said now. One that holds no more is said again when it comes
     /// back.
-    fn unsaid(&self, by: &str, kind: &'static str, lines: &[String]) -> Vec<String> {
+    pub(super) fn unsaid(&self, by: &str, kind: &'static str, lines: &[String]) -> Vec<String> {
         let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
         let before = said
             .insert((by.to_lowercase(), kind), lines.to_vec())

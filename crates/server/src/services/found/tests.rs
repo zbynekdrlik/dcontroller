@@ -606,6 +606,58 @@ fn a_machine_service_the_config_names_is_not_found_again_at_the_machines_other_a
     );
 }
 
+/// The config names cam7's machine service and its tally at an address cam7
+/// had; a server started again knows them by their last word (#345). What
+/// runs at the new address has its row: only a service that answered in this
+/// run stands in for another.
+#[test]
+fn a_config_entry_out_of_date_hides_no_service_that_runs_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("history.db");
+    let tally_status = r#"{"app": "tally", "version": "1.0.0", "health": "ok", "contract": 2,
+        "machine": {"name": "cam7", "addresses": ["127.0.0.1"]}, "state": "on"}"#;
+    let (old_cam7, its_old) = stand_in(&[("/api/status", 200, &machine_status("cam7", &[]))]);
+    let (old_tally, its_old_tally) = stand_in(&[("/api/status", 200, tally_status)]);
+    let (tally, _) = stand_in(&[("/api/status", 200, tally_status)]);
+    let (cam7, _) = stand_in(&[(
+        "/api/status",
+        200,
+        &machine_status("cam7", &[("tally", tally.as_str())]),
+    )]);
+    let (strih, its_strih) = stand_in(&[("/api/status", 200, &machine_status("strih-snv", &[]))]);
+    let config = [strih, old_cam7, old_tally];
+    let start = || Services::new(&config).kept_beside(&db);
+    start().read_all();
+
+    for moved in [&its_old, &its_old_tally] {
+        moved.lock().unwrap().clear();
+    }
+    its_strih.lock().unwrap().insert(
+        "/api/machines".into(),
+        (
+            200,
+            serde_json::json!([
+                {"name": "cam7", "status_url": format!("http://{cam7}/api/status")}
+            ])
+            .to_string(),
+        ),
+    );
+    let again = start();
+    for _ in 0..3 {
+        again.read_all();
+    }
+    let s = again.snapshot(Instant::now());
+    for id in [&cam7, &tally] {
+        assert_eq!(by_id(&s, id).state().0, "ok");
+    }
+    // The config's own are known by their last word, and red.
+    for (id, app) in [(&config[1], "machine"), (&config[2], "tally")] {
+        let x = by_id(&s, id);
+        assert_eq!((x.app.as_deref(), x.state().0), (Some(app), "bad"));
+        assert_eq!(x.machine.map(|m| m.name).as_deref(), Some("cam7"));
+    }
+}
+
 /// strih-snv's OBS at SNV on 20.12.2026.
 const OBS: &str =
     include_str!("../../../../../e2e/fixtures/rig-status-2026-12-20/strih-snv-obs.json");
