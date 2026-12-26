@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::latency::{Pulse, PulseFlow};
 use crate::scenes::standby::{
-    self, Config, USER, Watch, Watched, Went, check, hindrance, pair, watched,
+    self, Config, USER, Watch, Watched, Went, by_hand, check, hindrance, pair, watched,
 };
 
 const SOURCE: &str = "mixer";
@@ -253,13 +253,42 @@ fn it_went_back_until_a_person_switches() {
     assert_eq!(said().as_deref(), Some(words));
     scenes
         .standby
-        .say(|s| s.partly = "1 of 2 rows are as it asks".into());
-    assert_eq!(said(), Some(format!("{words}, 1 of 2 rows are as it asks")));
+        .say(|s| s.partly = "1 of 2 channels came right".into());
+    let partly = format!("{words}, 1 of 2 channels came right");
+    assert_eq!(said(), Some(partly));
     assert_eq!(Scenes::default().went_back(&store), Ok(None));
     for (name, user) in [("mix b", "op@x"), ("mix a", USER)] {
         store.set_last_switch(name, AT + 34, user).unwrap();
         assert_eq!(said(), None, "{name} {user}");
     }
+}
+
+#[test]
+fn between_two_tries_a_channel_set_by_hand_is_left_alone() {
+    let (a, b) = scenes_of("stream", "live");
+    let hand = |on: &api::Devices| by_hand(&preview(&a, on, &[]), &preview(&b, on, &[]));
+    // On the way: one channel over, the other not yet.
+    assert!(!hand(&receiver(Some(["Live", "mixer"]))));
+    assert!(!hand(&receiver(Some(["mixer", "mixer"]))));
+    assert!(hand(&receiver(Some(["live", "songs"]))));
+    // Not read says nothing.
+    assert!(!hand(&receiver(None)));
+}
+
+#[test]
+fn a_scene_that_has_no_way_back_after_all_is_said() {
+    let store = Store::memory().unwrap();
+    let scenes = Scenes::default().with_standby(Some(config("mix a", "mix b", 3)));
+    scenes
+        .standby
+        .say(|s| s.cannot = "no scene named \"mix b\"".into());
+    store.set_last_switch("other", AT, "op@x").unwrap();
+    assert_eq!(scenes.went_back(&store), Ok(None));
+    store.set_last_switch("Mix A", AT, "op@x").unwrap();
+    assert_eq!(
+        scenes.went_back(&store).unwrap().as_deref(),
+        Some("\"mix a\" cannot go back by itself: no scene named \"mix b\"")
+    );
 }
 
 #[test]
@@ -281,9 +310,9 @@ fn a_silence_nothing_could_be_done_about_is_said_too() {
     }
 }
 
-/// `go_back` with `mix a` or `mix b` last switched to at [`AT`], the
-/// silence begun at `since` and `still` there; with nothing on the network.
-fn asked(last: &str, since: i64, still: bool) -> Went {
+/// `go_back` with `last` switched to at [`AT`], the source heard after the
+/// switch of `heard_at` and `still` silent; with nothing on the network.
+fn asked(last: &str, heard_at: i64, still: bool) -> Went {
     let store = Store::memory().unwrap();
     let log = std::env::temp_dir().join(format!("dc-standby-{}.jsonl", std::process::id()));
     let changes = Changes::new(log.clone());
@@ -295,7 +324,8 @@ fn asked(last: &str, since: i64, still: bool) -> Went {
     store.set_last_switch(last, AT, "op@x").unwrap();
     let scenes = Scenes::default().with_standby(Some(c.clone()));
     let site = (&store, &changes, &Shared::default());
-    let went = scenes.go_back(site, &c, &w, since, || still).unwrap();
+    let under = Some(("mix a".to_owned(), heard_at));
+    let went = scenes.go_back(site, &c, &w, &under, || still).unwrap();
     // Nothing was sent, switched or logged.
     assert_eq!(store.last_switch().unwrap().unwrap().1, AT);
     assert!(!log.exists());
@@ -305,15 +335,15 @@ fn asked(last: &str, since: i64, still: bool) -> Went {
 #[test]
 fn what_happened_while_the_lock_was_held_ends_it() {
     let other = Went::Over("another scene was switched to");
-    assert_eq!(asked("mix b", AT + 9, true), other);
-    // Switched to the same scene again after the silence began.
-    let again = Went::Over("switched to again since it fell silent");
-    assert_eq!(asked("mix a", AT, true), again);
+    assert_eq!(asked("mix b", AT, true), other);
+    // A person switched to the same scene again: the source was heard
+    // before that, not since.
+    let again = Went::Over("switched to again since it was heard");
     assert_eq!(asked("mix a", AT - 5, true), again);
     // The source came back while the lock was waited for.
-    assert_eq!(asked("mix a", AT + 9, false), Went::Over("heard again"));
+    assert_eq!(asked("mix a", AT, false), Went::Over("heard again"));
     // Else the receiver decides: here it is not on the network.
-    assert!(matches!(asked("mix a", AT + 9, true), Went::Later(_)));
+    assert!(matches!(asked("mix a", AT, true), Went::Later(_)));
 }
 
 #[test]

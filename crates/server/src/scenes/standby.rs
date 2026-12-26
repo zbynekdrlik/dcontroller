@@ -202,7 +202,7 @@ pub(super) struct Said {
     watched: Option<Watched>,
     pub(super) heard: bool,
     /// Why nothing could go back, while it stands so.
-    cannot: String,
+    pub(super) cannot: String,
     /// The source fell silent and nothing could be switched: when (unix)
     /// and why, until it is heard again.
     pub(super) stuck: Option<(i64, String)>,
@@ -235,6 +235,9 @@ impl State {
         })
     }
 }
+
+/// The last switch: its scene and when (unix).
+type LastSwitch = Option<(String, i64)>;
 
 /// What came of a source that fell silent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +282,15 @@ pub(super) fn hindrance(
         .map(|s| Went::Later(format!("{} is not on the network", s.device)))
 }
 
+/// Whether a channel has now, on the way from the scene (previewed as
+/// `from`) to the other one (`p`), what neither of them asks.
+pub(super) fn by_hand(from: &api::ScenePreview, p: &api::ScenePreview) -> bool {
+    let was = |r: &api::PreviewRow| {
+        (from.rows.iter()).any(|f| f.rx_channel == r.rx_channel && change::same(&r.now, &f.scene))
+    };
+    (p.rows.iter()).any(|r| !r.missing && !change::same(&r.now, &r.scene) && !was(r))
+}
+
 impl Scenes {
     pub fn with_standby(mut self, config: Option<Config>) -> Self {
         self.standby.config = config;
@@ -306,34 +318,43 @@ impl Scenes {
             }
             return Ok(Some(words));
         }
-        Ok((said.stuck.as_ref())
-            .filter(|(since, _)| same(&name, &c.scene) && at < *since)
-            .map(|(_, why)| format!("{:?} fell silent, not switched: {why}", c.scene)))
+        if !same(&name, &c.scene) {
+            return Ok(None);
+        }
+        Ok(match &said.stuck {
+            Some((since, why)) if at < *since => {
+                Some(format!("{:?} fell silent, not switched: {why}", c.scene))
+            }
+            _ if !said.cannot.is_empty() => Some(format!(
+                "{:?} cannot go back by itself: {}",
+                c.scene, said.cannot
+            )),
+            _ => None,
+        })
     }
 
-    /// The source of `c.scene` is silent since `since` (unix): the switch to
-    /// `c.back`, when `c.scene` is still what the receiver is meant to have
-    /// and has, and it is `still` silent. Looked at and switched under one
-    /// hold of the switch lock: a person's switch lands before it and ends
-    /// this, or after it.
+    /// The source of `c.scene` is silent: the switch to `c.back`, when the
+    /// last switch is still `under` (the one to `c.scene` the source was
+    /// heard after), the receiver has its rows and it is `still` silent.
+    /// Looked at and switched under one hold of the switch lock: a person's
+    /// switch lands before it and ends this, or after it.
     pub(super) fn go_back(
         &self,
         (store, changes, dante): (&Store, &Changes, &Shared),
         c: &Config,
         w: &Watched,
-        since: i64,
+        under: &LastSwitch,
         still: impl FnOnce() -> bool,
     ) -> Result<Went, String> {
         let _one = self.hold();
         // The lock may have been held for long: by a switch to this very
         // scene, or while the source came back.
-        match store.last_switch()? {
-            Some((name, at, _)) if same(&name, &c.scene) => {
-                if at >= since {
-                    return Ok(Went::Over("switched to again since it fell silent"));
-                }
-            }
-            _ => return Ok(Went::Over("another scene was switched to")),
+        let last = store.last_switch()?.map(|(name, at, _)| (name, at));
+        if !(last.as_ref()).is_some_and(|(name, _)| same(name, &c.scene)) {
+            return Ok(Went::Over("another scene was switched to"));
+        }
+        if last != *under {
+            return Ok(Went::Over("switched to again since it was heard"));
         }
         if !still() {
             return Ok(Went::Over("heard again"));
@@ -366,18 +387,23 @@ impl Scenes {
                 Ok(r) if r.totals.not_ok == 0 => return Ok(Went::Back),
                 Ok(r) => {
                     switched = true;
-                    format!("{} of {} rows are as it asks", r.totals.ok, r.totals.rows)
+                    let t = r.totals;
+                    format!("{} of {} channels came right", t.ok, t.rows)
                 }
-                Err(e) => words(e),
+                Err(e) => {
+                    warn!(error = %e, "standby: refused");
+                    "nothing was sent".to_owned()
+                }
             };
             warn!(back = %c.back, try_ = n, %left, "standby: not every row took");
             match self.preview(store, dante, &c.back) {
                 Ok(again) => p = again,
                 Err(e) => warn!(error = %e, "standby: not read again"),
             }
-            if switched && p.changes == 0 && p.rows.iter().all(|r| !r.missing) {
-                // They hold it; the sound is on its way.
-                return Ok(Went::Back);
+            // They hold it, or a person set one meanwhile: nothing to send.
+            let holds = p.changes == 0 && p.rows.iter().all(|r| !r.missing);
+            if holds || by_hand(&now, &p) {
+                break;
             }
         }
         Ok(if switched {
@@ -440,12 +466,10 @@ pub fn start(
 #[derive(Default)]
 struct Listening {
     looked: Option<Instant>,
-    /// The last switch as last looked at: its scene and when.
-    switched: Option<(String, i64)>,
+    /// The last switch as last looked at.
+    switched: LastSwitch,
     watched: Option<Watched>,
     watch: Watch,
-    /// When (unix) the silence now counted began.
-    since: i64,
     /// What was last said in the log, so it is said once.
     logged: String,
 }
@@ -509,9 +533,7 @@ impl Listening {
             return false;
         }
         let before = self.watch.heard();
-        if self.watch.beat(p, &w.source) == 1 {
-            self.since = unix_now();
-        }
+        self.watch.beat(p, &w.source);
         if self.watch.heard() != before {
             info!(source = %w.source, heard = !before, "standby: the source");
             self.logged.clear();
@@ -536,8 +558,8 @@ impl Listening {
         else {
             return;
         };
-        let since = self.since;
-        let went = scenes.go_back(site, c, &w, since, || {
+        let under = self.switched.clone();
+        let went = scenes.go_back(site, c, &w, &under, || {
             // What came while the lock was waited for.
             while let Ok(p) = pulses.try_recv() {
                 self.hear(&p);
