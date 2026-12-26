@@ -84,10 +84,15 @@ class Box:
         """Where a session on dev1 reads the alarms: the name alone leads to another venue's box when there is an
         address."""
         if self.address is None:
-            return f"{self.url}/ (every page shows the open alarms; the list: {self.url}/api/alarms)"
+            return f"{self.url}/ (every page shows the open alarms; the list: {self.reach('/api/alarms')})"
+        return f"{self.url}/ on the venue's network, from dev1 {self.reach('/api/alarms')}"
+
+    def reach(self, path: str) -> str:
+        """How PATH of the box is read from dev1."""
+        if self.address is None:
+            return self.url + path
         u = urllib.parse.urlsplit(self.url)
-        return (f"{self.url}/ on the venue's network, from dev1 `curl --resolve {u.hostname}:{u.port or 443}:"
-                f"{self.address} {self.url}/api/alarms`")
+        return f"`curl --resolve {u.hostname}:{u.port or 443}:{self.address} {self.url}{path}`"
 
 
 def boxes() -> dict:

@@ -1,0 +1,17 @@
+[Unit]
+Description=dcontroller rig event watch: tells every project of the rig of the venues' events and of each change of the plan (dcontroller#386)
+Documentation=https://github.com/zbynekdrlik/dcontroller
+
+[Service]
+# One look; rig-event-watch.timer starts it every minute. Only the timer is enabled.
+Type=oneshot
+# /opt/rig-live/current is the installed release of a git tag (rig/install.sh), never a checkout.
+ExecStart=/usr/bin/python3 /opt/rig-live/current/watch/rig_event_watch.py
+# A oneshot has no limit of its own: a look that hangs must not stop the next ones for good.
+TimeoutStartSec=420
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rig-event-watch
+
+NoNewPrivileges=yes

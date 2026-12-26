@@ -1,0 +1,10 @@
+[Unit]
+Description=dcontroller rig event watch, every minute (dcontroller#386)
+Documentation=https://github.com/zbynekdrlik/dcontroller
+
+[Timer]
+OnCalendar=*:*:15
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
