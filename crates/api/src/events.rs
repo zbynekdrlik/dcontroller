@@ -76,7 +76,8 @@ pub struct Events {
     pub running: Option<Event>,
     /// The first event that has not started.
     pub next: Option<Event>,
-    /// The next [`EVENT_WEEKS`] weeks, today first.
+    /// The days of the next [`EVENT_WEEKS`] weeks that have events or an
+    /// entry of their own, today first, then each later date with an entry.
     pub upcoming: Vec<EventDay>,
     pub plan: Vec<EventSlot>,
 }
@@ -235,8 +236,15 @@ pub fn event_today(plan: &[EventSlot], unix: i64) -> bool {
 pub fn events_at(plan: Vec<EventSlot>, now: i64, production: bool) -> Events {
     let today = clock::local(now).map(|t| t.date());
     let from = |d: i64| today.and_then(|t| t.checked_add(Duration::days(d)));
+    let end = from(EVENT_WEEKS * 7);
+    let mut later: Vec<Date> = (plan.iter())
+        .filter_map(|s| date_of(&s.slot))
+        .filter(|d| end.is_some_and(|e| *d >= e))
+        .collect();
+    later.sort_unstable();
     let days: Vec<EventDay> = (0..EVENT_WEEKS * 7)
         .filter_map(from)
+        .chain(later)
         .map(|d| on(&plan, d))
         .collect();
     let yesterday = from(-1).map(|d| on(&plan, d).events).unwrap_or_default();
@@ -313,7 +321,14 @@ mod tests {
         plan.push(slot("2026-12-27", &[times("14:00", "18:00", "")]));
         plan.push(slot("2027-01-03", &[]));
         plan.push(slot("2026-12-31", &[times("20:00", "01:00", "New Year")]));
+        // Later than the weeks ahead: listed all the same, in its order.
+        plan.push(slot("2027-06-20", &[times("09:00", "12:00", "")]));
+        plan.push(slot("2027-04-04", &[]));
         let e = events_at(plan.clone(), SATURDAY, false);
+        let last: Vec<&str> = (e.upcoming.iter().rev().take(3))
+            .map(|d| d.day.as_str())
+            .collect();
+        assert_eq!(last, ["2027-06-20", "2027-04-04", "2027-02-14"]);
         assert_eq!(e.next.as_ref().unwrap().start, EIGHT + 6 * 3600);
         let days: Vec<(&str, bool, usize)> = (e.upcoming.iter())
             .map(|d| (d.day.as_str(), d.own, d.events.len()))

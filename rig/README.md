@@ -88,14 +88,16 @@ It starts with `systemctl --user enable --now rig-alarm-watch.timer` after the i
 
 | What | When |
 |---|---|
-| a day of the next 14 whose events were changed, added or taken off, by itself or with its weekly plan | once it has stood 2 minutes |
-| the stop: from when to when nobody develops on the rig or installs a new version | 12 hours before the event starts (a change told so late says it itself) |
-| the event is over | once `stop` is false again: a production that takes longer keeps it back |
+| a day of the next 14 whose times are others than the projects know, by an entry of its own or by its weekly plan | once it has stood 2 minutes |
+| the stop: from when to when all development and every new version stop | 12 hours before the day's first event (a change told so late says it itself) |
+| the event is over | once `stop` has been false for 2 minutes: a production that takes longer keeps it back |
 
-- A day of the weekly plan that only comes nearer is told to nobody. A project that starts to work on the rig goes into `facts/projects.toml`.
-- One look sends one project one message, whatever it has to say. One whose session did not take it is asked again after 10 minutes, until the event is over; then it is an `ERROR` line ("was never taken by").
-- The pace is the one of all watches (`~/.local/state/rig-watch/pace.json`), the state `~/.local/state/rig-event-watch/state.json`, written before the first send and after each one taken. A lost state tells the coming stop and the days with an entry of their own once more.
-- A venue whose dcontroller has no plan (an older version, HTTP 404) or does not answer is a line in the journal, no error.
+- Told by the plan as the projects know it, which the state keeps: a click taken back, another name, and a day of the weekly plan that only comes nearer are told to nobody; a venue that is silent when a stop is due has it told all the same; one silent for 2 hours after an event has no end told.
+- A production outside any event (a trial) is no event: nobody is told of its end. Two venues whose events end together are one message; while one still runs, the other's end says that the stop holds.
+- A project that starts to work on the rig goes into `facts/projects.toml`.
+- One look sends one project one message, whatever it has to say. One without a session is asked again after 10 minutes, one that may have taken it (a hung session) after an hour. What a project did not take in its time is a line in the journal ("not taken by").
+- The pace is the one of all watches (`~/.local/state/rig-watch/pace.json`), its last try is left to an alarm that starts. The state is `~/.local/state/rig-event-watch/state.json`, written before the first send and after each one taken. A lost state tells the stop that is due and the days with other times than their weekday's once more.
+- A venue whose dcontroller has no plan (an older version, HTTP 404) or does not answer is a line in the journal, no error; another HTTP error is one.
 
 It starts with `systemctl --user enable --now rig-event-watch.timer` after the install.
 

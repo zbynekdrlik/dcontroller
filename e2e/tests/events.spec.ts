@@ -37,11 +37,11 @@ test("the plan of events: every Sunday, one moved, one taken off and given back,
     await nav(page, "events");
     await expect(page).toHaveURL(/#events$/);
     await expect(page.locator(".page-head h1")).toHaveText("Events");
-    await expect(page.getByTestId("events-next")).toHaveText("No event in the next 8 weeks");
+    await expect(page.getByTestId("events-next")).toHaveText("No event planned");
     await expect(page.getByTestId("events-none")).toBeVisible();
     await expect(page.getByTestId("events-day")).toHaveCount(0);
 
-    // Every Sunday. What is typed stays through a read of the plan.
+    // Every Sunday.
     await page.locator('[data-testid="events-weekday"][data-value="sunday"]').click();
     const edit = page.getByTestId("events-edit");
     await expect(edit).toHaveAttribute("data-day", "sunday");
@@ -79,6 +79,11 @@ test("the plan of events: every Sunday, one moved, one taken off and given back,
     await expect(day(second).getByTestId("events-times")).toHaveText("10:00–13:30 Sunday service");
     await expect(day(second)).toHaveAttribute("data-own", "true");
 
+    // What is being edited stays while another day is changed; opened
+    // again it shows the day's own times, not those typed before.
+    await day(second).getByTestId("events-change").click();
+    await edit.getByTestId("events-from").fill("11:11");
+
     // The next one is taken off, and given back.
     page.once("dialog", (d) => void d.accept());
     await day(third).getByTestId("events-off").click();
@@ -88,6 +93,20 @@ test("the plan of events: every Sunday, one moved, one taken off and given back,
     await day(third).getByTestId("events-back").click();
     await expect(day(third).getByTestId("events-times")).toHaveText("08:00–13:30 Sunday service");
     await expect(day(third).getByTestId("events-back")).toHaveCount(0);
+
+    await expect(edit).toHaveAttribute("data-day", second);
+    await expect(edit.getByTestId("events-from")).toHaveValue("11:11");
+    await day(second).getByTestId("events-change").click();
+    await expect(edit.getByTestId("events-from")).toHaveValue("10:00");
+
+    // A day far ahead is listed, and opens with its events when picked.
+    const far = new Date(Date.parse(`${second}T12:00:00Z`) + 200 * 86_400_000).toISOString().slice(0, 10);
+    expect((await put(page, far, [{ from: "09:00", to: "12:00", name: "far" }])).status()).toBe(200);
+    await page.getByTestId("events-date").fill(second);
+    await page.getByTestId("events-cancel").click();
+    await expect(edit).toHaveCount(0);
+    await page.getByTestId("events-date").fill(second);
+    await expect(edit.getByTestId("events-from")).toHaveValue("10:00");
 
     // Another day, by its date, with two events.
     const other = new Date(Date.parse(`${second}T12:00:00Z`) + 3 * 86_400_000).toISOString().slice(0, 10);
@@ -101,7 +120,11 @@ test("the plan of events: every Sunday, one moved, one taken off and given back,
     page.once("dialog", (d) => void d.accept());
     await edit.getByTestId("events-save").click();
     await expect(day(other).getByTestId("events-times")).toHaveText("08:00–13:00, 18:00–01:00");
-    await expect(days).toHaveCount(9);
+    await expect(days).toHaveCount(10);
+    await expect(day(far).getByTestId("events-times")).toHaveText("09:00–12:00 far");
+    page.once("dialog", (d) => void d.accept());
+    await day(far).getByTestId("events-back").click();
+    await expect(day(far)).toHaveCount(0);
 
     // A refusal says why and keeps the editor (the answer is a 400, which
     // the browser logs itself: asked of the server alone).
@@ -110,7 +133,9 @@ test("the plan of events: every Sunday, one moved, one taken off and given back,
 
     const mine = newEntries(before, await changes(page)).filter((e) => e.kind === "event");
     expect(mine.map((e) => [e.rx_label, e.name_before, e.name_after, e.ok])).toEqual([
+      [far, "09:00–12:00 far", "as every week", true],
       [other, "as every week", "08:00–13:00, 18:00–01:00", true],
+      [far, "as every week", "09:00–12:00 far", true],
       [third, "no event", "as every week", true],
       [third, "as every week", "no event", true],
       [second, "as every week", "10:00–13:30 Sunday service", true],

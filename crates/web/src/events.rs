@@ -23,7 +23,7 @@ use crate::pages;
 pub const POLL: std::time::Duration = std::time::Duration::from_secs(30);
 
 const STOP_HOVER: &str = "From the start of an event to its end no project develops on the rig or installs a new version.";
-const DAYS_HOVER: &str = "The next eight weeks: the weekly plan and what was changed for one day.";
+const DAYS_HOVER: &str = "The next eight weeks, and every later day with a change of its own.";
 const WEEKLY_HOVER: &str = "What is on every such weekday unless the day has a change of its own.";
 const BACK_HOVER: &str = "Takes this day's own change away: the weekly plan holds again.";
 
@@ -32,6 +32,9 @@ const BACK_HOVER: &str = "Takes this day's own change away: the weekly plan hold
 struct Draft {
     slot: String,
     events: Vec<EventTimes>,
+    /// Which opening of the editor it is: one opened again shows its own
+    /// times, never those typed before.
+    opened: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +45,28 @@ pub struct EvCtl {
     note: RwSignal<Option<(bool, String)>>,
     busy: RwSignal<bool>,
     turns: StoredValue<pages::Turns>,
+    opened: StoredValue<u32>,
+}
+
+impl EvCtl {
+    /// Something is being edited or stored: the page is not loaded again.
+    pub fn editing(&self) -> bool {
+        self.busy.get_untracked() || self.draft.with_untracked(Option::is_some)
+    }
+
+    /// Opens the editor on `slot` with its events, one blank when it has none.
+    fn open(&self, slot: String, mut events: Vec<EventTimes>) {
+        if events.is_empty() {
+            events.push(blank());
+        }
+        self.opened.update_value(|n| *n += 1);
+        self.note.set(None);
+        self.draft.set(Some(Draft {
+            slot,
+            events,
+            opened: self.opened.get_value(),
+        }));
+    }
 }
 
 /// `2026-12-27` as `Sun 27.12.2026`; a weekday's word as `Every Sunday`.
@@ -79,7 +104,7 @@ fn head_words(e: &Events) -> (String, String) {
         (Some(r), ..) => (format!("Runs until {}", r.times.to), says(r)),
         (None, true, _) => ("Production runs".to_owned(), String::new()),
         (None, false, Some(n)) => (says(n), wait_words(n.start - e.now)),
-        (None, false, None) => ("No event in the next 8 weeks".to_owned(), String::new()),
+        (None, false, None) => ("No event planned".to_owned(), String::new()),
     }
 }
 
@@ -110,6 +135,7 @@ pub fn provide(shown: impl Fn() -> bool + 'static) -> EvCtl {
         note: RwSignal::new(None),
         busy: RwSignal::new(false),
         turns: StoredValue::new(pages::Turns::default()),
+        opened: StoredValue::new(0),
     };
     provide_context(c);
     let _ = set_interval_with_handle(
@@ -147,9 +173,6 @@ fn set(c: EvCtl, req: EventSet) {
     {
         return;
     }
-    let Some(n) = c.turns.try_update_value(pages::Turns::start) else {
-        return;
-    };
     c.busy.set(true);
     c.note.set(None);
     spawn_local(async move {
@@ -160,8 +183,17 @@ fn set(c: EvCtl, req: EventSet) {
                 let said = question(&req);
                 c.note
                     .set(Some((true, said.trim_end_matches('?').to_owned())));
-                c.draft.set(None);
-                if c.turns.try_update_value(|x| x.take(n)).unwrap_or(false) {
+                // Another day that is being edited stays open.
+                if (c.draft).with_untracked(|d| d.as_ref().is_some_and(|d| d.slot == req.slot)) {
+                    c.draft.set(None);
+                }
+                // Newer than any read still under way, which may be of the
+                // plan before it.
+                let newest = |x: &mut pages::Turns| {
+                    let n = x.start();
+                    x.take(n)
+                };
+                if c.turns.try_update_value(newest).is_some() {
                     c.data.set(Some(Ok(plan)));
                 }
             }
@@ -244,14 +276,8 @@ fn day_view(c: EvCtl, d: EventDay) -> impl IntoView {
     };
     let slot = StoredValue::new(d.day.clone());
     let edit = {
-        let times = if none { vec![blank()] } else { times.clone() };
-        move |_| {
-            c.note.set(None);
-            c.draft.set(Some(Draft {
-                slot: slot.get_value(),
-                events: times.clone(),
-            }));
-        }
+        let times = times.clone();
+        move |_| c.open(slot.get_value(), times.clone())
     };
     let ask = move |events| {
         set(
@@ -292,10 +318,7 @@ fn weekly_view(c: EvCtl, plan: &[EventSlot]) -> impl IntoView + use<> {
         .into_iter()
         .map(|(slot, times)| {
             let (words, name) = (event_words(&times), slot_words(&slot));
-            let draft = Draft {
-                slot: slot.clone(),
-                events: if times.is_empty() { vec![blank()] } else { times },
-            };
+            let draft = (slot.clone(), times);
             let off = EventSet {
                 slot: slot.clone(),
                 events: None,
@@ -306,7 +329,7 @@ fn weekly_view(c: EvCtl, plan: &[EventSlot]) -> impl IntoView + use<> {
                     <span class="ev-times" data-testid="events-times">{words}</span>
                     <span class="ev-acts">
                         <button class="act" data-testid="events-change"
-                            on:click=move |_| { c.note.set(None); c.draft.set(Some(draft.clone())); }>"Change…"</button>
+                            on:click=move |_| c.open(draft.0.clone(), draft.1.clone())>"Change…"</button>
                         <button class="act" data-testid="events-off" disabled=move || c.busy.get()
                             on:click=move |_| set(c, off.clone())>"No event…"</button>
                     </span>
@@ -326,13 +349,19 @@ fn AddDay() -> impl IntoView {
     let c = expect_context::<EvCtl>();
     let pick = move |ev| {
         let day = event_target_value(&ev);
-        if date_of(&day).is_some() {
-            c.note.set(None);
-            c.draft.set(Some(Draft {
-                slot: day,
-                events: vec![blank()],
-            }));
+        // A year being typed goes through 0002, 0020 and 0202.
+        if date_of(&day).is_none_or(|d| d.year() < 2000) {
+            return;
         }
+        // Empty again, so that the same day can be picked once more.
+        event_target::<web_sys::HtmlInputElement>(&ev).set_value("");
+        // A day that has events opens with them.
+        let events = c.data.with_untracked(|d| {
+            let plan = d.as_ref().and_then(|r| r.as_ref().ok())?;
+            let day = plan.upcoming.iter().find(|d| d.day == day)?;
+            Some(day.events.iter().map(|e| e.times.clone()).collect())
+        });
+        c.open(day, events.unwrap_or_default());
     };
     view! {
         <label class="ev-add">"Another day"
@@ -344,33 +373,28 @@ fn AddDay() -> impl IntoView {
 #[component]
 fn AddWeekday() -> impl IntoView {
     let c = expect_context::<EvCtl>();
-    let open = move |w: &'static str| {
-        c.note.set(None);
-        c.draft.set(Some(Draft {
-            slot: w.to_owned(),
-            events: vec![blank()],
-        }));
-    };
     view! {
         <span class="seg-group">
             {weekday_words().into_iter().map(|w| view! {
                 <button class="seg" data-testid="events-weekday" data-value=w
                     disabled=move || c.data.with(|d| matches!(d, Some(Ok(e)) if slot_events(&e.plan, w).is_some()))
-                    on:click=move |_| open(w)>{w[..3].to_owned()}</button>
+                    on:click=move |_| c.open(w.to_owned(), Vec::new())>{w[..3].to_owned()}</button>
             }).collect_view()}
         </span>
     }
 }
 
 /// The slot being changed: its events' times and names. It is built again
-/// only when another slot or number of events is opened, never by typing.
+/// only when the editor is opened or its number of events changes, never by
+/// typing.
 #[component]
 fn Editor(on_dates: bool) -> impl IntoView {
     let c = expect_context::<EvCtl>();
     let shape = Memo::new(move |_| {
         c.draft.with(|d| {
             let d = d.as_ref()?;
-            (date_of(&d.slot).is_some() == on_dates).then(|| (d.slot.clone(), d.events.len()))
+            (date_of(&d.slot).is_some() == on_dates)
+                .then(|| (d.slot.clone(), d.events.len(), d.opened))
         })
     });
     let put = move |i: usize, f: &dyn Fn(&mut EventTimes)| {
@@ -387,7 +411,7 @@ fn Editor(on_dates: bool) -> impl IntoView {
         })
     };
     move || {
-        shape.get().map(|(slot, n)| {
+        shape.get().map(|(slot, n, _)| {
             let lines = (0..n)
                 .map(|i| {
                     view! {
@@ -483,9 +507,6 @@ mod tests {
             ("Runs until 13:00".to_owned(), next.to_owned())
         );
         assert_eq!(at(plan(), 1_798_372_800, true).0, "Production runs");
-        assert_eq!(
-            at(vec![], 1_798_320_420, false).0,
-            "No event in the next 8 weeks"
-        );
+        assert_eq!(at(vec![], 1_798_320_420, false).0, "No event planned");
     }
 }

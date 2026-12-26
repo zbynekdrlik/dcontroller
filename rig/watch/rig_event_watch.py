@@ -5,15 +5,16 @@ Read-only for the venues: it only GETs `/api/events` of their dcontroller.
 
 What is told, when and in which words is decided in rig_event_watch_decision.py; the venues are read the way the alarm
 watch reads them, sending and the pace shared by all watches are rig_watch_common.py. One look sends one project one
-message. A project whose session did not take it is asked again after 10 minutes, until the event is over.
+message, and leaves the last try of the shared pace to an alarm that starts. A project with no session is asked again
+after 10 minutes, one that may have taken it (a hung session) after an hour, one the pace held back in the next look.
 
 The state is written before the first send and after each one taken: a look killed in a send may tell that once more.
 
 A venue whose dcontroller has no plan yet (an older version answers 404) is a line in the journal. One that does not
-answer, too: that a box is silent is the alarm watch's to say.
+answer, too: that a box is silent is the alarm watch's to say, and its stop is told by the plan last read.
 
-Exit 1, with one ERROR line per cause, when the projects or the venues cannot be read, the state cannot be written, an
-answer is no plan, or something was never taken by a project.
+Exit 1, with one ERROR line per cause, when the projects or the venues cannot be read, the state cannot be written, or an
+answer is an error or no plan.
 
 Environment (the defaults are dev1's; the tests set their own):
   RIG_ALARM_WATCH_VENUES     the venues, default this release's facts/venues.toml
@@ -65,8 +66,11 @@ def read(name: str, box: alarms.Box, state: decision.State, now: int) -> bool:
     try:
         doc = box.get("/api/events")
     except urllib.error.HTTPError as exc:
-        print(f"{name}: no plan of events there: HTTP {exc.code}", flush=True)
-        return True
+        if exc.code == 404:
+            print(f"{name}: no plan of events there (HTTP 404)", flush=True)
+            return True
+        common.fail(f"{name}: its /api/events answers HTTP {exc.code}")
+        return False
     except alarms.NOT_READ as exc:
         print(f"{name}: not read: {type(exc).__name__}: {exc}", flush=True)
         return True
@@ -89,18 +93,19 @@ def main() -> int:
     ok = all([read(name, box, state, now) for name, box in rig.items()])
     links = [f"{name.upper()} {box.reach('/api/events')}" for name, box in rig.items()]
     until = time.monotonic() + SEND_BUDGET_S
+    decision.tell(state, list(rig), now)
     try:
         for line in decision.forget(state, names, now):
-            common.fail(line)
-            ok = False
+            print(line, flush=True)
         common.write_state(path, decision.stored(state))
         for project, things in decision.due(state, names, now).items():
             if time.monotonic() >= until:
                 print("no time left in this look, the next one goes on", flush=True)
                 break
             ids = ", ".join(t.id for t in things)
-            if why := common.send(project, decision.message(things, links)):
-                state.tried[project] = now
+            if why := common.send(project, decision.message(things, links), over=True):
+                if why != common.KEPT:
+                    decision.refused(state, project, why, now)
                 print(f"{project} did not take {ids}: {why}", flush=True)
             else:
                 decision.taken(state, project, things)

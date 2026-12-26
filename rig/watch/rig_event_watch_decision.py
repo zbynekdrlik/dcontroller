@@ -2,66 +2,72 @@
 """dcontroller#386 -- what the rig's projects are told of the venues' events, in which words and when. Pure: no clock, no
 file, no network; rig_event_watch.py reads the plans and sends.
 
-Of each venue's plan (`GET /api/events`) every project is told once:
-  a change    a day of the next AHEAD_D days that got an event of its own, another time or none, or whose weekly plan
-              changed, once it has stood SETTLE_S (three clicks are one message). A day of the weekly plan that only
-              comes nearer is no change.
-  the stop    LEAD_S before an event starts: from when to when nobody develops on the rig or installs a new version.
-              A change told so late says it itself.
-  the end     once an event ran and `stop` is false again (the plan says stop while the production still runs).
-What nobody took in time is dropped: a change and a stop at the event's end, an end after OVER_S."""
+A venue's `days` are the next AHEAD_D days as the projects know them; everything is told by them, not by the last answer:
+  a change    a day whose times are others in the venue's plan (`GET /api/events`) for SETTLE_S: clicks that are taken
+              back are told to nobody, several are one message. A day that comes into reach is known by its weekday, so
+              only an entry of its own that differs is a change; another name is none.
+  the stop    LEAD_S before a day's first event: from when to when the work stops. A change told so late says it itself;
+              one told earlier does not, the stop still comes. The times are kept, so a venue that is silent then is no
+              reason to tell nobody.
+  the end     once an event of the plan ran and the venue has said `stop: false` for SETTLE_S: a production that takes
+              longer keeps it back, one outside any event (a trial) tells nobody anything. A venue that is silent for
+              OVER_S after the event has no end told: it would come hours or days late. Two venues that end together are
+              one message.
+What a project did not take in its time is a line in the journal: without a session it does no work either."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+TZ = ZoneInfo("Europe/Bratislava")
 AHEAD_D = 14
 SETTLE_S = 120
 LEAD_S = 12 * 3600
 OVER_S = 2 * 3600
-RETRY_S = 600  # a project whose session did not take it is asked again after this long
-RULE = "no development on the rig and no new version"
+RETRY_S = 600     # no session took it
+UNSURE_S = 3600   # it may have been taken (a hung session has the text and never says so)
+RULE = "all development and every new version stop"
+NONE = "no event"
 
 
 @dataclass
 class Thing:
-    id: str
+    id: str                                    # `<change|stop|over> <venue> <day> ...`
     line: str
     until: int                                 # told no more from then on
-    told: list = field(default_factory=list)   # the projects that took it
+    told: list = field(default_factory=list)   # the projects that took it; "*": a change of the day says it
 
 
 @dataclass
 class Venue:
-    seen: dict = field(default_factory=dict)      # day -> its events in words, as told or taken as known
-    pending: dict = field(default_factory=dict)   # day -> [its new words, since when they stand]
-    stopped: str = ""                             # what stops the work now, in words; "" when nothing does
+    days: dict = field(default_factory=dict)      # day -> {times, events: [[start, end, words]]}
+    pending: dict = field(default_factory=dict)   # day -> [its other times, since when]
+    run: list = field(default_factory=list)       # the event that runs, or ran last with no end told: [words, end]
+    stop_at: int = 0                              # when the venue last said `stop: true`
+    clear: int = 0                                # since when it says `stop: false`, 0 while it does not
 
 
 @dataclass
 class State:
     venues: dict = field(default_factory=dict)
     things: list = field(default_factory=list)
-    tried: dict = field(default_factory=dict)     # project -> when it did not take a message
+    later: dict = field(default_factory=dict)     # project -> not asked again before then
 
 
 def restore(raw: dict) -> State:
-    """Raises KeyError, TypeError or AttributeError when RAW is no state of this watch."""
-    venues = {str(n): Venue(dict(v["seen"]), {d: [str(p[0]), int(p[1])] for d, p in v["pending"].items()},
-                            str(v["stopped"])) for n, v in raw["venues"].items()}
+    """Raises KeyError, TypeError, ValueError or AttributeError when RAW is no state of this watch."""
+    venues = {str(n): Venue({str(d): {"times": str(r["times"]), "events": [[int(a), int(z), str(w)] for a, z, w in r["events"]]}
+                             for d, r in v["days"].items() if date.fromisoformat(d)},
+                            {str(d): [str(times), int(since)] for d, (times, since) in v["pending"].items()},
+                            [str(v["run"][0]), int(v["run"][1])] if v["run"] else [], int(v["stop_at"]), int(v["clear"]))
+              for n, v in raw["venues"].items()}
     things = [Thing(str(t["id"]), str(t["line"]), int(t["until"]), [str(p) for p in t["told"]]) for t in raw["things"]]
-    return State(venues, things, {str(p): int(t) for p, t in raw["tried"].items()})
+    return State(venues, things, {str(p): int(t) for p, t in raw["later"].items()})
 
 
 def stored(s: State) -> dict:
     return asdict(s)
-
-
-def words(events: list) -> str:
-    """A day's events: `08:00–13:00 Sunday service`."""
-    each = (f"{e['from']}–{e['to']} {e.get('name') or ''}".strip() for e in events)
-    return ", ".join(each) or "no event"
 
 
 def day_words(day: str) -> str:
@@ -69,70 +75,122 @@ def day_words(day: str) -> str:
     return f"{d:%a} {d.day}.{d.month}.{d.year}"
 
 
+def _record(events: list, spans: list) -> dict:
+    """A day's events: their times, which decide, and of each from when to when it is and its words, which are told."""
+    times = [f"{e['from']}–{e['to']}" for e in events]
+    return {"times": ", ".join(times) or NONE,
+            "events": [[a, z, f"{t} {e.get('name') or ''}".strip()] for (a, z), t, e in zip(spans, times, events)]}
+
+
+def words(record: dict) -> str:
+    return ", ".join(w for _, _, w in record["events"]) or NONE
+
+
+def _weekly(events: list, day: date) -> dict:
+    """What DAY has by its weekday's entry."""
+    def at(d: date, clock: str) -> int:
+        return int(datetime.fromisoformat(f"{d.isoformat()}T{clock}").replace(tzinfo=TZ).timestamp())
+    return _record(events, [[at(day, e["from"]), at(day + timedelta(days=e["to"] <= e["from"]), e["to"])] for e in events])
+
+
 def look(name: str, s: State, doc: dict, now: int) -> str:
     """One answer of a venue's plan into the state; -> the journal's line. Raises KeyError, TypeError, ValueError or
     AttributeError when DOC is no plan, before the state is touched."""
-    days = {d["day"]: (words(d["events"]), bool(d["own"]), max((int(e["end"]) for e in d["events"]), default=0))
+    plan = {d["day"]: _record(d["events"], [[int(e["start"]), int(e["end"])] for e in d["events"]])
             for d in doc["upcoming"]}
-    starts = [(int(e["start"]), int(e["end"]), d["day"], words([e])) for d in doc["upcoming"] for e in d["events"]]
-    today = datetime.fromtimestamp(now, ZoneInfo("Europe/Bratislava")).date()
-    stop, running = doc["stop"] is True, doc["running"]
-    runs = f"{day_words(running['day'])} {words([running])}" if running else "a production"
+    slots, stop = {p["slot"]: p["events"] for p in doc["plan"]}, doc["stop"] is True
+    today = datetime.fromtimestamp(int(doc["now"]), TZ).date()  # the venue's own: its answer begins with that day
+    reach = [today + timedelta(days=n) for n in range(AHEAD_D)]
+    runs = doc["running"] and (doc["running"]["day"],
+                               _record([doc["running"]], [[int(doc["running"]["start"]), int(doc["running"]["end"])]]))
+    weekly = {d: _weekly(slots.get(f"{d:%A}".lower(), []), d) for d in reach}
     v = s.venues.setdefault(name, Venue())
-    here = name.upper()
-    ahead = {day for day in {*days, *v.seen} if 0 <= (date.fromisoformat(day) - today).days < AHEAD_D}
-    v.seen = {day: w for day, w in v.seen.items() if day in ahead}
-    v.pending = {day: p for day, p in v.pending.items() if day in ahead}
-    changed = []
-    for day in sorted(ahead):
-        new, own, end = days.get(day, ("no event", False, 0))
-        old = v.seen.get(day)
-        if old is None and not own:
-            v.seen[day] = new
-        elif new == old:
+    if runs and runs[0] < today.isoformat():  # yesterday's, over midnight: the answer's days no longer have it
+        v.days.setdefault(*runs)
+    for d in reach:
+        day = d.isoformat()
+        new, old = plan.get(day) or _record([], []), v.days.setdefault(day, weekly[d])
+        ahead = any(end > now for _, end, _ in old["events"] + new["events"])
+        if new["times"] == old["times"] or not ahead:
             v.pending.pop(day, None)
-        elif v.pending.get(day, [None])[0] != new:
-            v.pending[day] = [new, now]
+            v.days[day] = new
+        elif v.pending.get(day, [""])[0] != new["times"]:
+            v.pending[day] = [new["times"], now]
         elif now - v.pending[day][1] >= SETTLE_S:
             del v.pending[day]
-            v.seen[day] = new
-            changed.append(day)
-            was = f", it was {old}" if old else ""
-            line = f"{here}, {day_words(day)}: the plan changed to {new}{was}."
-            if new != "no event":
-                line += f" In that time {RULE}."
-            # An earlier change of that day nobody needs any more.
-            s.things = [t for t in s.things if not t.id.startswith(f"change {name} {day} ")]
-            _add(s, Thing(f"change {name} {day} {now}", line,
-                          end or now + ((date.fromisoformat(day) - today).days + 1) * 86400))
-    s.things = [t for t in s.things if not t.id.startswith(f"stop {name} ")
-                or t.id in {f"stop {name} {start}" for start, *_ in starts}]
-    for start, end, day, w in starts:
-        thing = Thing(f"stop {name} {start}", f"{here}, {day_words(day)} {w}: from its start to its end {RULE}. Finish "
-                      "and check before it, or go on after it.", end)
-        if start - LEAD_S <= now < end and day not in v.pending:
-            if day in changed or any(t.id.startswith(f"change {name} {day} ") for t in s.things):
-                thing.told = ["*"]  # the change says it
-            _add(s, thing)
+            v.days[day] = new
+            _change(name, s, day, old, new, now)
     if stop:
-        v.stopped = v.stopped or runs
-    elif v.stopped:
-        _add(s, Thing(f"over {name} {now}", f"{here}: the event is over ({v.stopped}). Work on the rig may go on.",
-                      now + OVER_S))
-        v.stopped = ""
-    return f"{name}: {'stop: ' + runs if stop else 'no event now'}; {len(starts)} ahead; pending {len(v.pending)}"
+        v.stop_at, v.clear = now, 0
+    else:
+        v.clear = v.clear or now
+    return f"{name}: {'stop' if stop else 'no stop'}; {sum(r['times'] != NONE for r in v.days.values())} days with " \
+           f"events known; pending {len(v.pending)}"
 
 
-def _add(s: State, thing: Thing) -> None:
-    if all(t.id != thing.id for t in s.things):
-        s.things.append(thing)
+def _change(name: str, s: State, day: str, old: dict, new: dict, now: int) -> None:
+    # What was to be told of the day as it was is told to nobody any more.
+    s.things = [t for t in s.things if t.id.split()[:3] not in (["change", name, day], ["stop", name, day])]
+    line = f"{name.upper()}, {day_words(day)}: the plan changed to {words(new)}, it was {words(old)}."
+    until = max(end for _, end, _ in old["events"] + new["events"])
+    if new["events"]:
+        line += f" In that time {RULE}."
+        lead = min(start for start, _, _ in new["events"]) - LEAD_S
+        if now >= lead:
+            s.things.append(Thing(_stop_id(name, day, new), "", until, ["*"]))
+        else:
+            until = lead  # from then on the stop says it
+    s.things.append(Thing(f"change {name} {day} {now}", line, until))
+
+
+def _stop_id(name: str, day: str, record: dict) -> str:
+    return f"stop {name} {day} {record['times']}"
+
+
+def tell(s: State, venues: list, now: int) -> None:
+    """The stops and the ends that are due, of the VENUES answering or not; what is long past goes."""
+    s.venues = {name: v for name, v in s.venues.items() if name in venues}
+    yesterday = (datetime.fromtimestamp(now, TZ).date() - timedelta(days=1)).isoformat()
+    over, ending = [], False
+    for name, v in s.venues.items():
+        v.days = {d: r for d, r in v.days.items() if d >= yesterday or any(end > now for _, end, _ in r["events"])}
+        v.pending = {d: p for d, p in v.pending.items() if d in v.days}
+        for day, r in sorted(v.days.items()):
+            v.run = next(([f"{day_words(day)} {w}", end] for start, end, w in r["events"] if start <= now < end), v.run)
+            settling = day in v.pending and now - v.pending[day][1] < 2 * SETTLE_S  # a silent venue settles nothing
+            if not r["events"] or settling:
+                continue
+            first, last = min(a for a, _, _ in r["events"]), max(z for _, z, _ in r["events"])
+            stop = _stop_id(name, day, r)
+            if first - LEAD_S <= now < last and all(t.id != stop for t in s.things):
+                s.things.append(Thing(stop, f"{name.upper()}, {day_words(day)} {words(r)}: in that time {RULE}. Finish "
+                                      "and check before it, or go on after it.", last))
+        runs = any(start <= now < end for r in v.days.values() for start, end, _ in r["events"])
+        if v.run and not runs and now >= max(v.run[1], v.stop_at) + OVER_S:
+            v.run = []
+        elif v.run and not runs and v.clear:
+            over.append(name)
+            ending = ending or now - v.clear < SETTLE_S
+    if ending:  # two venues that end together are one message
+        return
+    ended = [(name, s.venues[name].run[0]) for name in over]
+    for name in over:
+        s.venues[name].run = []
+    still = [f"{name.upper()}'s runs on" for name, v in s.venues.items() if v.run]
+    for name, was in ended:
+        coming = [(start, f"{n.upper()} {day_words(day)} {w}") for n, v in s.venues.items()
+                  for day, r in v.days.items() for start, _, w in r["events"] if now < start <= now + LEAD_S]
+        then = f"{', '.join(still)}: the stop holds" if still else "Work may go on"
+        if coming and not still:
+            then += f" until the next: {min(coming)[1]}"
+        s.things.append(Thing(f"over {name} {now}", f"{name.upper()}: the event is over ({was}). {then}.", now + OVER_S))
 
 
 def due(s: State, projects: list, now: int) -> dict:
-    """{project: the things it has not been told}, without those that did not take one within RETRY_S."""
+    """{project: the things it has not been told}, without those that are not to be asked yet."""
     out = {}
     for p in projects:
-        if now - s.tried.get(p, 0) < RETRY_S:
+        if now < s.later.get(p, 0):
             continue
         if left := [t for t in s.things if now < t.until and p not in t.told and "*" not in t.told]:
             out[p] = left
@@ -140,9 +198,15 @@ def due(s: State, projects: list, now: int) -> dict:
 
 
 def taken(s: State, project: str, things: list) -> None:
-    s.tried.pop(project, None)
+    s.later.pop(project, None)
     for t in things:
         t.told.append(project)
+
+
+def refused(s: State, project: str, why: str, now: int) -> None:
+    """WHY nobody took it decides when PROJECT is asked again. One not asked at all (the shared pace) is no call here."""
+    nobody = "no live session" in why or "not linked" in why
+    s.later[project] = now + (RETRY_S if nobody else UNSURE_S)
 
 
 def forget(s: State, projects: list, now: int) -> list:
@@ -152,9 +216,9 @@ def forget(s: State, projects: list, now: int) -> list:
     for t in s.things:
         missed = [] if "*" in t.told else [p for p in projects if p not in t.told]
         if now >= t.until and missed:
-            lines.append(f"{t.id} was never taken by {', '.join(missed)}")
+            lines.append(f"{t.id}: not taken by {', '.join(missed)}")
     s.things = [t for t in s.things if now < t.until]
-    s.tried = {p: at for p, at in s.tried.items() if now - at < RETRY_S}
+    s.later = {p: at for p, at in s.later.items() if now < at}
     return lines
 
 
