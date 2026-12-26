@@ -551,30 +551,25 @@ pub fn MapPage() -> impl IntoView {
             placed.with(|p| map::svg_with(g, p, chosen.as_ref(), &show))
         })
     };
-    // One click rule for every kind of box and line (#213): a click
-    // chooses what it is on (a line, its label, a box of any kind); the
-    // same thing again, or a click beside, lets go. The page never scrolls
-    // for it.
-    let click = move |ev: leptos::ev::MouseEvent| {
-        let Some(target) = ev
-            .target()
-            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-        else {
-            return;
-        };
-        // A service's page opens in a tab of its own and chooses nothing.
-        if target.closest("svg.map a").ok().flatten().is_some() {
-            return;
-        }
-        let picked = target
-            .closest("svg.map g.node, svg.map [data-edge]")
+    // What an element of the drawing is: the box or line it is part of.
+    let mark_at = |el: &web_sys::Element| {
+        el.closest("svg.map g.node, svg.map [data-edge]")
             .ok()
             .flatten()
             .and_then(|el| {
                 el.get_attribute("data-sel")
                     .or_else(|| el.get_attribute("data-edge"))
             })
-            .and_then(|hash| map::Sel::from_hash(&hash));
+            .and_then(|hash| map::Sel::from_hash(&hash))
+    };
+    let element = |t: Option<web_sys::EventTarget>| t?.dyn_into::<web_sys::Element>().ok();
+    // A service's page opens in a tab of its own and chooses nothing.
+    let on_page = |el: &web_sys::Element| el.closest("svg.map a").ok().flatten().is_some();
+    // One click rule for every kind of box and line (#213): a click
+    // chooses what it is on (a line, its label, a box of any kind); the
+    // same thing again, or a click beside, lets go. The page never scrolls
+    // for it.
+    let choose = move |picked: Option<map::Sel>| {
         let now = m.chosen.get_untracked();
         let hash = match picked {
             Some(p) if now.as_ref().is_some_and(|c| c.same(&p)) => "#map".to_owned(),
@@ -583,6 +578,31 @@ pub fn MapPage() -> impl IntoView {
         };
         if window().location().hash().unwrap_or_default() != hash {
             let _ = window().location().set_hash(&hash);
+        }
+    };
+    let click = move |ev: leptos::ev::MouseEvent| {
+        if let Some(target) = element(ev.target()).filter(|t| !on_page(t)) {
+            choose(mark_at(&target));
+        }
+    };
+    // A read can replace the drawing while the button is down: the browser
+    // makes no click of a press whose element is gone, so the release is it
+    // (not of a drag, `drag.rs`, nor on a page's link).
+    let pressed = StoredValue::new_local(None::<(web_sys::Element, Option<map::Sel>, [i32; 2])>);
+    let press = move |ev: leptos::ev::PointerEvent| {
+        let on = element(ev.target()).filter(|t| ev.button() == 0 && !on_page(t));
+        pressed.set_value(on.map(|t| {
+            let sel = mark_at(&t);
+            (t, sel, [ev.client_x(), ev.client_y()])
+        }));
+    };
+    let release = move |ev: leptos::ev::PointerEvent| {
+        let Some((el, sel, [x, y])) = pressed.try_update_value(Option::take).flatten() else {
+            return;
+        };
+        let moved = f64::from(ev.client_x() - x).hypot(f64::from(ev.client_y() - y));
+        if !el.is_connected() && moved < crate::drag::STARTS_PX {
+            choose(sel);
         }
     };
     // Pointing at a box brings its connections forward, with their labels
@@ -848,6 +868,7 @@ pub fn MapPage() -> impl IntoView {
         <section class="panel" data-testid="map-panel"
             style=move || if m.view.get() == MapView::Schema { "" } else { "display:none" }>
             <div class="map-wrap" data-testid="map" data-use="1" data-drag="1" node_ref=map_ref on:click=click
+                on:pointerdown=press on:pointerup=release
                 on:pointerover=move |ev| point(&ev, ev.target())
                 on:pointerout=move |ev| point(&ev, ev.related_target())
                 on:pointerleave=move |ev| point(&ev, None)

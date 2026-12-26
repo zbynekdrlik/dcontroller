@@ -16,7 +16,13 @@ use std::time::Duration;
 use serde::Deserialize;
 use tracing::{info, warn};
 
-use crate::tls::http_client::HttpClient;
+use axum::http::{Request, StatusCode, Uri, header};
+use bytes::Bytes;
+use http_body_util::Full;
+use wstack_https::http::{self, Http};
+
+/// How long one exchange (the request and the whole answer) may take.
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How often the pin files are read.
 const EVERY: Duration = Duration::from_secs(15 * 60);
@@ -51,6 +57,26 @@ pub struct Entry {
 /// last read; a model whose file was never read is not in it.
 pub type Pins = Arc<RwLock<BTreeMap<String, String>>>;
 
+/// Whether the server may fetch `url`: `https://…`, or `http://` to a
+/// loopback address (a test's), never plain http across a network.
+fn url_allowed(url: &str) -> bool {
+    let Ok(uri) = url.parse::<Uri>() else {
+        return false;
+    };
+    let host = uri.host().unwrap_or("");
+    match uri.scheme_str() {
+        Some("https") => !host.is_empty(),
+        Some("http") => {
+            let bare = host.trim_start_matches('[').trim_end_matches(']');
+            host.eq_ignore_ascii_case("localhost")
+                || bare
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }
+        _ => false,
+    }
+}
+
 /// Checks the config's entries.
 pub fn check(entries: &[Entry]) -> Result<(), String> {
     let mut seen: Vec<String> = Vec::new();
@@ -59,7 +85,7 @@ pub fn check(entries: &[Entry]) -> Result<(), String> {
         if model.is_empty() || e.key.trim().is_empty() {
             return Err("[[dstack_pins]] needs a model and a key".into());
         }
-        if !crate::tls::url_allowed(&e.url) {
+        if !url_allowed(&e.url) {
             return Err(format!(
                 "[[dstack_pins]] url {:?}: https, or http on loopback",
                 e.url
@@ -99,15 +125,25 @@ fn value_in(text: &str, key: &str) -> Result<String, String> {
 }
 
 /// One read of an entry's pin file.
-async fn read(client: &HttpClient, e: &Entry) -> Result<String, Miss> {
-    let reply = client
-        .get(&e.url)
+async fn read(client: &Http<Full<Bytes>>, e: &Entry) -> Result<String, Miss> {
+    let question = Request::get(&e.url)
+        .header(
+            header::USER_AGENT,
+            format!("dcontroller/{}", crate::VERSION),
+        )
+        .body(Full::default())
+        .map_err(|e| Miss::Unreachable(e.to_string()))?;
+    let (status, body) = http::exchange(client, question, TIMEOUT)
         .await
-        .map_err(|e| Miss::Unreachable(format!("{e:#}")))?;
-    match reply.status {
-        200 => value_in(&String::from_utf8_lossy(&reply.body), e.key.trim()).map_err(Miss::Gone),
-        404 | 410 => Err(Miss::Gone(format!("HTTP {}", reply.status))),
-        s => Err(Miss::Unreachable(format!("HTTP {s}: {}", reply.snippet()))),
+        .map_err(Miss::Unreachable)?;
+    let text = String::from_utf8_lossy(&body);
+    match status {
+        StatusCode::OK => value_in(&text, e.key.trim()).map_err(Miss::Gone),
+        StatusCode::NOT_FOUND | StatusCode::GONE => Err(Miss::Gone(format!("HTTP {status}"))),
+        _ => {
+            let start: String = text.chars().take(200).collect();
+            Err(Miss::Unreachable(format!("HTTP {status}: {start}")))
+        }
     }
 }
 
@@ -119,10 +155,10 @@ pub fn start(entries: Vec<Entry>, pins: Pins, stop: Arc<AtomicBool>) {
         return;
     }
     tokio::spawn(async move {
-        let client = match HttpClient::new() {
+        let client = match http::client() {
             Ok(c) => c,
-            Err(e) => {
-                warn!(error = %format!("{e:#}"), "dstack pins: no HTTPS client, no device's version is judged");
+            Err(error) => {
+                warn!(%error, "dstack pins: no HTTPS client, no device's version is judged");
                 return;
             }
         };
@@ -142,7 +178,7 @@ pub fn start(entries: Vec<Entry>, pins: Pins, stop: Arc<AtomicBool>) {
 }
 
 /// Reads every entry once; whether all were read.
-async fn round(client: &HttpClient, entries: &[Entry], pins: &Pins) -> bool {
+async fn round(client: &Http<Full<Bytes>>, entries: &[Entry], pins: &Pins) -> bool {
     let mut all = true;
     for e in entries {
         let model = e.model.trim().to_lowercase();
@@ -227,6 +263,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_file_is_read_over_https_or_from_this_box() {
+        for url in [
+            "https://raw.example.org/obs.pin",
+            "http://127.0.0.1:1/x",
+            "http://[::1]:1/x",
+            "http://localhost/x",
+        ] {
+            assert!(url_allowed(url), "{url}");
+        }
+        for url in [
+            "http://10.0.0.1/x",
+            "http://example.org/x",
+            "https://",
+            "not a url",
+            "ftp://x",
+        ] {
+            assert!(!url_allowed(url), "{url}");
+        }
+    }
+
+    #[test]
     fn only_a_device_of_a_pinned_model_has_a_pin() {
         let pins = BTreeMap::from([("dante-input".to_owned(), "0.6.298".to_owned())]);
         assert_eq!(
@@ -239,7 +296,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_read_keeps_the_last_pin_a_moved_one_is_taken_and_one_gone_is_dropped() {
-        use axum::http::StatusCode;
         use axum::routing::get;
         let served = Arc::new(RwLock::new(Ok(PIN.to_owned())));
         let body = Arc::clone(&served);
@@ -253,7 +309,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/obs.pin", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = HttpClient::new().unwrap();
+        let client = http::client().unwrap();
         let entries = [entry("dante-input", &url)];
         let pins = Pins::default();
         let pin = |p: &Pins| pin_of(&p.read().unwrap(), Some("dante-input"));

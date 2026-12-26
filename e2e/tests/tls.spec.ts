@@ -1,19 +1,18 @@
 import { test, expect, chromium, type ConsoleMessage } from "@playwright/test";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createHash, X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import type { PeerCertificate, TLSSocket } from "node:tls";
-import { resolve } from "node:path";
 import { FAR, TLS, nav, routed } from "../env";
 
 // The web UI's own TLS (#247): the suite's server listens with TLS on the
 // routed address (a box's LAN address) and on loopback (the tunnel's
-// origin), with the certificate it got by DNS-01 from the ACME and
-// Cloudflare doubles (`acme_double`, the unit tests' doubles, started
-// before it). Node's TLS client checks each listener's chain against the
-// test CA and its name; the browser only skips the errors of a chain that
-// carries the test CA's or the served leaf's key (Chromium's SPKI allow
-// list checks neither the chain nor the name), never every error.
+// origin), with the certificate that was in its store before it started
+// (`examples/store_certificate`, #376; how one is got and renewed is
+// wstack's, tested there). Node's TLS client checks each listener's chain
+// against the test CA and its name; the browser only skips the errors of a
+// chain that carries the test CA's or the served leaf's key (Chromium's SPKI
+// allow list checks neither the chain nor the name), never every error.
 
 const VERSION_RE = /^v\d+\.\d+\.\d+(-dev\.\d+)?(\s\([0-9a-f]{7}\))?$/;
 
@@ -24,13 +23,7 @@ type TlsStatus = {
   not_after: number;
   days_left: number;
   listen: Listen[];
-  cert_error: string | null;
-  store_error: string | null;
-  last_attempt: number | null;
-  last_issued: number | null;
   error: string | null;
-  failures: number;
-  next_attempt: number | null;
 };
 type Health = { status: string; version: string; tls?: TlsStatus };
 
@@ -80,33 +73,17 @@ function spki(pem: string): string {
 }
 
 test.describe("own TLS", () => {
-  test("the server gets its certificate by DNS-01 and the page loads over https", async ({ request, page }) => {
+  test("the server serves its stored certificate and the page loads over https", async ({ request, page }) => {
     test.setTimeout(120_000);
-    // The keeper's first attempt runs at the start: the doubles answer it.
-    let status: TlsStatus | undefined;
-    await expect
-      .poll(
-        async () => {
-          const h = (await (await request.get("/healthz")).json()) as Health;
-          status = h.tls;
-          return status?.source;
-        },
-        { timeout: 60_000 },
-      )
-      .toBe("issued");
-    const s = status!;
+    const s = ((await (await request.get("/healthz")).json()) as Health).tls!;
+    expect(s.source).toBe("issued");
     expect(s.name).toBe(TLS.name);
     expect(s.listen).toEqual([
       { addr: `${routed.ip}:${TLS.port}`, bound: true, error: null },
       { addr: `127.0.0.1:${TLS.port}`, bound: true, error: null },
     ]);
-    expect([s.error, s.failures, s.cert_error, s.store_error, s.next_attempt]).toEqual([null, 0, null, null, null]);
-    expect(s.last_issued).not.toBeNull();
-    expect(s.last_attempt).not.toBeNull();
-    expect(s.days_left).toBeGreaterThan(30);
-
-    // Stored: the key and the chain in one owner-only file.
-    expect(statSync(resolve(TLS.store, "tls.pem")).mode & 0o777).toBe(0o600);
+    expect(s.error).toBeNull();
+    expect(s.days_left).toBe(89);
 
     // Both listeners serve it, checked against the test CA and the name.
     const ca = readFileSync(TLS.caPem, "utf8");

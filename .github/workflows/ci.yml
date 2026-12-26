@@ -120,7 +120,7 @@ jobs:
         working-directory: crates/web
         run: trunk build
       - name: Build server
-        run: cargo build -p dcontroller -p dstack --bin dcontroller --bin dstack-dev --example arc_rename --example arc_subscribe --example bridge_device --example far_send --example ports_device --example acme_double
+        run: cargo build -p dcontroller -p dstack --bin dcontroller --bin dstack-dev --example arc_rename --example arc_subscribe --example bridge_device --example far_send --example ports_device --example store_certificate
       - uses: actions/setup-node@v4
         with:
           node-version: 20

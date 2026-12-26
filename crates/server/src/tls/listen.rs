@@ -1,7 +1,7 @@
 //! The HTTPS listeners of the `[tls]` name (#247, fohmixer's `https.rs` on
 //! axum-server's server): one per `listen` and `proxied` address, all
-//! serving one configuration, so a renewed certificate is swapped in for
-//! every new connection at once without a restart. An address that cannot
+//! serving one configuration, whose resolver ([`super::cert::Shown`]) is asked
+//! at every connection, so a renewed certificate needs no restart. An address that cannot
 //! be bound (the LAN address not up yet, the port taken) costs only that
 //! listener: it is logged, shown in `/healthz` and tried again every
 //! [`BIND_RETRY`]; the plain loopback `bind` serves meanwhile.
@@ -42,7 +42,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
 use super::State;
-use super::cert::{self, Pem};
 use super::peer::Peer;
 
 /// The wait before an address that did not bind is tried again.
@@ -304,31 +303,21 @@ pub struct Https {
 }
 
 impl Https {
-    /// Serving `first` (the stored certificate, or a self-signed one).
-    pub fn new(first: &Pem) -> Result<Self, String> {
-        Self::with_limits(first, Limits::default())
+    /// Showing the certificates of `config` (its resolver is asked at every
+    /// connection, so a renewed one needs no restart).
+    pub fn new(config: rustls::ServerConfig) -> Self {
+        Self::with_limits(config, Limits::default())
     }
 
     /// [`Https::new`] with its own bounds (tests).
-    pub fn with_limits(first: &Pem, limits: Limits) -> Result<Self, String> {
-        let key = cert::certified_key(&first.chain, &first.key)?;
-        Ok(Self {
-            rustls: RustlsConfig::from_config(cert::server_config(key)?),
+    pub fn with_limits(config: rustls::ServerConfig, limits: Limits) -> Self {
+        Self {
+            rustls: RustlsConfig::from_config(Arc::new(config)),
             handle: Handle::new(),
             limits,
             last_warned: Arc::default(),
             tasks: Mutex::default(),
-        })
-    }
-
-    /// Serves `pem` from the next connection on, on every listener. A pair
-    /// that does not go together is refused and changes nothing.
-    pub fn set_cert(&self, pem: &Pem) -> Result<(), String> {
-        let key = cert::certified_key(&pem.chain, &pem.key)?;
-        self.rustls.reload_from_config(cert::server_config(key)?);
-        tracing::info!(names = ?pem.info.names, not_after = pem.info.not_after,
-            "TLS: certificate swapped in");
-        Ok(())
+        }
     }
 
     /// Serves `app` with TLS on the bound `listener` (a task) as a direct

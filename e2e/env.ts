@@ -87,10 +87,11 @@ export async function asPerson(page: import("@playwright/test").Page) {
 /** A click on a box of the Map. The drawing is replaced on a read and when
  * what the mouse points at changes (scrolling a box into view under a still
  * mouse is enough): a click that found its box gone ("Element is not
- * visible") was none, and is made again. */
+ * visible") was none, and is made again. In its corner: a page's link, which
+ * has a click of its own, may stand in its middle. */
 export async function clickBox(box: import("@playwright/test").Locator): Promise<void> {
   const { expect } = await import("@playwright/test");
-  await expect(() => box.locator("rect").first().click({ force: true, timeout: 2_000 })).toPass({ timeout: 20_000 });
+  await expect(() => box.locator("rect").first().click({ force: true, timeout: 2_000, position: { x: 6, y: 6 } })).toPass({ timeout: 20_000 });
 }
 
 // Scrolls an element of the Map into view. The Map's drawing is replaced
@@ -314,21 +315,15 @@ export const SWITCHES = {
 
 // The web UI's own TLS (#247): the server listens with TLS on the routed
 // address and on loopback (`[tls] listen`: a box's LAN address and the
-// tunnel's origin), for `name`. Its certificate comes by DNS-01 from the
-// ACME and Cloudflare doubles (`target/debug/examples/acme_double`, the
-// unit tests' doubles), started before the server; the double writes its
-// test CA to `caPem`, which the spec trusts. `token` is a low-entropy test
-// value, never a real one.
+// tunnel's origin), for `name`. Its certificate is in its store before it
+// starts (`examples/store_certificate`, a test CA of the run, written to
+// `caPem`, which the spec trusts); there is no token file.
 export const TLS = {
   port: 18443,
   name: "dc-e2e.example.org",
-  zone: "example.org",
-  acme: "127.0.0.1:18720",
-  cloudflare: "127.0.0.1:18721",
-  token: "e2e_".padEnd(28, "t"),
-  tokenFile: resolve(run, "acme.token"),
+  tokenFile: resolve(run, "no.token"),
   store: resolve(run, "tls"),
-  caPem: resolve(run, "acme-ca.pem"),
+  caPem: resolve(run, "tls-ca.pem"),
   // A LAN client: a request from another of the namespace's addresses
   // (`isolated.sh`'s fifth). One from the routed address itself is the box
   // asking its own address, never a LAN client.

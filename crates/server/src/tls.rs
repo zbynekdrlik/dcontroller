@@ -18,37 +18,30 @@
 //! loopback one the box's SNI proxy on :443 (`[sni]`, `crate::sni`)
 //! connects to: it takes only loopback peers and names the client by the
 //! PROXY protocol v2 header the proxy sends first ([`proxy`],
-//! [`listen::Kind::Proxied`]). At the start the listeners serve
-//! the stored certificate, or a self-signed one for the name until the
-//! first is issued, so the port listens from the first second. The ACME
-//! keeper ([`acme::keep`]) gets the certificate from Let's Encrypt by
-//! DNS-01 through the Cloudflare DNS API and swaps it in without a restart.
-//! Its state (name, end, issued or self-signed, last attempt and error) is
-//! in `/healthz` ([`State::snapshot`]). Without `[tls]` nothing changes.
+//! [`listen::Kind::Proxied`]). The certificate is wstack's (#376,
+//! `wstack_https::keep`): it gets it from Let's Encrypt by a record at
+//! Cloudflare, stores it and renews it without a restart; until there is one
+//! the listeners show a self-signed one ([`cert`]). Its state (name, end,
+//! issued or self-signed, the error) is in `/healthz` ([`State::snapshot`]).
+//! Without `[tls]` nothing changes.
 
-pub mod acme;
 pub mod cert;
-pub mod cloudflare;
-pub mod http_client;
 pub mod listen;
 pub mod peer;
 pub mod proxy;
-pub mod token;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
+use wstack_https::Store;
 
-use cert::CertInfo;
-
-/// Let's Encrypt's production directory, the default.
-pub const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
-/// The wait for a challenge record to reach Cloudflare's name servers.
-pub const DEFAULT_PROPAGATION_S: u64 = 20;
-/// The longest allowed propagation wait.
-pub const MAX_PROPAGATION_S: u64 = 600;
+/// The longest wait of the listeners for the stored certificate at the
+/// start: wstack reads it in a thread of its own, in some milliseconds.
+const FIRST_WORD: Duration = Duration::from_secs(5);
 
 /// `[tls]`: the listeners and the certificate of the one name.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -68,23 +61,10 @@ pub struct Config {
     /// one line, read at each attempt; never in this file.
     #[serde(default = "default_token_file")]
     pub token_file: PathBuf,
-    /// The certificate, its key and the ACME account (written by the
-    /// server's user, the key and the account owner-only).
+    /// The certificate with its key and the account at Let's Encrypt,
+    /// owner-only files of the server's user (`wstack_https::Store`).
     #[serde(default = "default_store")]
     pub store: PathBuf,
-    /// The ACME directory (Let's Encrypt production; a loopback `http://`
-    /// URL only for a test double).
-    #[serde(default = "default_directory")]
-    pub directory: String,
-    /// The ACME account's contact, if any.
-    #[serde(default)]
-    pub email: Option<String>,
-    /// The wait after writing the challenge record, in seconds.
-    #[serde(default = "default_propagation_s")]
-    pub propagation_s: u64,
-    /// The Cloudflare API (a loopback `http://` URL only for a test double).
-    #[serde(default = "default_cloudflare_api")]
-    pub cloudflare_api: String,
 }
 
 fn default_token_file() -> PathBuf {
@@ -93,67 +73,6 @@ fn default_token_file() -> PathBuf {
 
 fn default_store() -> PathBuf {
     PathBuf::from("/var/lib/dcontroller/tls")
-}
-
-fn default_directory() -> String {
-    LETS_ENCRYPT.to_owned()
-}
-
-fn default_propagation_s() -> u64 {
-    DEFAULT_PROPAGATION_S
-}
-
-fn default_cloudflare_api() -> String {
-    cloudflare::API.to_owned()
-}
-
-/// Whether `name` is a DNS name: two labels or more of letters, digits and
-/// inner `-`, a top label with a letter.
-pub fn is_dns_name(name: &str) -> bool {
-    let labels: Vec<&str> = name.split('.').collect();
-    let label_ok = |label: &&str| {
-        (1..=63).contains(&label.len())
-            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-    };
-    labels.len() >= 2
-        && name.len() <= 253
-        && labels.iter().all(label_ok)
-        && labels
-            .last()
-            .is_some_and(|tld| tld.chars().any(|c| c.is_ascii_alphabetic()))
-}
-
-/// Whether `value` is an e-mail address for the ACME account's contact.
-pub fn is_email(value: &str) -> bool {
-    value.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty()
-            && is_dns_name(domain)
-            && !local
-                .chars()
-                .any(|c| c.is_whitespace() || "\"<>@\\,;".contains(c))
-    })
-}
-
-/// Whether the server may fetch `url`: `https://…`, or `http://` to a
-/// loopback address (a test double), never plain http across a network.
-pub fn url_allowed(url: &str) -> bool {
-    let Ok(uri) = url.parse::<axum::http::Uri>() else {
-        return false;
-    };
-    let host = uri.host().unwrap_or("");
-    match uri.scheme_str() {
-        Some("https") => !host.is_empty(),
-        Some("http") => {
-            let bare = host.trim_start_matches('[').trim_end_matches(']');
-            host.eq_ignore_ascii_case("localhost")
-                || bare
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        }
-        _ => false,
-    }
 }
 
 /// Whether two socket addresses would take the same port (an IPv4 address
@@ -165,7 +84,7 @@ pub fn clash(a: SocketAddr, b: SocketAddr) -> bool {
 
 /// Checks `[tls]` against the plain `bind`: why the server would refuse it.
 pub fn check(cfg: &Config, bind: SocketAddr) -> Result<(), String> {
-    if !is_dns_name(&cfg.name) {
+    if !wstack_https::is_public(&cfg.name) {
         return Err(format!(
             "[tls] name {:?}: a DNS name like dcontroller.example.org",
             cfg.name
@@ -211,31 +130,6 @@ pub fn check(cfg: &Config, bind: SocketAddr) -> Result<(), String> {
             return Err(format!("[tls] proxied {addr} takes {other} again"));
         }
     }
-    if !url_allowed(&cfg.directory) {
-        return Err(format!(
-            "[tls] directory {:?}: an https URL (http only to loopback)",
-            cfg.directory
-        ));
-    }
-    if !url_allowed(&cfg.cloudflare_api) {
-        return Err(format!(
-            "[tls] cloudflare_api {:?}: an https URL (http only to loopback)",
-            cfg.cloudflare_api
-        ));
-    }
-    if let Some(email) = &cfg.email
-        && !is_email(email)
-    {
-        return Err(format!(
-            "[tls] email {email:?}: an address like owner@example.org"
-        ));
-    }
-    if cfg.propagation_s > MAX_PROPAGATION_S {
-        return Err(format!(
-            "[tls] propagation_s {} is above {MAX_PROPAGATION_S}",
-            cfg.propagation_s
-        ));
-    }
     if cfg.token_file.as_os_str().is_empty() || cfg.store.as_os_str().is_empty() {
         return Err("[tls] token_file and store: paths".to_owned());
     }
@@ -272,41 +166,30 @@ pub struct Status {
     pub listen: Vec<ListenStatus>,
     /// The `proxied` addresses (behind the SNI proxy).
     pub proxied: Vec<ListenStatus>,
-    /// Why the stored certificate is not served (it does not load).
-    pub cert_error: Option<String>,
-    /// Why the served certificate is not stored yet (it is served from
-    /// memory and stored again every 5 min).
-    pub store_error: Option<String>,
-    /// The ACME keeper's last attempt (Unix seconds), its last success,
-    /// the last failure's reason (cleared by a success), the failures in a
-    /// row and when it tries again (none while a certificate is kept).
-    pub last_attempt: Option<i64>,
-    pub last_issued: Option<i64>,
+    /// Why there is no certificate, no newer one, or why the new one is only
+    /// in memory (it names the store's file then); also why the TLS side did
+    /// not start.
     pub error: Option<String>,
-    pub failures: u32,
-    pub next_attempt: Option<i64>,
 }
 
 #[derive(Debug)]
 struct Inner {
-    source: Source,
-    cert: CertInfo,
-    cert_error: Option<String>,
-    store_error: Option<String>,
+    /// The kept certificate's end, once there is one.
+    until: Option<i64>,
+    /// The self-signed one's.
+    own_until: i64,
+    error: Option<String>,
     listen: Vec<ListenStatus>,
     proxied: Vec<ListenStatus>,
-    last_attempt: Option<i64>,
-    last_issued: Option<i64>,
-    error: Option<String>,
-    failures: u32,
-    next_attempt: Option<i64>,
 }
 
-/// What the listeners and the keeper write and `/healthz` reads.
+/// What the listeners and wstack's keeper write and `/healthz` reads.
 #[derive(Debug)]
 pub struct State {
     name: String,
     inner: Mutex<Inner>,
+    /// The keeper said something: a certificate is shown, or why not.
+    word: Notify,
 }
 
 impl State {
@@ -315,21 +198,13 @@ impl State {
         Self {
             name: cfg.name.clone(),
             inner: Mutex::new(Inner {
-                source: Source::SelfSigned,
-                cert: CertInfo {
-                    names: Vec::new(),
-                    not_after: 0,
-                },
-                cert_error: None,
-                store_error: None,
+                until: None,
+                own_until: 0,
+                error: None,
                 listen: unbound(&cfg.listen),
                 proxied: unbound(&cfg.proxied),
-                last_attempt: None,
-                last_issued: None,
-                error: None,
-                failures: 0,
-                next_attempt: None,
             }),
+            word: Notify::new(),
         }
     }
 
@@ -337,30 +212,37 @@ impl State {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The listeners serve `cert` from `source`.
-    pub fn serving(&self, source: Source, cert: CertInfo) {
-        let mut inner = self.inner();
-        inner.source = source;
-        inner.cert = cert;
-        if source == Source::Issued {
-            inner.cert_error = None;
+    /// The self-signed certificate is good until `until`.
+    pub fn own(&self, until: i64) {
+        self.inner().own_until = until;
+    }
+
+    /// What wstack says of the certificate, whenever it changes.
+    pub fn told(&self, https: wstack_https::Https) {
+        let said = https.until.is_some() || https.error.is_some();
+        {
+            let mut inner = self.inner();
+            inner.until = https.until.map(|u| i64::try_from(u).unwrap_or(i64::MAX));
+            inner.error = https.error;
+        }
+        if said {
+            self.word.notify_one();
         }
     }
 
-    /// What the listeners serve: where it comes from and what it covers.
-    pub fn served(&self) -> (Source, CertInfo) {
-        let inner = self.inner();
-        (inner.source, inner.cert.clone())
+    /// The TLS side did not start, because of `why`.
+    pub fn failed(&self, why: String) {
+        self.inner().error = Some(why);
     }
 
-    /// The stored certificate is not served, because of `why`.
-    pub fn set_cert_error(&self, why: String) {
-        self.inner().cert_error = Some(why);
-    }
-
-    /// The served certificate is stored (`None`) or not (`Some(why)`).
-    pub fn set_store_error(&self, why: Option<String>) {
-        self.inner().store_error = why;
+    /// Waits for the keeper's first word, at most `bound`.
+    async fn first_word(&self, bound: Duration) {
+        if tokio::time::timeout(bound, self.word.notified())
+            .await
+            .is_err()
+        {
+            tracing::warn!(name = %self.name, "TLS: the stored certificate is not shown yet");
+        }
     }
 
     /// `addr` (a `listen` or a `proxied` one) is bound (`None`) or not
@@ -377,54 +259,21 @@ impl State {
         }
     }
 
-    /// An ACME attempt starts at `now`.
-    pub fn attempt(&self, now: i64) {
-        let mut inner = self.inner();
-        inner.last_attempt = Some(now);
-        inner.next_attempt = None;
-    }
-
-    /// The attempt got a certificate at `now`.
-    pub fn acme_ok(&self, now: i64) {
-        let mut inner = self.inner();
-        inner.error = None;
-        inner.failures = 0;
-        inner.last_issued = Some(now);
-    }
-
-    /// The attempt failed because of `why`: how many in a row now, and
-    /// whether the one before failed for the same reason.
-    pub fn acme_failed(&self, why: String) -> (u32, bool) {
-        let mut inner = self.inner();
-        let repeated = inner.error.as_ref() == Some(&why);
-        inner.error = Some(why);
-        inner.failures += 1;
-        (inner.failures, repeated)
-    }
-
-    /// The next attempt is due at `at` (`None`: none planned before the
-    /// next check).
-    pub fn set_next_attempt(&self, at: Option<i64>) {
-        self.inner().next_attempt = at;
-    }
-
     /// The `tls` part of `/healthz` at `now`.
     pub fn snapshot(&self, now: i64) -> Status {
         let inner = self.inner();
+        let not_after = inner.until.unwrap_or(inner.own_until);
         Status {
             name: self.name.clone(),
-            source: inner.source,
-            not_after: inner.cert.not_after,
-            days_left: inner.cert.days_left(now),
+            source: match inner.until {
+                Some(_) => Source::Issued,
+                None => Source::SelfSigned,
+            },
+            not_after,
+            days_left: (not_after - now).div_euclid(24 * 60 * 60),
             listen: inner.listen.clone(),
             proxied: inner.proxied.clone(),
-            cert_error: inner.cert_error.clone(),
-            store_error: inner.store_error.clone(),
-            last_attempt: inner.last_attempt,
-            last_issued: inner.last_issued,
             error: inner.error.clone(),
-            failures: inner.failures,
-            next_attempt: inner.next_attempt,
         }
     }
 }
@@ -453,66 +302,54 @@ pub struct Running {
     pub https: Arc<listen::Https>,
 }
 
-/// Starts the TLS side of `cfg` for `router`: the listeners serve the
-/// stored certificate (else a self-signed one), each address bound now or
-/// tried again until it binds, and the ACME keeper runs for the server's
-/// life. Inside a tokio runtime.
+/// Starts the TLS side of `cfg` for `router`: wstack keeps the certificate
+/// for as long as the listeners are there, and each address is bound now or
+/// tried again until it binds. A stored certificate is shown from the first
+/// connection on: the listeners open when wstack has read it. Inside a tokio
+/// runtime.
 pub fn start(cfg: &Config, state: &Arc<State>, router: axum::Router) -> anyhow::Result<Running> {
-    cert::install_provider();
-    let store = cert::CertStore::new(&cfg.store);
-    let first = match acme::stored(&store, &cfg.name) {
-        acme::Stored::Serve(pem) => {
-            tracing::info!(name = %cfg.name, not_after = pem.info.not_after,
-                store = %cfg.store.display(), "TLS: serving the stored certificate");
-            state.serving(Source::Issued, pem.info.clone());
-            *pem
+    let store = Store::new(&cfg.store).token_in(&cfg.token_file);
+    let stored = cert::stored(&store, &cfg.store, &cfg.name);
+    let (own, until) = cert::self_signed(&cfg.name).map_err(anyhow::Error::msg)?;
+    state.own(until);
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let tell = Arc::clone(state);
+    let kept = wstack_https::keep(
+        cfg.name.clone(),
+        &cert::asker(&host),
+        format!(
+            "no Cloudflare API token: {} is missing",
+            cfg.token_file.display()
+        ),
+        store,
+        move |https| tell.told(https),
+    );
+    let config = wstack_https::config(Arc::new(cert::Shown { kept, own }))?;
+    let https = Arc::new(listen::Https::new(config));
+    let kinds: Vec<_> = (cfg.listen.iter().map(|a| (*a, listen::Kind::Direct)))
+        .chain(cfg.proxied.iter().map(|a| (*a, listen::Kind::Proxied)))
+        .collect();
+    let (serving, state) = (Arc::clone(&https), Arc::clone(state));
+    tokio::spawn(async move {
+        if stored {
+            state.first_word(FIRST_WORD).await;
         }
-        other => {
-            let why = match other {
-                acme::Stored::Unusable(why) => {
-                    state.set_cert_error(why.clone());
-                    why
-                }
-                _ => "none stored yet".to_owned(),
-            };
-            tracing::warn!(name = %cfg.name, store = %cfg.store.display(),
-                "TLS: no usable stored certificate ({why}); serving a self-signed one until one is issued");
-            let pem = cert::self_signed(&cfg.name).map_err(anyhow::Error::msg)?;
-            state.serving(Source::SelfSigned, pem.info.clone());
-            pem
+        for (addr, kind) in kinds {
+            listen::bind_and_serve(
+                addr,
+                kind,
+                Arc::clone(&serving),
+                router.clone(),
+                Arc::clone(&state),
+            );
         }
-    };
-    let https = Arc::new(listen::Https::new(&first).map_err(anyhow::Error::msg)?);
-    let kinds = (cfg.listen.iter().map(|a| (a, listen::Kind::Direct)))
-        .chain(cfg.proxied.iter().map(|a| (a, listen::Kind::Proxied)));
-    for (addr, kind) in kinds {
-        listen::bind_and_serve(
-            *addr,
-            kind,
-            Arc::clone(&https),
-            router.clone(),
-            Arc::clone(state),
-        );
-    }
-    // Without its HTTPS client the keeper cannot run; the listeners still
-    // serve what they have.
-    match http_client::HttpClient::new() {
-        Ok(http) => {
-            let keeper = Arc::new(acme::Acme::new(cfg, http));
-            tokio::spawn(acme::keep(keeper, Arc::clone(&https), Arc::clone(state)));
-        }
-        Err(e) => {
-            let why = format!("the ACME keeper did not start: {e:#}");
-            tracing::error!(name = %cfg.name, "TLS: {why}");
-            state.acme_failed(why);
-        }
-    }
+    });
     Ok(Running { https })
 }
 
 #[cfg(test)]
-#[path = "tls/doubles/mod.rs"]
-pub(crate) mod doubles;
+#[path = "tls/test_ca.rs"]
+mod test_ca;
 
 #[cfg(test)]
 #[path = "tls/tests.rs"]

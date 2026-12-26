@@ -41,7 +41,7 @@ fn check_config_rejects_what_the_server_would_refuse() {
         "bind = \"0.0.0.0:8790\"\nweb_dir = \"/opt/x\"",
         "bind = \"127.0.0.1:99999\"\nweb_dir = \"/opt/x\"",
         "web_dir = \"/opt/x\"\ntypo = 1",
-        // `[tls]` (#247): its listen addresses, name and URLs are checked.
+        // `[tls]` (#247): its listen addresses, its name and its keys are checked.
         "web_dir = \"/opt/x\"\n[tls]\nlisten = [\"127.0.0.1:8080\"]\nname = \"dc.example.org\"\n",
         "web_dir = \"/opt/x\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"not a name\"\n",
         "web_dir = \"/opt/x\"\n[tls]\nlisten = [\"10.0.0.5:8443\"]\nname = \"dc.example.org\"\npropagation_s = 9999\n",
