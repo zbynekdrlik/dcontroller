@@ -219,7 +219,7 @@ fn face(g: &Graph, m: usize, e: &rows::Entry, w: f64) -> Face {
     } else if n.badge.as_ref().is_some_and(|b| b.0 == "PTP GM") {
         "clock".to_owned()
     } else {
-        String::new()
+        n.sends.clone()
     };
     let taken = match right.as_str() {
         "" => 0.0,
@@ -535,6 +535,8 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         }
     };
     let tone = match (dot, state) {
+        // The quality a camera sends is no trouble (#381).
+        _ if !n.sends.is_empty() && face.right == n.sends => "",
         // Off, offline or not answering while the event needs it (#294):
         // its word in red, its dot still hollow.
         _ if !n.ready.is_empty() => " bad",
@@ -624,6 +626,10 @@ pub(super) fn spans(x: f64, lines: &[String]) -> String {
 fn row_hover(g: &Graph, i: usize, entry: &rows::Entry) -> String {
     let n = &g.nodes[i];
     let row = row(g, i);
+    let sends = match n.sends.as_str() {
+        "" => String::new(),
+        q => format!("JPEG XS {q}"),
+    };
     let version = n
         .program
         .as_ref()
@@ -634,6 +640,7 @@ fn row_hover(g: &Graph, i: usize, entry: &rows::Entry) -> String {
         n.name.as_str(),
         n.lines[0].as_str(),
         version.as_str(),
+        sends.as_str(),
         row.words.as_str(),
     ]
     .into_iter()

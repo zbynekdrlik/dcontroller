@@ -272,6 +272,9 @@ pub struct Node {
     /// strih's program encoder), its worst: the word and its state; `None`
     /// for a box that reports none.
     pub out: Option<(String, State)>,
+    /// The quality of the JPEG XS a camera's box sends (#381, `8 bpp`);
+    /// empty for every other box and while it is not known.
+    pub sends: String,
     /// How many devices answer under its name, when more than one (#169,
     /// dstack's warning): its box says so in red.
     pub same_name: Option<usize>,
@@ -407,6 +410,7 @@ impl Node {
             dsync: None,
             capture: None,
             out: None,
+            sends: String::new(),
             same_name: None,
             health: None,
             app: None,
@@ -904,6 +908,25 @@ pub fn bpp_text(c: &dcontroller_api::VideoConn) -> String {
         .map_or_else(String::new, |b| format!("{} bpp", figure(b)))
 }
 
+/// The JPEG XS the camera box `node` sends (#381): as it says itself, else
+/// as its receiver reads it; `None` for any other node and while neither
+/// names its quality now.
+pub fn camera_sends<'a>(
+    v: &'a dcontroller_api::VideoReport,
+    node: &str,
+) -> Option<&'a dcontroller_api::VideoConn> {
+    let camera = |n: &dcontroller_api::VideoNode| {
+        n.kind == "cambox" && !n.away() && n.name.eq_ignore_ascii_case(node)
+    };
+    if !v.nodes.iter().any(camera) {
+        return None;
+    }
+    let sent = v.connections.iter().filter(|c| {
+        c.kind == "jxs" && video_from(c).eq_ignore_ascii_case(node) && !bpp_text(c).is_empty()
+    });
+    sent.min_by_key(|c| c.direction != "out")
+}
+
 /// The JPEG XS outputs a video node reports with their quality (#245:
 /// the strih's program encoder, auto bpp, encode time, frames dropped):
 /// an `out` record never draws a line, so its quality is its node's.
@@ -1186,6 +1209,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             if out.is_some() {
                 b.out.clone_from(&out);
             }
+            b.sends = camera_sends(v, &n.name).map_or_else(String::new, bpp_text);
             // Its PC is off (#345): grey, as a service's, and what it last
             // said of its capture and its outputs is no reading of now.
             b.gone = b.kind == NodeKind::Video && n.gone();
