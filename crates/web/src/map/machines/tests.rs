@@ -885,6 +885,15 @@ fn a_cameras_row_says_its_quality_at_its_right_whatever_is_wrong_with_it() {
     let s = drawn(&g);
     assert!(says(&s), "{s}");
     assert!(testkit::says(&s, "no tally light"), "{s}");
+    // A camera that is a Dante device too: its picture's quality is
+    // Video's alone.
+    let desk = (0..g.nodes.len())
+        .find(|&i| g.nodes[i].name == "desk")
+        .expect("the desk");
+    g.nodes[desk].sends = "8 bpp".into();
+    let audio = only(&g, Layer::Audio);
+    assert!(audio.nodes.iter().any(|n| n.name == "desk"));
+    assert!(audio.nodes.iter().all(|n| n.sends.is_empty()));
 }
 
 #[test]

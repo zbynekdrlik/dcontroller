@@ -909,8 +909,8 @@ pub fn bpp_text(c: &dcontroller_api::VideoConn) -> String {
 }
 
 /// The JPEG XS the camera box `node` sends (#381): as it says itself, else
-/// as its receiver reads it; `None` for any other node and while neither
-/// names its quality now.
+/// as its receiver reads it, the lowest quality where it sends in several;
+/// `None` for any other node and while neither names its quality now.
 pub fn camera_sends<'a>(
     v: &'a dcontroller_api::VideoReport,
     node: &str,
@@ -924,7 +924,11 @@ pub fn camera_sends<'a>(
     let sent = v.connections.iter().filter(|c| {
         c.kind == "jxs" && video_from(c).eq_ignore_ascii_case(node) && !bpp_text(c).is_empty()
     });
-    sent.min_by_key(|c| c.direction != "out")
+    let read = |c: &dcontroller_api::VideoConn| c.direction != "out";
+    sent.min_by(|a, b| {
+        let lower = a.bpp.partial_cmp(&b.bpp);
+        (read(a).cmp(&read(b))).then(lower.unwrap_or(std::cmp::Ordering::Equal))
+    })
 }
 
 /// The JPEG XS outputs a video node reports with their quality (#245:
@@ -3213,8 +3217,21 @@ mod tests {
         v.connections[0] = conn("strih", "in", 6.0);
         v.nodes[0].kind = "obs".into();
         assert_eq!(says(&v, "cam2"), None);
-        // On its box on the Map, and gone with its PC.
+        // Each camera its own; one that sends in two says the lower.
         v.nodes[0].kind = "cambox".into();
+        v.nodes.insert(0, node("cam1", "cambox"));
+        let of = |source: &str, bpp: f64| VideoConn {
+            source: source.into(),
+            ..conn(source, "out", bpp)
+        };
+        let two = VideoReport {
+            connections: vec![of("cam1", 4.0), of("cam2", 8.0), of("cam2", 6.0)],
+            ..v.clone()
+        };
+        assert_eq!(says(&two, "cam1").as_deref(), Some("4 bpp"));
+        assert_eq!(says(&two, "cam2").as_deref(), Some("6 bpp"));
+        v.nodes.remove(0);
+        // On its box on the Map, and gone with its PC.
         let on_the_map = |v: &VideoReport| {
             let mut g = Graph::default();
             with_video(&mut g, v, Span::M5);
