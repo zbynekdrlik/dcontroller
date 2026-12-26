@@ -376,6 +376,7 @@ pub fn with_machines(
         nodes,
         edges,
         places: g.places.clone(),
+        sites: g.sites.clone(),
         parts,
     };
     // What each frame says of its services' legs, on the whole graph.

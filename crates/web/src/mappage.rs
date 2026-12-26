@@ -371,6 +371,8 @@ pub fn MapPage() -> impl IntoView {
                     map::with_video(&mut g, v, m.span.get());
                 }
             });
+            // Who a web page a service takes belongs to (#385).
+            g.sites = m.addresses.with(map::address::sites);
             // The rig services (#197), under their hosts' boxes.
             // A camera's JPEG XS leg is its video line (#289).
             m.video.with(|v| {

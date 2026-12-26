@@ -37,6 +37,7 @@ A reader ignores fields it does not know. A writer never changes the meaning of 
    - `to` is a name on the Map. An output that others take (an NDI source) is named the same by the service that sends it (`down`) and by each that takes it (`up`), with the same `kind`: dcontroller draws one line from the sender's row to the receiver.
    - `direction` is seen from the service: `up` comes to it, `down` leaves it.
    - `kind` is free text: vban, dante, hdmi and so on.
+   - A web page the service takes from another one is `kind: "web"`, `direction: "up"`, one link per host: `to` is the host as the page's address names it, with its port when the address says one (`presenter-snv.lan`, `prsnv.newlevel.media`, `songs-snv.lan:8940`), its pages in `detail`. dcontroller finds the service behind the host; a host it does not know draws nothing.
    - `latency_ms` is the leg's one-way latency in ms. Leave it out when unknown.
    - `state` is optional; without it the leg is `on`. Say `off` for a leg nobody uses now: what it reaches is not at this venue (a camera that has no address here), or it is switched off on purpose. dcontroller then draws a grey line to a box the Map has and no box where it has none, says "off" in the panels, and judges nothing by the leg's `health`. A picture leg that its receiver measures too is that receiver's line: the receiver's reading is what it shows. A tally lamp that is `off` is no light of its camera. A leg that is used and broken stays `on` with `health: "bad"` and its reason in `problems`: never `off`.
 
