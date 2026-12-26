@@ -258,9 +258,15 @@ test("a PC of the Video view is left out by its own setting, and comes back by i
     await expect(hidden).toHaveCount(0);
 
     // Its head is chosen as the owner does, and its panel has the setting.
-    await frame.locator("text.name").click();
     const edit = page.locator(`[data-testid="map-show"][data-device="${KEY}"]`);
-    await expect(edit).toHaveAttribute("data-show", "always");
+    await expect(async () => {
+      const at = await frame.evaluate((g) => {
+        const r = g.querySelector("text.name")!.getBoundingClientRect();
+        return { x: r.x + 4, y: r.y + r.height / 2 };
+      });
+      await page.mouse.click(at.x, at.y);
+      await expect(edit).toHaveAttribute("data-show", "always", { timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
     let asked = "";
     page.once("dialog", (d) => {
       asked = d.message();
