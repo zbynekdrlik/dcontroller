@@ -653,6 +653,20 @@ table.sw-stints { min-width: 0; }
 .sw-detail .chart { min-height: 240px; }
 /* The venue's rig test (#259 step 3): Start, the test running, the
    reports; the newest report's verdict is the page's headline. */
+.ev-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 1rem; }
+.ev-next { font-size: 1.5rem; font-weight: 700; line-height: 1.2; }
+.ev-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 1rem; border-top: 1px solid var(--border); padding: 0.55rem 0; }
+.ev-slot { min-width: 9.5rem; font-variant-numeric: tabular-nums; }
+.ev-times { font-variant-numeric: tabular-nums; }
+.ev-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-left: auto; }
+.ev-acts .act { margin: 0; }
+.ev-add { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--muted); font-size: 0.85rem; }
+.ev-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; background: var(--surface-2); border: 1px solid var(--accent);
+  border-radius: var(--radius-s); padding: 0.7rem 0.8rem; margin-bottom: 0.7rem; }
+.ev-edit-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.ev-edit-line .act { margin: 0; }
+:is(.ev-add, .ev-edit-line) input { font: inherit; color: var(--text); background: var(--surface-3); border: 1px solid var(--border);
+  border-radius: var(--radius-s); padding: 0.3rem 0.5rem; color-scheme: dark; }
 .rt-start { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; }
 .rt-running { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; }
 .rt-running + .rt-running { margin-top: 0.4rem; }

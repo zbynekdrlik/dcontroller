@@ -20,7 +20,7 @@ const CAPTURE = `capture:${VIDEO.cam}`;
 const CAPTURED = `${VIDEO.cam} capture: `;
 const LINE = `event:${EVENT.line}`;
 const CLOCK = `clock-service:${DSYNC.up}`;
-const PAGES = ["routing", "meters", "switches", "scenes", "clock", "network", "changes", "rig-test", "map-tables", "map"];
+const PAGES = ["routing", "meters", "switches", "scenes", "events", "clock", "network", "changes", "rig-test", "map-tables", "map"];
 
 const tell = (url: string, method = "POST") => fetch(`http://${url}`, { method }).then((r) => r.json());
 

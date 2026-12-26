@@ -1,5 +1,5 @@
 //! The menu behind the burger (#221, mockup v2 approved 9.12.2026): the
-//! every-day pages on top (Map, Routing, Meters, Switches, Scenes), the rest
+//! every-day pages on top (Map, Routing, Meters, Switches, Scenes, Events), the rest
 //! in an "Advanced" group that stays closed on an every-day page and opens
 //! while one of its own pages shows: the Map as tables (its Links and
 //! Devices modes), Clock, Network, Changes, Rig test (#259). Nothing is deleted: every page
@@ -18,12 +18,13 @@ pub enum Entry {
 }
 
 /// The every-day pages, in the menu's order.
-pub const EVERY_DAY: [Entry; 5] = [
+pub const EVERY_DAY: [Entry; 6] = [
     Entry::Page(View::Map),
     Entry::Page(View::Routing),
     Entry::Page(View::Meters),
     Entry::Page(View::Switches),
     Entry::Page(View::Scenes),
+    Entry::Page(View::Events),
 ];
 
 /// The "Advanced" group, in the menu's order.
@@ -90,6 +91,7 @@ fn icon(e: Entry) -> impl IntoView {
         Entry::Page(View::Scenes) => "M4 5h16v4H4zM4 15h16v4H4zM8 9v6M16 9v6",
         Entry::Page(View::Changes) => "M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3",
         Entry::Page(View::RigTest) => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 8.5v7l5.5-3.5z",
+        Entry::Page(View::Events) => "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4M8 14h3",
         Entry::MapTables => "M4 5h16v14H4zM4 10h16M4 15h16M10 5v14",
     };
     view! {
@@ -181,6 +183,7 @@ mod tests {
                 "meters",
                 "switches",
                 "scenes",
+                "events",
                 "map-tables",
                 "clock",
                 "network",

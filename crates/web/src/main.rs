@@ -22,6 +22,7 @@ mod clock;
 mod devlist;
 mod drag;
 mod dstackver;
+mod events;
 mod far;
 mod flows;
 mod hist;
@@ -513,6 +514,13 @@ fn App() -> impl IntoView {
             rigtest::load(rt);
         }
     });
+    // The plan of the venue's events (#386), read while its page shows.
+    let ev = events::provide(move || view_now.get_untracked() == View::Events);
+    Effect::new(move |_| {
+        if view_now.get() == View::Events {
+            events::load(ev);
+        }
+    });
     // A tab open across a deploy keeps running the old app: when the
     // server answers another version, load the new one, once no dialog
     // or change is open.
@@ -658,6 +666,7 @@ fn App() -> impl IntoView {
                 // Mounted once while it shows: a start's answer and the
                 // reports hold across the device poll (#259).
                 (View::RigTest, _) => view! { <rigtest::RigTestPage/> }.into_any(),
+                (View::Events, _) => view! { <events::EventsPage/> }.into_any(),
                 // The search box stays outside the matrix, which is built
                 // again on every change, so it keeps its focus (#176).
                 (View::Routing, _) => view! {
@@ -677,7 +686,8 @@ fn App() -> impl IntoView {
                         | View::Network
                         | View::Switches
                         | View::Changes
-                        | View::RigTest => {
+                        | View::RigTest
+                        | View::Events => {
                             ().into_any()
                         }
                     },
@@ -711,12 +721,14 @@ enum View {
     Changes,
     /// The venue's on-demand rig test and its reports (#259 step 3).
     RigTest,
+    /// The plan of the venue's events (#386).
+    Events,
 }
 
 impl View {
     /// Every view; the menu orders them (`menu.rs`, #221).
     /// The Overview and Devices pages live on the Map now (#130).
-    const ALL: [View; 9] = [
+    const ALL: [View; 10] = [
         View::Map,
         View::Routing,
         View::Meters,
@@ -726,6 +738,7 @@ impl View {
         View::Scenes,
         View::Changes,
         View::RigTest,
+        View::Events,
     ];
 
     fn slug(self) -> &'static str {
@@ -739,6 +752,7 @@ impl View {
             View::Scenes => "scenes",
             View::Changes => "changes",
             View::RigTest => "rig-test",
+            View::Events => "events",
         }
     }
 
@@ -753,6 +767,7 @@ impl View {
             View::Scenes => "Scenes",
             View::Changes => "Changes",
             View::RigTest => "Rig test",
+            View::Events => "Events",
         }
     }
 
