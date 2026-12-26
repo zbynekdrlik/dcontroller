@@ -1148,6 +1148,22 @@ test("a box says the name it answers to and its address, a service its page, and
   await opened.close();
   await expect(page).toHaveURL(/#map$/);
 
+  // A drawing replaced between the press and the release (a new read came)
+  // costs no click: what was pressed is chosen, and a press beside is none.
+  const redraw = () => map.evaluate((el) => void (el.innerHTML = el.innerHTML));
+  const at = (await box.locator("rect").first().boundingBox())!;
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height - 3);
+  await page.mouse.down();
+  await redraw();
+  await page.mouse.up();
+  await expect(page).toHaveURL(new RegExp(`#map/device/${DEVICE}$`));
+  const wrap = (await map.boundingBox())!;
+  await page.mouse.move(wrap.x + 4, wrap.y + 4);
+  await page.mouse.down();
+  await redraw();
+  await page.mouse.up();
+  await expect(page).toHaveURL(/#map$/);
+
   // The ways to it when the published name fails (owner, 25.12.2026: "to
   // potrebujem len v 0.1% situacii"): in the chosen box's closed Details.
   const ways = page.getByTestId("map-ways");
@@ -1191,6 +1207,11 @@ test("a box that answers to its own name in the network says it once, as its tit
   const box = page.getByTestId("map").locator(`[data-testid="map-node"][data-node="${DEVICE}"]`);
   await expect(box.locator("text.name")).toHaveText([name], { timeout: 30_000 });
   await expect(box.getByTestId("map-node-at")).toHaveText([ip]);
+  // The search finds it by the title that is written on it.
+  await page.getByTestId("map-find").fill(name.toUpperCase());
+  await expect(box).toHaveClass(/\bhit\b/);
+  await page.getByTestId("map-find").fill("");
+  await expect(box).not.toHaveClass(/\bhit\b/);
   // Known by another name: both are said, on the page's next read.
   name = "desk-e2e.lan";
   await expect(box.locator("text.name")).toHaveText([DEVICE], { timeout: 30_000 });

@@ -1,4 +1,5 @@
 import { defineConfig } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
@@ -33,11 +34,10 @@ if (!process.env.TEST_WORKER_INDEX) {
   // No tally drivers (#246) and no names of the services (#345) remembered
   // from an earlier run: kept beside the history DB.
   for (const f of ["tally-drivers.json", "services-seen.json"]) rmSync(resolve(run, f), { force: true });
-  // A fresh ACME double each run (#247): no certificate, account or test
-  // CA from an earlier run, so the server gets its certificate anew.
+  // A certificate of a fresh test CA in the server's store (#376), before
+  // the server starts. There is no token: nothing here asks for another one.
   rmSync(TLS.store, { recursive: true, force: true });
-  rmSync(TLS.caPem, { force: true });
-  writeFileSync(TLS.tokenFile, `${TLS.token}\n`, { mode: 0o600 });
+  execFileSync(resolve(root, "target/debug/examples/store_certificate"), [TLS.store, TLS.name, TLS.caPem]);
   // The rig service's switch token (#260), as a box keeps it: others may
   // not read it (`writeFileSync`'s mode is only a new file's, so set it).
   writeFileSync(SERVICE.tokenFile, `${SERVICE.token}\n`);
@@ -72,10 +72,9 @@ writeFileSync(
     `[alarms]\nproduction = { service = "${INTERCOM.at}", pointer = "/event_live", equals = true }\n` +
     // The switch ports (#215): the stand-in switches on e2e1.
     `[switches]\ncommunity = "${SWITCHES.community}"\ninterface = "e2e1"\n` +
-    // The web UI's own TLS (#247): the ACME and Cloudflare doubles.
+    // The web UI's own TLS (#247).
     `[tls]\nlisten = ["${routed.ip}:${TLS.port}", "127.0.0.1:${TLS.port}"]\nname = "${TLS.name}"\n` +
-    `token_file = "${TLS.tokenFile}"\nstore = "${TLS.store}"\ndirectory = "http://${TLS.acme}/directory"\n` +
-    `cloudflare_api = "http://${TLS.cloudflare}/client/v4"\npropagation_s = 0\n`,
+    `token_file = "${TLS.tokenFile}"\nstore = "${TLS.store}"\n`,
 );
 
 export default defineConfig({
@@ -87,16 +86,7 @@ export default defineConfig({
   reporter: [["list"]],
   use: { baseURL: `http://127.0.0.1:${port}` },
   projects: [{ name: "chromium", use: { browserName: "chromium" } }],
-  // Started in this order (#247): the ACME and Cloudflare doubles answer
-  // before the server's first certificate attempt.
   webServer: [
-    {
-      command: `${resolve(root, "target/debug/examples/acme_double")} ${TLS.acme} ${TLS.cloudflare} ${TLS.tokenFile} ${TLS.zone} ${TLS.caPem}`,
-      url: `http://${TLS.acme}/directory`,
-      reuseExistingServer: false,
-      stdout: "pipe",
-      stderr: "pipe",
-    },
     {
       command: `${resolve(root, "target/debug/dcontroller")} ${config}`,
       url: `http://127.0.0.1:${port}/healthz`,

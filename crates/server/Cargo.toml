@@ -44,28 +44,21 @@ tower-http = { version = "0.6", features = ["fs", "trace", "set-header"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# The web UI's own TLS on the rig LAN (#247, fohmixer's modules of the
-# web-UI standard): axum-server's rustls listener, rustls on ring, the
-# certificate from Let's Encrypt by DNS-01 (instant-acme; rcgen makes its
-# key and CSR, and the self-signed certificate served before the first
-# one), its names and end read back (x509-parser), and the Cloudflare DNS
-# API client on the hyper stack instant-acme already brings.
+# The web UI's own TLS on the rig LAN (#247): the certificate is wstack's
+# (#376: Let's Encrypt by a record at Cloudflare, kept and renewed, and the
+# HTTPS client the pin files are read with), the listeners are ours on
+# axum-server's rustls one. rcgen makes the self-signed certificate shown
+# until there is one.
+wstack-https = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.2.0", features = ["serve"] }
 axum-server = { version = "0.8", default-features = false, features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring", "rcgen"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "rustls-platform-verifier", "tls12", "logging"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
-x509-parser = "0.18"
 # The self-signed certificate's validity (rcgen's time type); a video
 # node's loss times (RFC 3339, #283).
 time = { version = "0.3", features = ["parsing"] }
-# This box's random id for its ACME challenge records (#247); already in
-# the tree through rustls.
-ring = "0.17"
 # The TLS listeners' handshake (#247): axum-server's own rustls acceptor
 # under one deadline that also bounds a proxied listener's PROXY header;
 # already in the tree through axum-server.
@@ -80,9 +73,6 @@ buildver = { path = "../buildver" }
 
 [dev-dependencies]
 tempfile = "3"
-# The TLS tests' doubles (#247): a test CA signs the ACME double's CSRs
-# (rcgen), ring (a normal dependency) checks the double's JWS signatures
-# and key thumbprints, base64 its fields, and a TLS client checks what the
-# listener serves.
-rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
-base64 = "0.22"
+# The TLS tests' CA (rcgen) and the names and the end of what a listener
+# shows (#247).
+x509-parser = "0.18"

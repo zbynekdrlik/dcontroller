@@ -168,6 +168,9 @@ test("a device's Map setting leaves its box out, the hidden button draws it mark
     page.once("dialog", (d) => void d.accept());
     await own.locator('[data-testid="map-show-value"][data-value="always"]').click();
     await expect(own).toHaveAttribute("data-show", "always");
+    // The server's answer, which comes after its log: the page's own read of
+    // the places can bring the value before it.
+    await expect(own.getByTestId("map-show-note")).toHaveText(`${DEVICE}: always`);
 
     // Every change logged with both words.
     const mine = newEntries(before, await changes()).filter((e) => e.kind === "place" && e.what === "show");

@@ -37,25 +37,4 @@ impl TestCa {
         let cert = params.signed_by(&key, &self.issuer).unwrap();
         (cert.pem(), key.serialize_pem())
     }
-
-    /// Signs a CSR (DER) as a CA would: the certificate's PEM when the CSR
-    /// is well formed and asks for exactly `name`.
-    pub fn sign_csr(&self, der: &[u8], name: &str) -> Result<String, String> {
-        let csr = rcgen::CertificateSigningRequestParams::from_der(&der.into())
-            .map_err(|e| format!("bad CSR: {e}"))?;
-        let names: Vec<String> = csr
-            .params
-            .subject_alt_names
-            .iter()
-            .map(|san| match san {
-                rcgen::SanType::DnsName(dns) => dns.as_str().to_owned(),
-                other => format!("{other:?}"),
-            })
-            .collect();
-        if names != [name] {
-            return Err(format!("the CSR asks for {names:?}, not {name}"));
-        }
-        let cert = csr.signed_by(&self.issuer).map_err(|e| e.to_string())?;
-        Ok(cert.pem())
-    }
 }

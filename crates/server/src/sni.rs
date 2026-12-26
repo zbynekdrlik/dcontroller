@@ -136,7 +136,7 @@ pub fn check(cfg: &Config, others: Others<'_>) -> Result<(), String> {
         return Err("[sni] route: at least one name (`[[sni.route]]`)".to_owned());
     }
     for (i, route) in cfg.routes.iter().enumerate() {
-        if !crate::tls::is_dns_name(&route.name) {
+        if !wstack_https::is_public(&route.name) {
             return Err(format!(
                 "[sni] route name {:?}: a DNS name like dcontroller.example.org",
                 route.name

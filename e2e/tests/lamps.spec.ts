@@ -1,5 +1,5 @@
-import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { NOSETTINGS, VIDEO, problem, scrollTo } from "../env";
+import { test, expect, type ConsoleMessage } from "@playwright/test";
+import { NOSETTINGS, VIDEO, clickBox, problem } from "../env";
 
 // A camera's tally light on the Map (#265, tally#1): a camera with a cambox
 // in the node list (the stand-in `cam-e2e`) whose light is not on that
@@ -15,17 +15,6 @@ const legHash = (id: string) => `#map/leg/${encodeURIComponent(ID)}/${encodeURIC
 // The action, a hover where the pointer lands (#192): the box's own
 // `<title>` and its panel's state.
 const HOVER = "Plug the light into its cambox's USB; WiFi is for hand cameras";
-
-// A real click at a box's middle (its SVG is replaced on every change:
-// retry the read of its rect).
-async function clickBox(page: Page, box: Locator) {
-  await scrollTo(box);
-  await expect(async () => {
-    const r = await box.locator("rect").first().boundingBox();
-    expect(r).not.toBeNull();
-    await page.mouse.click(r!.x + r!.width / 2, r!.y + 14);
-  }).toPass({ timeout: 10_000 });
-}
 
 test("a cambox camera's tally light not on its USB warns on its box, its leg and the strip", async ({ page }) => {
   test.setTimeout(180_000);
@@ -93,7 +82,7 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
     await expect(said).toHaveClass(/\bwarn\b/, { timeout: 30_000 });
     await expect(said.locator(".tile-value")).toHaveText("no tally light");
     // Its panel says the same, a click away, the action in the state's hover.
-    await clickBox(page, box);
+    await clickBox(box);
     await expect(page).toHaveURL(new RegExp(`#map/device/${VIDEO.cam}$`));
     await expect(page.getByTestId("map-state")).toHaveText("no tally light");
     await expect(page.getByTestId("map-state")).toHaveAttribute("title", HOVER);
