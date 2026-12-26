@@ -6,8 +6,8 @@
 //! sends each differing row through the one subscription path
 //! ([`Changes::apply`], logged with the user), skips rows already as the
 //! scene asks, keeps going past a failed row, then reads every receiver
-//! back and reports each row. A switch is never made on its own; the
-//! receivers of the last one that come online after it get their rows set
+//! back and reports each row. A switch is never made on its own, but for the
+//! one way back the box's config names ([`standby`], #375); the receivers of the last one that come online after it get their rows set
 //! ([`follow`], #252). A row naming a device renamed outside dcontroller,
 //! or a source never on the network here, is held: never sent; the scene
 //! takes the new names only on a confirm ([`renames`], #251). A scene also
@@ -32,6 +32,7 @@ pub(crate) mod http;
 pub mod renames;
 pub mod settings;
 mod settle;
+pub mod standby;
 mod store;
 pub mod stuck;
 #[cfg(test)]
@@ -537,6 +538,7 @@ pub struct Scenes {
     follow: Mutex<follow::Follow>,
     stuck: Mutex<stuck::Stuck>,
     settings: settings::Settings,
+    standby: standby::State,
 }
 
 /// The receivers of `scene` a switch could not set: not listed, or not
@@ -686,6 +688,7 @@ impl Scenes {
             return Ok(None);
         };
         let mut out = api::LastSwitch {
+            standby: self.standby.of(&name),
             name: name.clone(),
             at: u64::try_from(at).unwrap_or(0),
             user,
@@ -833,8 +836,20 @@ impl Scenes {
         asked: Asked<'_>,
         req: &api::SceneApply,
     ) -> Result<api::SceneResult, SceneError> {
-        let user = asked.user;
         let _one = self.turn(&asked, SWITCH, "nothing sent, preview again")?;
+        self.apply_held(store, changes, dante, asked, req)
+    }
+
+    /// [`Scenes::apply`] with the switch lock held by the caller.
+    fn apply_held(
+        &self,
+        store: &Store,
+        changes: &Changes,
+        dante: &Shared,
+        asked: Asked<'_>,
+        req: &api::SceneApply,
+    ) -> Result<api::SceneResult, SceneError> {
+        let user = asked.user;
         info!(%user, name = %req.name, at = %req.at, rows = ?req.rows, "scene: switch asked");
         let scene = store
             .scene(&req.name)

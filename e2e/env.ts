@@ -263,6 +263,10 @@ export const NOSETTINGS = {
   app: "e2e-tally",
 } as const;
 
+// The scene that goes back by itself and where to (#375, `[standby]` in the
+// suite's config): neither exists but in standby.spec.ts.
+export const STANDBY = { scene: "e2e standby mixer", back: "e2e standby live" };
+
 // The venue's event set (#294, `[[event]]` in the suite's config): the
 // rig service's double (`display`, ok while it answers and is on: its
 // health is warn), the test device, the OBS stand-in node and its JPEG XS

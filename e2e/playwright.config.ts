@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
-import { DSYNC, EVENT, FAR, INTERCOM, NAMES, NOSETTINGS, PIN, RIG, SERVICE, SWITCHES, TLS, VDISPLAY, VIDEO, root, routed, run } from "./env";
+import { DSYNC, EVENT, FAR, INTERCOM, NAMES, NOSETTINGS, PIN, RIG, SERVICE, STANDBY, SWITCHES, TLS, VDISPLAY, VIDEO, root, routed, run } from "./env";
 
 // The suite sends real Dante and mDNS packets (a test device, fake dstack
 // peers, floods, 96 s browsers): only inside isolated.sh's network
@@ -68,8 +68,10 @@ writeFileSync(
     // The rig test (#259 step 3): the stand-in rig server.
     `[rig_test]\nurl = "http://${RIG.at}"\nvenue = "${RIG.venue}"\ntoken_file = "${RIG.tokenFile}"\n` +
     // The venue's alarms (#259): judged only while the hub's double says a
-    // production runs, which it does for `alarms.spec.ts` alone.
+    // production runs, which it does for `alarms.spec.ts` and `standby.spec.ts`.
     `[alarms]\nproduction = { service = "${INTERCOM.at}", pointer = "/event_live", equals = true }\n` +
+    // A scene with a way back by itself (#375).
+    `[standby]\nscene = "${STANDBY.scene}"\nback = "${STANDBY.back}"\n` +
     // The switch ports (#215): the stand-in switches on e2e1.
     `[switches]\ncommunity = "${SWITCHES.community}"\ninterface = "e2e1"\n` +
     // The web UI's own TLS (#247).
