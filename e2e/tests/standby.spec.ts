@@ -110,7 +110,13 @@ test("the box goes back by itself when the scene's source dies, and says so unti
     await expect.poll(alarm, { timeout: 30_000 }).toBeNull();
   } finally {
     await production(0);
-    for (const d of devices) d.kill("SIGKILL");
+    // Asked to end, they say goodbye; one that is killed stays listed until
+    // its records run out, up to 2 min.
+    for (const d of devices.filter((d) => d.exitCode === null && d.signalCode === null)) {
+      const exited = new Promise((r) => d.once("exit", r));
+      d.kill("SIGTERM");
+      await exited;
+    }
     for (const s of await get("/scenes")) await post("/scenes/delete", { name: s.name });
     for (const name of [RX, MIXER]) {
       await expect.poll(async () => ((await get("/devices")).devices as Dev[]).some((d) => d.name === name), { timeout: 120_000, intervals: [2_000] }).toBe(false);
