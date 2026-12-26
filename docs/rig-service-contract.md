@@ -101,6 +101,8 @@ mediabox runs it on the boxes it sets up (camera-box#1602). On other PCs it stay
 - The service logs every change it applied, with its caller.
 - A write may need a bearer token. The service keeps it in a root-only file, dcontroller keeps it in a root-only file on the venue PC, and both come from the secret store. A token is never logged and never shown in a UI.
 
+- Before an install, a restart or a test on the rig a project asks the venue's dcontroller, `GET /api/events`: while `stop` is true (an event runs, its preparation included, or a production still does) nothing is developed on the rig and no new version goes in. dcontroller tells every project of the rig of each change of the plan by itself.
+
 ## 6. Discovery
 
 The list of what to read lives in dcontroller's config on each site box: one `host:port` per service, or a machine service's address. It never lives in code. A service never hard-codes another service's address.

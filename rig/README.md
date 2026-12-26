@@ -82,6 +82,23 @@ It starts with `systemctl --user enable --now rig-lease-watch.timer` after the i
 
 It starts with `systemctl --user enable --now rig-alarm-watch.timer` after the install, and only after the old relay is off (`systemctl --user disable --now dcontroller-mdns-relay.timer`): its cursor is taken over once.
 
+## The event watch (#386)
+
+`watch/rig_event_watch.py`, run every minute by `rig-event-watch.timer` on dev1, reads every venue's plan of events (`GET /api/events` of its dcontroller, GET only) and tells every project of `facts/projects.toml` once (`watch/rig_event_watch_decision.py`, pure):
+
+| What | When |
+|---|---|
+| a day of the next 14 whose events were changed, added or taken off, by itself or with its weekly plan | once it has stood 2 minutes |
+| the stop: from when to when nobody develops on the rig or installs a new version | 12 hours before the event starts (a change told so late says it itself) |
+| the event is over | once `stop` is false again: a production that takes longer keeps it back |
+
+- A day of the weekly plan that only comes nearer is told to nobody. A project that starts to work on the rig goes into `facts/projects.toml`.
+- One look sends one project one message, whatever it has to say. One whose session did not take it is asked again after 10 minutes, until the event is over; then it is an `ERROR` line ("was never taken by").
+- The pace is the one of all watches (`~/.local/state/rig-watch/pace.json`), the state `~/.local/state/rig-event-watch/state.json`, written before the first send and after each one taken. A lost state tells the coming stop and the days with an entry of their own once more.
+- A venue whose dcontroller has no plan (an older version, HTTP 404) or does not answer is a line in the journal, no error.
+
+It starts with `systemctl --user enable --now rig-event-watch.timer` after the install.
+
 ## The rig test (#259 step 3)
 
 On demand, one report: everything OK under the event's load, or each problem by name (owner 18.12.2026). The owner switches the venue on and starts the test in dcontroller's page; the page calls the rig server, which runs the runner on dev1.

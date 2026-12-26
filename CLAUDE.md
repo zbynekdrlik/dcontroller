@@ -22,6 +22,7 @@ Web Dante controller, so Dante control does not depend on a Windows PC with Dant
 - Scenes: read-back, arrival, switch lock → `.claude/rules/scenes.md` (auto-loads on `crates/server/src/scenes.rs`, `scenes/**`)
 - Event readiness (`[[event]]`, `/api/readiness`, the event tile) → `.claude/rules/readiness.md` (auto-loads on the `readiness` files, `video/received.rs`)
 - The venue's alarms (`[alarms]`, `/api/alarms`, the judge, the line on every page) → `.claude/rules/alarms.md` (auto-loads on the `alarms` files, `api/src/rules.rs`)
+- The plan of events (`/api/events`, the Events page, who is told) → `docs/HANDOVER.md` "The plan of the venue's events", `rig/README.md` "The event watch"
 - The rig test from the page (`[rig_test]`, `/api/rigtest`, the Rig test page) → `.claude/rules/rigtest.md` (auto-loads on the `rigtest` files)
 - Rig services, contract v2, what a machine join may do → `.claude/rules/services.md` (auto-loads on `crates/server/src/services*`, `crates/api/src/service*`, `crates/api/src/machines*`)
 - Switch ports (MNDP, SNMP, MAC table) → `.claude/rules/switches.md` (auto-loads on `crates/server/src/switches*`, the web's switch files, `e2e/fake-switch.ts`)
