@@ -2,7 +2,6 @@ use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 
 use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig, ResolverOpts};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::proto::op::{Message, ResponseCode};
 use hickory_resolver::proto::rr::rdata::PTR;
 use hickory_resolver::proto::rr::{Name, Record};
@@ -168,7 +167,7 @@ fn resolver(port: u16) -> TokioResolver {
     opts.cache_size = 0;
     opts.attempts = 0;
     opts.timeout = Duration::from_millis(500);
-    b.build().unwrap()
+    build(b).unwrap()
 }
 
 fn names_of(a: &Addresses, k: &Known) -> Vec<(String, String)> {
@@ -209,6 +208,36 @@ async fn a_name_is_read_kept_while_the_dns_is_down_and_dropped_when_it_goes() {
     a.read_names(&dns, &k, start + EVERY * 5).await.unwrap();
     assert_eq!(names_of(&a, &k), named);
     assert_eq!(names_of(&a, &Known::default()), []);
+}
+
+/// #383: a Dante device on this box binds its own ports, which lie below
+/// the system's; one of them must not be a question's just then.
+#[tokio::test]
+async fn a_question_leaves_from_a_port_the_system_picks() {
+    let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap();
+    let ends: Vec<u16> = (range.split_whitespace())
+        .map(|p| p.parse().unwrap())
+        .collect();
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let dns = resolver(sock.local_addr().unwrap().port());
+    let (asked, from) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, from)) = sock.recv_from(&mut buf) {
+            let mut a = Message::from_vec(&buf[..n]).unwrap().into_response();
+            a.metadata.response_code = ResponseCode::NXDomain;
+            sock.send_to(&a.to_vec().unwrap(), from).unwrap();
+            asked.send(from.port()).unwrap();
+        }
+    });
+    for n in 1..=40u8 {
+        let none = dns.reverse_lookup(Ipv4Addr::new(10, 0, 7, n)).await;
+        assert!(none.is_err(), "{none:?}");
+        let port = from
+            .recv_timeout(Duration::from_secs(5))
+            .expect("it was asked");
+        assert!((ends[0]..=ends[1]).contains(&port), "{port} of {ends:?}");
+    }
 }
 
 #[tokio::test]

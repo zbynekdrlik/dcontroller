@@ -24,9 +24,10 @@ use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use dcontroller_api as api;
-use hickory_resolver::TokioResolver;
 use hickory_resolver::net::NetError;
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::proto::rr::RData;
+use hickory_resolver::{ResolverBuilder, TokioResolver};
 use tracing::{info, warn};
 
 use crate::services::host_of;
@@ -174,6 +175,14 @@ impl Known {
         }
         k
     }
+}
+
+/// The resolver `b` describes, as every one here is built: the system picks
+/// the port of each question (#383). The library's own pick is any from 1024
+/// up, a port of a Dante device that starts on this box just then too.
+fn build(mut b: ResolverBuilder<TokioRuntimeProvider>) -> Result<TokioResolver, NetError> {
+    b.options_mut().os_port_selection = true;
+    b.build()
 }
 
 impl Addresses {
@@ -402,7 +411,7 @@ fn known(s: &crate::Shared) -> Known {
 pub fn start(s: crate::Shared, stop: Arc<AtomicBool>) {
     tokio::spawn(async move {
         let mut dns = None;
-        let system = || TokioResolver::builder_tokio().and_then(|b| b.build());
+        let system = || TokioResolver::builder_tokio().and_then(build);
         let agent = crate::noanswer::agent().build();
         while !stop.load(Ordering::Relaxed) {
             let k = known(&s);
