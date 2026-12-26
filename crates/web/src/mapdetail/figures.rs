@@ -83,6 +83,12 @@ fn device(d: Detail, name: &str) -> AnyView {
         }
         _ => Vec::new(),
     });
+    // What a camera sends (#381).
+    let camera = d.m.video.with(|v| match v {
+        Some(Ok(v)) => map::camera_sends(v, name).cloned(),
+        _ => None,
+    });
+    let camera = camera.and_then(|c| quality("map-fig-jxs", &c, "JPEG XS".to_owned()));
     let encoders = sent
         .iter()
         .filter_map(|c| quality("map-fig-encoder", c, map::encoder_name(c)))
@@ -136,6 +142,7 @@ fn device(d: Detail, name: &str) -> AnyView {
         view! {
             {own}
             {program}
+            {camera}
             {encoders}
             {tile("map-fig-in", "Receives".to_owned(), ins.len().to_string(), count(&ins), bad(&ins) > 0)}
             {tile("map-fig-out", "Sends".to_owned(), outs.len().to_string(), count(&outs), bad(&outs) > 0)}

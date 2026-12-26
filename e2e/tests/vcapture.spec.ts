@@ -52,6 +52,12 @@ test("a camera's JPEG XS leg from vcapture is the strih's line, never a second o
   const row = page.getByTestId("map").locator(`.node.row[data-node="${id}"]`);
   await expect(row.locator("title").first()).toContainText("jxs: 1 link ok");
   await expect(row.getByTestId("map-row-why").filter({ hasText: "jxs" })).toHaveCount(0);
+  // The camera's row in its PC says the quality it sends, and so does its
+  // panel (#381).
+  const cam = page.getByTestId("map").locator(`.node.row[data-node="${VIDEO.cam}"]`);
+  await expect(cam.getByTestId("map-row-words")).toHaveText("4 bpp");
+  await page.goto(`/#map/device/${enc(VIDEO.cam)}`);
+  await expect(page.getByTestId("map-fig-jxs")).toContainText("4 bpp", { timeout: 20_000 });
   // The service's panel: its leg's row opens that line, never a leg.
   await page.goto(`/#map/service/${enc(id)}`);
   await expect(page.getByTestId("map-title")).toContainText(id, { timeout: 30_000 });

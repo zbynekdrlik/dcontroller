@@ -272,6 +272,9 @@ pub struct Node {
     /// strih's program encoder), its worst: the word and its state; `None`
     /// for a box that reports none.
     pub out: Option<(String, State)>,
+    /// The quality of the JPEG XS a camera's box sends (#381, `8 bpp`);
+    /// empty for every other box and while it is not known.
+    pub sends: String,
     /// How many devices answer under its name, when more than one (#169,
     /// dstack's warning): its box says so in red.
     pub same_name: Option<usize>,
@@ -407,6 +410,7 @@ impl Node {
             dsync: None,
             capture: None,
             out: None,
+            sends: String::new(),
             same_name: None,
             health: None,
             app: None,
@@ -904,6 +908,29 @@ pub fn bpp_text(c: &dcontroller_api::VideoConn) -> String {
         .map_or_else(String::new, |b| format!("{} bpp", figure(b)))
 }
 
+/// The JPEG XS the camera box `node` sends (#381): as it says itself, else
+/// as its receiver reads it, the lowest quality where it sends in several;
+/// `None` for any other node and while neither names its quality now.
+pub fn camera_sends<'a>(
+    v: &'a dcontroller_api::VideoReport,
+    node: &str,
+) -> Option<&'a dcontroller_api::VideoConn> {
+    let camera = |n: &dcontroller_api::VideoNode| {
+        n.kind == "cambox" && !n.away() && n.name.eq_ignore_ascii_case(node)
+    };
+    if !v.nodes.iter().any(camera) {
+        return None;
+    }
+    let sent = v.connections.iter().filter(|c| {
+        c.kind == "jxs" && video_from(c).eq_ignore_ascii_case(node) && !bpp_text(c).is_empty()
+    });
+    let read = |c: &dcontroller_api::VideoConn| c.direction != "out";
+    sent.min_by(|a, b| {
+        let lower = a.bpp.partial_cmp(&b.bpp);
+        (read(a).cmp(&read(b))).then(lower.unwrap_or(std::cmp::Ordering::Equal))
+    })
+}
+
 /// The JPEG XS outputs a video node reports with their quality (#245:
 /// the strih's program encoder, auto bpp, encode time, frames dropped):
 /// an `out` record never draws a line, so its quality is its node's.
@@ -1186,6 +1213,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
             if out.is_some() {
                 b.out.clone_from(&out);
             }
+            b.sends = camera_sends(v, &n.name).map_or_else(String::new, bpp_text);
             // Its PC is off (#345): grey, as a service's, and what it last
             // said of its capture and its outputs is no reading of now.
             b.gone = b.kind == NodeKind::Video && n.gone();
@@ -3150,6 +3178,70 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, ["in", "cg"]);
+    }
+
+    #[test]
+    fn a_camera_says_the_quality_it_sends() {
+        use dcontroller_api::{VideoConn, VideoNode, VideoReport};
+        let node = |name: &str, kind: &str| VideoNode {
+            name: name.into(),
+            kind: kind.into(),
+            ..VideoNode::default()
+        };
+        let conn = |node: &str, direction: &str, bpp: f64| VideoConn {
+            node: node.into(),
+            source: "cam2".into(),
+            sink: "strih".into(),
+            kind: "jxs".into(),
+            direction: direction.into(),
+            bpp: Some(bpp),
+            ..VideoConn::default()
+        };
+        let mut v = VideoReport {
+            nodes: vec![node("cam2", "cambox"), node("strih", "obs")],
+            connections: vec![conn("strih", "in", 6.0), conn("cam2", "out", 8.0)],
+            ..VideoReport::default()
+        };
+        let says = |v: &VideoReport, name: &str| camera_sends(v, name).map(bpp_text);
+        // As it says itself; as the strih reads it when it does not.
+        assert_eq!(says(&v, "CAM2").as_deref(), Some("8 bpp"));
+        v.connections[1].bpp = None;
+        assert_eq!(says(&v, "cam2").as_deref(), Some("6 bpp"));
+        // An old window is no reading of now.
+        v.connections[0].quality_problems = vec!["no window line yet".into()];
+        assert_eq!(says(&v, "cam2"), None);
+        v.connections[0].quality_problems.clear();
+        // An NDI output has none, a strih is no camera.
+        v.connections[0].kind = "ndi".into();
+        assert_eq!(says(&v, "cam2"), None);
+        v.connections[0] = conn("strih", "in", 6.0);
+        v.nodes[0].kind = "obs".into();
+        assert_eq!(says(&v, "cam2"), None);
+        // Each camera its own; one that sends in two says the lower.
+        v.nodes[0].kind = "cambox".into();
+        v.nodes.insert(0, node("cam1", "cambox"));
+        let of = |source: &str, bpp: f64| VideoConn {
+            source: source.into(),
+            ..conn(source, "out", bpp)
+        };
+        let two = VideoReport {
+            connections: vec![of("cam1", 4.0), of("cam2", 8.0), of("cam2", 6.0)],
+            ..v.clone()
+        };
+        assert_eq!(says(&two, "cam1").as_deref(), Some("4 bpp"));
+        assert_eq!(says(&two, "cam2").as_deref(), Some("6 bpp"));
+        v.nodes.remove(0);
+        // On its box on the Map, and gone with its PC.
+        let on_the_map = |v: &VideoReport| {
+            let mut g = Graph::default();
+            with_video(&mut g, v, Span::M5);
+            let cam = g.nodes.iter().find(|n| n.name == "cam2").expect("cam2");
+            cam.sends.clone()
+        };
+        assert_eq!(on_the_map(&v), "6 bpp");
+        v.nodes[0].error = Some("No route to host (os error 113)".into());
+        assert!(v.nodes[0].away());
+        assert_eq!(on_the_map(&v), "");
     }
 
     #[test]

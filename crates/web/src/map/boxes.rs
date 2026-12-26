@@ -107,6 +107,10 @@ fn lines(g: &Graph, i: usize) -> Vec<Line> {
                 .map(|p| Line::new("map-node-why", state, p.as_str())),
         );
     }
+    // The quality of the picture a camera sends (#381).
+    if !n.sends.is_empty() {
+        out.push(muted(&format!("JPEG XS {}", n.sends)));
+    }
     // A video node's second words (its Dante input's loss, #279).
     if n.kind == NodeKind::Video && !n.lines[1].is_empty() && !n.off {
         out.push(muted(&n.lines[1]));

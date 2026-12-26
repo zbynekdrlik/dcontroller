@@ -143,6 +143,7 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
         // (the intercom runs over Dante: there they stay).
         if layer != Layer::Video {
             (n.lamp, n.capture, n.out) = (None, None, None);
+            n.sends.clear();
         }
         if layer == Layer::Video && n.kind == NodeKind::Device {
             (n.same_name, n.dsync, n.resend_missing) = (None, None, None);
