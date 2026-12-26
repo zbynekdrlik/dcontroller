@@ -4,8 +4,8 @@ import { newEntries } from "../env";
 // When a device is drawn on the Map (#255, owner 14.12.2026, proposal v2):
 // nothing leaves the Map by itself; the owner sets a device "only when on"
 // or "only on a problem" in its panel, on a confirm, logged in Changes. A
-// device left out has no box and no line, its receiver says "1 source
-// offline", and one button in the bar draws every device left out too, marked.
+// device left out has no box and no line, nothing else says so, and one button
+// in the bar counts them and draws every device left out too, marked.
 const DEVICE = "dc-e2e-device";
 const BRIDGE = "dc-e2e-bridge";
 const GONE = "dc-e2e-show-gone";
@@ -60,8 +60,8 @@ test("a device's Map setting leaves its box out, the hidden button draws it mark
     await expect(value("always")).toHaveAttribute("aria-pressed", "true");
     expect(posted).toEqual([]);
 
-    // "Only when on", confirmed: it is off, so its box and its line go;
-    // the receiver says so; the button counts it.
+    // "Only when on", confirmed: it is off, so its box and its line go; the
+    // button counts it.
     let asked = "";
     page.once("dialog", (d) => {
       asked = d.message();
@@ -74,10 +74,10 @@ test("a device's Map setting leaves its box out, the hidden button draws it mark
     expect(await setting()).toBe("when-on");
     await expect(node(GONE)).toHaveCount(0);
     await expect(line).toHaveCount(0);
-    // Only the button counts it: its receiver's box and the strip say
-    // nothing (owner, 25.12.2026: "nerozumiem tym textom '1 sources offline'").
+    // Only the button counts it: its receiver's box says nothing (owner,
+    // 25.12.2026: "nerozumiem tym textom '1 sources offline'"). The strip's
+    // words are a unit test's (`map/agree.rs`): here a trouble hides them.
     await expect(node(DEVICE)).not.toContainText("offline");
-    await expect(page.getByTestId("map-tiles-top")).not.toContainText(/sources? off/);
     await expect(hidden).toHaveText("1 hidden");
     await expect(hidden).toHaveAttribute("aria-pressed", "false");
     // Its panel stays: the box is chosen, only the drawing leaves it out.

@@ -1299,8 +1299,8 @@ pub fn capture_badge(c: &dcontroller_api::VideoCapture, span: Span) -> (String, 
 }
 
 /// How long a line says that its source left the network, s (#345): from
-/// where a restart is over to where it is plainly switched off, which the
-/// strip only counts.
+/// where a restart is over to where it is plainly switched off, which is no
+/// trouble.
 const LEFT_S: std::ops::RangeInclusive<u64> = 60..=600;
 /// What such a line says: whole, and on its label.
 pub const SOURCE_LEFT: [&str; 2] = ["source off the network", "source off"];
@@ -1375,9 +1375,9 @@ pub fn summary_of<'a>(links: Option<&'a Links>, from: &str, to: &str) -> Option<
 }
 
 /// The graph of `d`'s devices and their connections, with `links`'
-/// figures: a box per device (and per subscribed source that is not on the
-/// network, and per bridge's ASIO side), a line per (source, receiver) pair
-/// with a subscription and two per bridge.
+/// figures: a box per device (and per source off the network that a listed
+/// receiver takes, and per bridge's ASIO side), a line per (source, receiver)
+/// pair with a subscription and two per bridge.
 pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
     let mut g = Graph::default();
     for dev in &d.devices {
@@ -1476,8 +1476,9 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         for (source, channels) in sources {
             let from = match find(&g, &source) {
                 Some(i) => i,
-                // Nobody lists the name and only a receiver that is off asks
-                // for it (the source was renamed meanwhile): no device (#345).
+                // Nobody lists the name and only a receiver that is not on
+                // this network asks for it (the source was renamed meanwhile,
+                // or both are at the other venue): no device here (#345).
                 None if off => continue,
                 None => {
                     g.nodes.push(Node {
@@ -4625,6 +4626,15 @@ mod tests {
         assert!(node_of(&g, "old-card").is_none());
         let pc = node_of(&g, "obs-pc").unwrap();
         assert_eq!(g.edges.iter().filter(|e| e.to == pc).count(), 1);
+        // The same for a receiver that is on at the other venue (#188).
+        d.absent[0].elsewhere = Some(dcontroller_api::Elsewhere {
+            address: "10.77.9.20".into(),
+            interface: "enp2s0".into(),
+        });
+        let g = build(&d, None, Span::H1);
+        assert!(node_of(&g, "obs-pc").is_some_and(|i| g.nodes[i].elsewhere));
+        assert!(node_of(&g, "old-card").is_none());
+        d.absent[0].elsewhere = None;
         // A receiver that is on and asks for it waits for a sound: it stays.
         d.devices.push(dev("listener", 0, &[Some("old-card")]));
         let g = build(&d, None, Span::H1);
