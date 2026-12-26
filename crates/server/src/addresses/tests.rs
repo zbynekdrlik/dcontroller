@@ -233,7 +233,9 @@ async fn a_question_leaves_from_a_port_the_system_picks() {
     for n in 1..=40u8 {
         let none = dns.reverse_lookup(Ipv4Addr::new(10, 0, 7, n)).await;
         assert!(none.is_err(), "{none:?}");
-        let port = from.recv().unwrap();
+        let port = from
+            .recv_timeout(Duration::from_secs(5))
+            .expect("it was asked");
         assert!((ends[0]..=ends[1]).contains(&port), "{port} of {ends:?}");
     }
 }
