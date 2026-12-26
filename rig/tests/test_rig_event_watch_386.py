@@ -52,7 +52,7 @@ def plan(now: int, own: dict | None = None, weekly: dict | None = None, producti
         times = own.get(d.isoformat(), weekly.get(f"{d:%A}".lower(), []))
         if times or d.isoformat() in own:
             days.append({"day": d.isoformat(), "weekday": f"{d:%A}".lower(), "own": d.isoformat() in own,
-                         "events": [event(d.isoformat(), *x) for x in times]})
+                         "events": [event(d.isoformat(), *x) for x in sorted(times)]})
     running = next((e for d in days for e in d["events"] if e["start"] <= now < e["end"]), None)
     slots = [{"slot": s, "events": [{"from": f, "to": t, "name": name} for f, t in x]} for s, x in {**weekly, **own}.items()]
     return {"now": now, "stop": bool(running or production), "running": running, "next": None, "plan": slots,
@@ -76,7 +76,7 @@ class Told:
             decision.forget(self.s, ["obs"], self.now)
             if things := decision.due(self.s, ["obs"], self.now).get("obs"):
                 self.all.append((self.now, [t.line for t in things]))
-                decision.taken(self.s, "obs", things)
+                decision.taken("obs", things)
             assert decision.restore(json.loads(json.dumps(decision.stored(self.s)))) == self.s
             self.now += 60
         return self
@@ -193,6 +193,13 @@ def test_a_silent_venue_still_has_its_stop_told_and_no_end_days_later():
     assert told.until(at(SUNDAY, "12:50")).new() == []
     assert told.until(at("2026-12-30", "10:00"), {"snv": None}).new() == []
     assert told.until(at("2026-12-30", "12:00")).new() == []
+    # Silent all the week, or in the event with a production after it: no end is made up from the times.
+    told = Told(at("2026-12-26", "12:00")).until(at("2026-12-26", "18:00"))
+    assert [t for t, _ in told.until(at("2027-01-05", "12:00"), {"snv": None}).new()] == ["26.12. 20:00", "02.01. 20:00"]
+    told = Told(at(SUNDAY, "07:00")).until(at(SUNDAY, "07:50"))
+    told.new()
+    told.until(at(SUNDAY, "14:00"), {"snv": None}).until(at(SUNDAY, "14:30"), production=True)
+    assert told.until(at(SUNDAY, "18:00")).new() == []
     # Silent only over the end: told when it answers again.
     told = Told(at(SUNDAY, "07:00")).until(at(SUNDAY, "12:50"))
     told.new()
@@ -209,7 +216,32 @@ def test_two_venues_with_one_event_are_one_message_and_the_end_says_what_still_r
     told.until(at(SUNDAY, "14:00"), {"snv": {}, "pp": {"production": True}})
     told.until(at(SUNDAY, "16:00"), both)
     assert [(t, line.split("). ")[1]) for t, line in told.new()] == [
-        ("27.12. 13:02", "PP's runs on: the stop holds."), ("27.12. 14:02", "Work may go on.")]
+        ("27.12. 13:02", "PP's production still runs: the stop holds."), ("27.12. 14:02", "Work may go on.")]
+
+
+@pytest.mark.parametrize(("pp", "pp_silent_from", "said"), [
+    ({}, "12:50", "Work may go on."),
+    ({"weekly": {"sunday": [("08:00", "14:00")]}}, "12:50", "PP's event runs until 14:00: the stop holds."),
+    ({"weekly": {}, "production": True}, None, "Work may go on, but not at PP, where a production runs."),
+])
+def test_an_end_says_how_the_other_venue_stands(pp, pp_silent_from, said):
+    told = Told(at(SUNDAY, "07:00")).until(at(SUNDAY, pp_silent_from or "12:50"), {"snv": {}, "pp": pp})
+    told.new()
+    told.until(at(SUNDAY, "13:30"), {"snv": {}, "pp": None if pp_silent_from else pp})
+    assert [(t, line.split("). ")[1]) for t, line in told.new()] == [("27.12. 13:02", said)]
+
+
+def test_an_event_taken_off_just_before_it_starts_has_no_end():
+    told = Told(at(SUNDAY, "07:00")).until(at(SUNDAY, "07:59"))
+    told.new()
+    got = told.until(at(SUNDAY, "18:00"), own={SUNDAY: []}).new()
+    assert [line.split(", it was")[0] for _, line in got] == ["SNV, Sun 27.12.2026: the plan changed to no event"]
+
+
+def test_a_weekly_entry_out_of_order_is_no_change():
+    weekly = {"sunday": [("18:00", "20:00"), ("08:00", "13:00")]}
+    told = Told(at("2026-12-28", "09:00")).until(at("2027-01-02", "12:00"), weekly=weekly)
+    assert told.new() == []
 
 
 def test_two_events_of_a_day_are_one_stop_and_two_ends():
@@ -234,24 +266,28 @@ def test_a_change_within_the_last_twelve_hours_is_the_stop_itself():
     assert len(told.new()) == 1
     got = told.until(at(SUNDAY, "11:00"), own={SUNDAY: [("07:00", "12:00")]}).new()
     assert len(got) == 1 and "changed to 07:00–12:00" in got[0][1] and "every new version stop" in got[0][1]
+    # A little before the stop counts, too: nobody is told the same twice in an evening.
+    told = Told(at("2026-12-26", "19:00")).until(at("2026-12-26", "19:30"))
+    got = told.until(at(SUNDAY, "11:00"), own={SUNDAY: [("08:30", "13:00")]}).new()
+    assert [t for t, _ in got] == ["26.12. 19:32"]
 
 
 def test_who_did_not_take_it_is_asked_again_and_learns_the_plan_as_it_is():
     now, s = at("2026-12-26", "20:00"), decision.State()
     decision.look("snv", s, plan(now), now)
     decision.tell(s, ["snv"], now)
-    decision.refused(s, "obs", "obs has no live session: only the owner starts sessions", now)
-    decision.refused(s, "dstack", "not delivered: home did not confirm, outcome unknown", now)
+    decision.refused("obs", s.things, "obs has no live session: only the owner starts sessions", now)
+    decision.refused("dstack", s.things, "not delivered: home did not confirm, outcome unknown", now)
     assert decision.due(s, ALL, now + 599) == {}
     assert list(decision.due(s, ALL, now + 600)) == ["obs"]
     assert list(decision.due(s, ALL, now + 3600)) == ALL
-    decision.taken(s, "obs", decision.due(s, ALL, now + 600)["obs"])
-    for t in (now + 3600, now + 3720):
+    decision.taken("obs", decision.due(s, ALL, now + 600)["obs"])
+    for t in (now + 600, now + 720):  # what is new does not wait for the hour
         decision.look("snv", s, plan(t, {SUNDAY: [("10:00", "15:00")]}), t)
     assert [t.line.split(":", 1)[1][:33] for t in decision.due(s, ALL, t)["dstack"]] == [" the plan changed to 10:00–15:00 S"[:33]]
     end = at(SUNDAY, "15:00")
     assert decision.due(s, ALL, end) == {}
-    assert decision.forget(s, ALL, end) == [f"change snv {SUNDAY} {now + 3720}: not taken by dstack, obs"]
+    assert decision.forget(s, ALL, end) == [f"change snv {SUNDAY} {now + 720}: not taken by dstack, obs"]
     assert s.things == []
 
 
@@ -343,7 +379,7 @@ def test_the_script_tells_every_project_once_and_a_venue_with_no_plan_is_no_fail
     assert rig.look().returncode == 0
     assert len(rig.sent()) == 2
     state = json.loads(rig.state.read_text())
-    state["later"]["dstack"] -= 601
+    state["things"][0]["later"]["dstack"] -= 601
     rig.state.write_text(json.dumps(state))
     rig.sessions(obs="live", dstack="live")
     assert "taken by dstack: stop snv" in rig.look().stdout
@@ -354,6 +390,9 @@ def test_the_script_tells_every_project_once_and_a_venue_with_no_plan_is_no_fail
     rig.look()
     state = json.loads(rig.state.read_text())
     state["venues"]["snv"]["clear"] -= 121
+    for day in state["venues"]["snv"]["days"].values():  # begun before midnight, its day is not in the answer any more
+        for event in day["events"]:
+            event[1] = min(event[1], ended["now"] - 1)
     rig.state.write_text(json.dumps(state))
     (tmp_path / "pace.json").unlink()
     assert rig.look().returncode == 0

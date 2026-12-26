@@ -533,7 +533,7 @@ fn App() -> impl IntoView {
                 && ctl.renaming.get_untracked().is_none()
                 && ctl.setting.get_untracked().is_none()
                 && !ctl.busy.get_untracked()
-                && !ev.editing();
+                && !(view_now.get_untracked() == View::Events && ev.editing());
             if new_version(VERSION, &server) && quiet {
                 leptos::logging::log!("server runs {server}, this page {VERSION}: reloading");
                 let _ = window().location().reload();

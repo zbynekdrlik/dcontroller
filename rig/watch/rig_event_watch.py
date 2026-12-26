@@ -105,10 +105,10 @@ def main() -> int:
             ids = ", ".join(t.id for t in things)
             if why := common.send(project, decision.message(things, links), over=True):
                 if why != common.KEPT:
-                    decision.refused(state, project, why, now)
+                    decision.refused(project, things, why, now)
                 print(f"{project} did not take {ids}: {why}", flush=True)
             else:
-                decision.taken(state, project, things)
+                decision.taken(project, things)
                 print(f"taken by {project}: {ids}", flush=True)
             common.write_state(path, decision.stored(state))
     except OSError as exc:

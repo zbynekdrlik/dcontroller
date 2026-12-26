@@ -178,3 +178,51 @@ test("while an event runs the plan says stop, the page says so and the event set
   expect(await due()).toBe(false);
   expect(msgs).toEqual([]);
 });
+
+test("a read answered while a change is under way never takes it back, and a new version waits for what is being edited", async ({ page }) => {
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  await page.clock.install();
+  let newer = false;
+  await page.route("**/api/version", async (r) => (newer ? r.fulfill({ contentType: "text/plain", body: "v99.0.0 (abcdef0)" }) : r.continue()));
+  // The change reaches the server only after a read that began after it.
+  let go: () => void = () => {};
+  const read = new Promise<void>((done) => (go = done));
+  await page.route("**/api/events", async (r) => {
+    if (r.request().method() === "POST") await read;
+    await r.continue();
+  });
+  try {
+    await page.goto("/#events");
+    await expect(page.getByTestId("events-none")).toBeVisible({ timeout: 30_000 });
+    await page.locator('[data-testid="events-weekday"][data-value="friday"]').click();
+    page.once("dialog", (d) => void d.accept());
+    await page.getByTestId("events-save").click();
+    const old = page.waitForResponse((r) => r.url().endsWith("/api/events") && r.request().method() === "GET");
+    await page.clock.runFor(31_000);
+    await old;
+    go();
+    await expect(page.getByTestId("events-week")).toHaveCount(1);
+    await expect(page.getByTestId("events-day")).toHaveCount(8);
+
+    await page.getByTestId("events-week").getByTestId("events-change").click();
+    await page.getByTestId("events-from").fill("07:07");
+    newer = true;
+    const asked = page.waitForResponse("**/api/version");
+    await page.clock.runFor(16_000);
+    await asked;
+    await page.waitForTimeout(1_000); // a reload would have begun
+    await expect(page.getByTestId("events-from")).toHaveValue("07:07");
+    const again = page.waitForEvent("load");
+    await page.getByTestId("events-cancel").click();
+    await page.clock.runFor(16_000);
+    newer = false;
+    await again;
+    await expect(page.getByTestId("events-week")).toHaveCount(1);
+  } finally {
+    await put(page, "friday", null);
+  }
+  expect(msgs).toEqual([]);
+});
