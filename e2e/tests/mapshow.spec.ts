@@ -36,18 +36,16 @@ test("a device's Map setting leaves its box out, the hidden button draws it mark
   const map = page.getByTestId("map");
   const node = (name: string) => map.locator(`[data-testid="map-node"][data-node="${name}"]`);
   const line = map.locator(`[data-testid="map-edge"][data-from="${GONE}"][data-to="${DEVICE}"]`);
-  const mark = node(DEVICE).getByTestId("map-node-hidden");
   const hidden = page.getByTestId("map-hidden");
   await expect(node(DEVICE)).toBeVisible({ timeout: 40_000 });
   const before = await changes();
   try {
     expect((await subscribe({ channel: "Mic", device: GONE })).status()).toBe(200);
     // Drawn always until set (#255: the owner's correction, a key device
-    // stays): its box, its dotted line, no button, no mark.
+    // stays): its box, its dotted line, no button.
     await expect(node(GONE)).toHaveClass(/\bmissing\b/, { timeout: 40_000 });
     await expect(line).toBeAttached();
     await expect(hidden).toHaveCount(0);
-    await expect(mark).toHaveCount(0);
 
     // Its panel: the setting in force is "Always".
     await page.goto(`/#map/device/${GONE}`);
@@ -76,17 +74,16 @@ test("a device's Map setting leaves its box out, the hidden button draws it mark
     expect(await setting()).toBe("when-on");
     await expect(node(GONE)).toHaveCount(0);
     await expect(line).toHaveCount(0);
-    // Its words, the source's name in its hover (an SVG `<title>` inside the
-    // text, so the text's content holds both).
-    await expect(mark).toHaveAttribute("data-count", "1");
-    await expect(mark).toContainText("1 source offline");
-    await expect(mark.locator("title")).toHaveText(`${GONE}: not on the network · not drawn`);
+    // Only the button counts it: its receiver's box and the strip say
+    // nothing (owner, 25.12.2026: "nerozumiem tym textom '1 sources offline'").
+    await expect(node(DEVICE)).not.toContainText("offline");
+    await expect(page.getByTestId("map-tiles-top")).not.toContainText(/sources? off/);
     await expect(hidden).toHaveText("1 hidden");
     await expect(hidden).toHaveAttribute("aria-pressed", "false");
     // Its panel stays: the box is chosen, only the drawing leaves it out.
     await expect(page.getByTestId("map-title")).toContainText(GONE);
 
-    // The button draws it with its line, and the mark goes. Nothing is
+    // The button draws it with its line. Nothing is
     // chosen meanwhile: what came stands out by its frame, the rest steps
     // back (owner, 25.12.2026: "vobec neviem ktore zariadenia vlastne
     // pribudli na mapu").
@@ -95,7 +92,6 @@ test("a device's Map setting leaves its box out, the hidden button draws it mark
     await expect(hidden).toHaveAttribute("aria-pressed", "true");
     await expect(node(GONE)).toHaveCount(1);
     await expect(line).toBeAttached();
-    await expect(mark).toHaveCount(0);
     await page.mouse.move(2, 2);
     await expect(node(GONE)).toHaveCSS("opacity", "1");
     await expect(node(GONE).locator("text.name")).toHaveCSS("opacity", "1");
@@ -110,18 +106,15 @@ test("a device's Map setting leaves its box out, the hidden button draws it mark
     await page.goto(`/#map/device/${GONE}`);
 
     // "Only on a problem": its line is not measured, nothing is wrong, so
-    // it is out, and the button counts it. It is off the network
-    // all the same, so its receiver still says so.
+    // it is out, and the button counts it.
     page.once("dialog", (d) => void d.accept());
     await value("on-problem").click();
     await expect(edit).toHaveAttribute("data-show", "on-problem");
     expect(await setting()).toBe("on-problem");
     await expect(hidden).toHaveText("1 hidden");
     await expect(node(GONE)).toHaveCount(0);
-    await expect(mark).toContainText("1 source offline");
     await hidden.click();
     await expect(node(GONE)).toHaveCount(1);
-    await expect(mark).toHaveCount(0);
     await hidden.click();
     await expect(node(GONE)).toHaveCount(0);
 
@@ -143,7 +136,6 @@ test("a device's Map setting leaves its box out, the hidden button draws it mark
     await expect(node(GONE)).toHaveCount(1, { timeout: 30_000 });
     await expect(line).toHaveAttribute("data-state", "warn");
     await expect(hidden).toHaveCount(0);
-    await expect(mark).toHaveCount(0);
     await page.unroute("**/api/devices");
     await expect(node(GONE)).toHaveCount(0, { timeout: 30_000 });
     await expect(hidden).toHaveText("1 hidden");

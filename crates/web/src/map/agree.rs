@@ -253,7 +253,7 @@ fn a_source_that_went_off_a_while_ago_is_counted_one_just_lost_is_amber() {
         );
         assert_eq!(
             crate::mapstrip::calm(&old),
-            Some(("1 connection good · 1 source off".to_owned(), "ok"))
+            Some(("1 connection good".to_owned(), "ok"))
         );
     }
 }

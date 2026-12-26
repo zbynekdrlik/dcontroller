@@ -275,11 +275,6 @@ pub struct Node {
     /// How many devices answer under its name, when more than one (#169,
     /// dstack's warning): its box says so in red.
     pub same_name: Option<usize>,
-    /// The sources it is subscribed to that the drawing leaves out while
-    /// they are off the network (#255), each with its own words ("not on
-    /// the network", "on another network"): said on its box instead of
-    /// their lines. Empty for none (and in every graph but the drawn one).
-    pub hidden_sources: Vec<(String, String)>,
     /// A rig service's own health (#197): its box's colour. `None` for
     /// every other box.
     pub health: Option<State>,
@@ -413,7 +408,6 @@ impl Node {
             capture: None,
             out: None,
             same_name: None,
-            hidden_sources: Vec::new(),
             health: None,
             app: None,
             program: None,
@@ -1482,6 +1476,9 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
         for (source, channels) in sources {
             let from = match find(&g, &source) {
                 Some(i) => i,
+                // Nobody lists the name and only a receiver that is off asks
+                // for it (the source was renamed meanwhile): no device (#345).
+                None if off => continue,
                 None => {
                     g.nodes.push(Node {
                         tx: 1,
@@ -4619,6 +4616,22 @@ mod tests {
         d.absent[0].device = dev("obs-pc", 0, &[Some("gone")]);
         let g = build(&d, None, Span::H1);
         assert_eq!(g.nodes.iter().filter(|n| n.name == "gone").count(), 1);
+        // A name only a switched-off receiver still asks for is no device of
+        // the rig: no box and no line (owner, 25.12.2026: "neviem co tam robi
+        // toto foh-abl-yamaha-accelerator", a card renamed while the
+        // listening PC in another room was off).
+        d.absent[0].device = dev("obs-pc", 0, &[Some("old-card"), Some("player")]);
+        let g = build(&d, None, Span::H1);
+        assert!(node_of(&g, "old-card").is_none());
+        let pc = node_of(&g, "obs-pc").unwrap();
+        assert_eq!(g.edges.iter().filter(|e| e.to == pc).count(), 1);
+        // A receiver that is on and asks for it waits for a sound: it stays.
+        d.devices.push(dev("listener", 0, &[Some("old-card")]));
+        let g = build(&d, None, Span::H1);
+        assert!(node_of(&g, "old-card").is_some());
+        let pc = node_of(&g, "obs-pc").unwrap();
+        assert_eq!(g.edges.iter().filter(|e| e.to == pc).count(), 2);
+        d.devices.pop();
         // An absent device that is listed again is the listed one.
         d.absent[0].device.name = "player".into();
         let g = build(&d, None, Span::H1);

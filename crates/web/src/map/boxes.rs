@@ -11,7 +11,7 @@ use super::text::{NAME_H, NAME_PX, SMALL_H, SMALL_PX, width, wrap};
 use super::views::{GONE, named_troubles, with_program};
 use super::{
     Graph, Node, NodeKind, Placed, State, drag_owner, esc, in_trouble, machine_of, machines,
-    node_sel, show,
+    node_sel,
 };
 
 /// The room left of a box's words, over its name and under its last line.
@@ -20,13 +20,12 @@ const PAD_TOP: f64 = 10.0;
 const PAD_END: f64 = 9.0;
 
 /// A line of words under a box's name: its state (muted unless a trouble),
-/// what it is called, what else its tag says, its hover.
+/// what it is called, what else its tag says.
 struct Line {
     testid: &'static str,
     state: State,
     text: String,
     attrs: String,
-    hover: String,
 }
 
 impl Line {
@@ -36,7 +35,6 @@ impl Line {
             state,
             text: text.into(),
             attrs: String::new(),
-            hover: String::new(),
         }
     }
 }
@@ -112,16 +110,6 @@ fn lines(g: &Graph, i: usize) -> Vec<Line> {
     // A video node's second words (its Dante input's loss, #279).
     if n.kind == NodeKind::Video && !n.lines[1].is_empty() && !n.off {
         out.push(muted(&n.lines[1]));
-    }
-    // Its sources the drawing leaves out while off (#255), named in its
-    // hover, instead of their lines across the Map.
-    if !n.hidden_sources.is_empty() {
-        let count = n.hidden_sources.len();
-        out.push(Line {
-            attrs: format!(r#" data-count="{count}""#),
-            hover: show::hidden_hover(&n.hidden_sources),
-            ..Line::new("map-node-hidden", State::Unknown, show::hidden_words(count))
-        });
     }
     out
 }
@@ -325,13 +313,8 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         // One text per thing said, a line of it under the other.
         let parts = wrap(&l.text, r.w - 2.0 * PAD_X, SMALL_PX);
         let spans = machines::spans(x, &parts);
-        let hover = if l.hover.is_empty() {
-            String::new()
-        } else {
-            format!("<title>{}</title>", esc(&l.hover))
-        };
         words.push_str(&format!(
-            r#"<text class="{class}" data-testid="{}" data-state="{}"{} x="{x:.1}" y="{:.1}">{hover}{spans}</text>"#,
+            r#"<text class="{class}" data-testid="{}" data-state="{}"{} x="{x:.1}" y="{:.1}">{spans}</text>"#,
             l.testid,
             l.state.class(),
             l.attrs,

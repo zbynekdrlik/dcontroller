@@ -43,32 +43,18 @@ pub fn by_view(
 }
 
 /// What the strip says while nothing is wrong, and its colour: how many of
-/// the view's connections are good, and how many sources a receiver takes
-/// from are off, so that green never stands for the whole rig while half of
-/// it is dark. `None`: the view has no connection.
+/// the view's connections are good. What is off says so at its own box.
+/// `None`: the view has no connection.
 pub fn calm(g: &map::Graph) -> Option<(String, &'static str)> {
     if g.edges.is_empty() {
         return None;
     }
-    let count = |n: usize, what: &str| match n {
-        0 => None,
-        1 => Some(format!("1 {what}")),
-        n => Some(format!("{n} {what}s")),
-    };
     let ok = g.edges.iter().filter(|e| e.state == map::State::Ok).count();
-    let off = |i: usize| g.nodes[i].kind == map::NodeKind::Missing;
-    let sources = (0..g.nodes.len())
-        .filter(|&i| off(i) && g.edges.iter().any(|e| e.from == i && !off(e.to)))
-        .count();
-    let (good, class) = match count(ok, "connection") {
-        Some(good) => (format!("{good} good"), "ok"),
-        None => ("nothing measured yet".to_owned(), "idle"),
-    };
-    let words = match count(sources, "source") {
-        Some(sources) => format!("{good} · {sources} off"),
-        None => good,
-    };
-    Some((words, class))
+    Some(match ok {
+        0 => ("nothing measured yet".to_owned(), "idle"),
+        1 => ("1 connection good".to_owned(), "ok"),
+        n => (format!("{n} connections good"), "ok"),
+    })
 }
 
 /// The strip: the rig's own tiles in trouble (a PC by its machine's name in
