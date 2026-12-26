@@ -144,9 +144,9 @@ pub struct Pulse {
 /// One RX flow slot in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PulseFlow {
-    /// The devices that feed it, as last read; `None` for a slot not known
-    /// to carry a flow (a new one is read within [`FLOWS_EVERY`]).
-    pub sources: Option<Vec<String>>,
+    /// The devices that feed it, as last read, up to [`FLOWS_EVERY`] ago;
+    /// none for a slot not known to carry a flow.
+    pub sources: Vec<String>,
     /// The largest lateness of that second, in samples: 0 when nothing came.
     pub lateness: u32,
 }
@@ -166,7 +166,8 @@ pub fn pulse(
         flows: (1u16..)
             .zip(lateness)
             .map(|(slot, &lateness)| PulseFlow {
-                sources: active.and_then(|a| a.get(&slot)).map(|f| f.sources.clone()),
+                sources: (active.and_then(|a| a.get(&slot)))
+                    .map_or_else(Vec::new, |f| f.sources.clone()),
                 lateness,
             })
             .collect(),

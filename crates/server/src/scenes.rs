@@ -688,7 +688,7 @@ impl Scenes {
             return Ok(None);
         };
         let mut out = api::LastSwitch {
-            standby: self.standby.of(&name),
+            standby: self.standby.of(&name, std::time::Instant::now()),
             name: name.clone(),
             at: u64::try_from(at).unwrap_or(0),
             user,

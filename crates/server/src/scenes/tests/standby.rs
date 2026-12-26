@@ -3,20 +3,26 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::latency::{Pulse, PulseFlow};
-use crate::scenes::standby::{self, Config, USER, Watch, Watched, check, watched};
+use crate::scenes::standby::{
+    self, Config, USER, Watch, Watched, Went, check, hindrance, pair, watched,
+};
 
 const SOURCE: &str = "mixer";
+/// A flow's source ("": not read yet) and its lateness.
+type Flow = (&'static str, u32);
 
-/// A heartbeat at `s` with a flow per entry: its source (`None`: not read
-/// yet) and its lateness.
-fn beat(t0: Instant, s: u64, flows: &[(Option<&str>, u32)]) -> Pulse {
+/// A heartbeat at `s` with `flows`.
+fn beat(t0: Instant, s: u64, flows: &[Flow]) -> Pulse {
     Pulse {
         receiver: "stream".into(),
         at: t0 + Duration::from_secs(s),
         flows: flows
             .iter()
             .map(|(from, lateness)| PulseFlow {
-                sources: from.map(|f| vec![f.to_owned()]),
+                sources: (!from.is_empty())
+                    .then(|| (*from).to_owned())
+                    .into_iter()
+                    .collect(),
                 lateness: *lateness,
             })
             .collect(),
@@ -24,70 +30,68 @@ fn beat(t0: Instant, s: u64, flows: &[(Option<&str>, u32)]) -> Pulse {
 }
 
 /// The silence said after each of `beats`, a second apart.
-fn silences(w: &mut Watch, t0: Instant, from: u64, beats: &[&[(Option<&str>, u32)]]) -> Vec<u32> {
+fn silences(w: &mut Watch, t0: Instant, from: u64, beats: &[&[Flow]]) -> Vec<u32> {
     (from..)
         .zip(beats)
         .map(|(s, flows)| w.beat(&beat(t0, s, flows), SOURCE))
         .collect()
 }
 
+const ON: &[Flow] = &[("Mixer", 90)];
+const OFF: &[Flow] = &[("mixer", 0), ("", 0)];
+
 #[test]
 fn a_source_heard_before_counts_its_seconds_of_silence() {
     let (mut w, t0) = (Watch::default(), Instant::now());
-    let on: &[(Option<&str>, u32)] = &[(Some("Mixer"), 90)];
-    let off: &[(Option<&str>, u32)] = &[(Some("mixer"), 0)];
     assert_eq!(
-        silences(&mut w, t0, 0, &[on, off, off, on, off, off, off, off]),
+        silences(&mut w, t0, 0, &[ON, OFF, OFF, ON, OFF, OFF, OFF, OFF]),
         [0, 1, 2, 0, 1, 2, 3, 4]
     );
     assert!(w.heard());
-    // Its flow is gone from the receiver's list: as silent as a flow at 0.
-    assert_eq!(
-        silences(&mut w, t0, 8, &[&[], &[(Some("live"), 50)]]),
-        [5, 6]
-    );
+    // Its flows are gone from the receiver: as silent as flows at 0.
+    assert_eq!(silences(&mut w, t0, 8, &[&[], &[]]), [5, 6]);
 }
 
 #[test]
 fn a_source_never_heard_is_not_missed() {
     let (mut w, t0) = (Watch::default(), Instant::now());
-    let off: &[(Option<&str>, u32)] = &[(Some("mixer"), 0), (Some("live"), 40)];
-    assert_eq!(silences(&mut w, t0, 0, &[off; 5]), [0; 5]);
+    assert_eq!(silences(&mut w, t0, 0, &[OFF; 5]), [0; 5]);
+    // Another one is heard: that says nothing of the mixer.
+    assert_eq!(silences(&mut w, t0, 5, &[&[("live", 40)], OFF]), [0, 0]);
     assert!(!w.heard());
     // Nor one forgotten since: after a switch it has to be heard again.
-    silences(&mut w, t0, 5, &[&[(Some("mixer"), 9)]]);
+    silences(&mut w, t0, 7, &[ON]);
     w.reset();
-    assert_eq!(silences(&mut w, t0, 6, &[off; 5]), [0; 5]);
+    assert_eq!(silences(&mut w, t0, 8, &[OFF; 5]), [0; 5]);
 }
 
 #[test]
-fn a_flow_not_read_yet_may_be_the_source() {
-    // The source started again and comes on a new slot: its flow is read
-    // within a minute, and until then it is no silence, and not heard either.
+fn any_sound_ends_the_silence_whatever_its_flow_is_known_to_carry() {
+    // The mixer started again and comes on a slot not read yet, or on one
+    // that still reads as Live's: for up to a minute.
     let (mut w, t0) = (Watch::default(), Instant::now());
-    let new: &[(Option<&str>, u32)] = &[(Some("mixer"), 0), (None, 70)];
-    assert_eq!(silences(&mut w, t0, 0, &[new; 4]), [0; 4]);
-    assert!(!w.heard());
-    let on: &[(Option<&str>, u32)] = &[(Some("mixer"), 80)];
-    let off: &[(Option<&str>, u32)] = &[(Some("mixer"), 0), (None, 0)];
+    let new: &[Flow] = &[("mixer", 0), ("", 70)];
+    let old: &[Flow] = &[("live", 70), ("mixer", 0)];
+    assert_eq!(silences(&mut w, t0, 0, &[new, old]), [0, 0]);
+    assert!(!w.heard(), "not known to be the mixer");
     assert_eq!(
-        silences(&mut w, t0, 4, &[on, off, off, new, new, off]),
-        [0, 1, 2, 0, 0, 1]
+        silences(&mut w, t0, 2, &[ON, OFF, OFF, new, OFF, OFF, old, OFF]),
+        [0, 1, 2, 0, 1, 2, 0, 1]
     );
 }
 
 #[test]
 fn a_receiver_that_started_again_has_to_hear_it_anew() {
     let (mut w, t0) = (Watch::default(), Instant::now());
-    let on: &[(Option<&str>, u32)] = &[(Some("mixer"), 80)];
-    let off: &[(Option<&str>, u32)] = &[(Some("mixer"), 0)];
-    silences(&mut w, t0, 0, &[on, off]);
+    silences(&mut w, t0, 0, &[ON, OFF]);
+    assert!(!w.stale(t0 + Duration::from_secs(4)));
+    assert!(w.stale(t0 + Duration::from_secs(5)));
     // Its heartbeats stop for 4 s; its flows are not up yet.
-    assert_eq!(silences(&mut w, t0, 5, &[off; 6]), [0; 6]);
+    assert_eq!(silences(&mut w, t0, 5, &[OFF; 6]), [0; 6]);
     assert!(!w.heard());
     // One or two lost on the way are no restart.
-    silences(&mut w, t0, 11, &[on]);
-    assert_eq!(silences(&mut w, t0, 14, &[off, off, off]), [1, 2, 3]);
+    silences(&mut w, t0, 11, &[ON]);
+    assert_eq!(silences(&mut w, t0, 14, &[OFF, OFF, OFF]), [1, 2, 3]);
 }
 
 fn scene(devices: &[&str], sources: &[Option<&str>]) -> api::Scene {
@@ -136,64 +140,183 @@ fn the_config_names_two_scenes_and_a_silence_long_enough() {
     assert!(toml::from_str::<Config>("scene = \"a\"\nback = \"b\"\nafter = 3").is_err());
     for wrong in [
         config("mix a", "mix a", 3),
+        config("mix a", "Mix A", 3),
         config("", "mix b", 3),
         config("mix a", " mix b", 3),
         config("mix a", "mix b", 2),
-        config("mix a", "mix b", 61),
+        config("mix a", "mix b", 31),
     ] {
         assert!(check(&wrong).is_err(), "{wrong:?}");
     }
 }
 
+/// `mix a` (from the mixer) and `mix b` (from Live) of the receiver
+/// `stream`.
+fn scenes_of(back_receiver: &str, back_source: &str) -> (api::Scene, api::Scene) {
+    let of = |name: &str, rx: &str, source: &str| api::Scene {
+        name: name.into(),
+        ..scene(&[rx], &[Some(source), Some(source)])
+    };
+    (
+        of("mix a", "stream", "mixer"),
+        of("mix b", back_receiver, back_source),
+    )
+}
+
+#[test]
+fn the_two_scenes_are_of_one_receiver_and_of_two_sources() {
+    let c = config("mix a", "mix b", 3);
+    let (a, b) = scenes_of("Stream", "live");
+    assert_eq!(pair(Some(&a), Some(&b), &c).unwrap().source, "mixer");
+    let no = |a: Option<&api::Scene>, b: Option<&api::Scene>| pair(a, b, &c).unwrap_err();
+    assert_eq!(no(None, Some(&b)), "no scene named \"mix a\"");
+    assert_eq!(no(Some(&a), None), "no scene named \"mix b\"");
+    for (receiver, source) in [("hall", "live"), ("stream", "MIXER")] {
+        let (a, b) = scenes_of(receiver, source);
+        assert!(no(Some(&a), Some(&b)).contains("is no way back"));
+    }
+}
+
+/// The receiver as it stands: each channel from `source`; `None` when it
+/// did not answer.
+fn receiver(source: Option<[&str; 2]>) -> api::Devices {
+    let channels = source.map(|s| api::Channels {
+        tx: vec![],
+        rx: (1..)
+            .zip(s)
+            .map(|(ch, s)| rx(ch, "in", src("OUT", s), Some("connected")))
+            .collect(),
+    });
+    net(vec![
+        api::Device {
+            channels,
+            ..dev("stream", "10.0.0.2:4440", vec![])
+        },
+        dev("live", "10.0.0.3:4440", vec![]),
+    ])
+}
+
+fn hindered(on: &api::Devices) -> Option<Went> {
+    let (a, b) = scenes_of("stream", "live");
+    hindrance(&preview(&a, on, &[]), &preview(&b, on, &[]), on)
+}
+
+#[test]
+fn it_goes_back_only_from_the_scene_as_it_was_switched_to() {
+    // The mixer is off the network already: no hindrance.
+    assert_eq!(hindered(&receiver(Some(["mixer", "Mixer"]))), None);
+    // One channel set by hand since.
+    let by_hand = Some(Went::Over("the receiver was changed by hand"));
+    assert_eq!(hindered(&receiver(Some(["mixer", "songs"]))), by_hand);
+    assert_eq!(hindered(&receiver(Some(["live", "live"]))), by_hand);
+    // A receiver that does not answer may have been changed: not now.
+    let later = |on: &api::Devices, words: &str| match hindered(on) {
+        Some(Went::Later(m)) => assert!(m.contains(words), "{m}"),
+        other => panic!("{other:?}"),
+    };
+    later(&receiver(None), "stream does not answer");
+    // Nor to a source that is off itself.
+    let mut on = receiver(Some(["mixer", "mixer"]));
+    on.devices.pop();
+    later(&on, "live is not on the network");
+}
+
 #[test]
 fn the_last_switch_says_the_way_back_of_its_own_scene_only() {
     let scenes = Scenes::default().with_standby(Some(config("mix a", "mix b", 5)));
-    assert_eq!(scenes.standby.of("mix b"), None);
-    let s = scenes.standby.of("mix a").unwrap();
+    let now = Instant::now();
+    assert_eq!(scenes.standby.of("mix b", now), None);
+    assert_eq!(Scenes::default().standby.of("mix a", now), None);
+    let of = |now| scenes.standby.of("Mix A", now).unwrap();
+    let s = of(now);
     assert_eq!((s.back.as_str(), s.after_s, s.heard), ("mix b", 5, false));
-    assert_eq!(Scenes::default().standby.of("mix a"), None);
+    assert_eq!(s.cannot, "nobody listens");
+    scenes.standby.say(|said| said.heard = true);
+    let now = Instant::now();
+    assert_eq!((of(now).heard, of(now).cannot), (true, String::new()));
+    // The thread is gone: never said to be in force.
+    let s = of(now + Duration::from_secs(15));
+    assert_eq!((s.heard, s.cannot.as_str()), (false, "nobody listens"));
 }
+
+/// 26.12.2026 10:12:46 CET.
+const AT: i64 = 1_798_276_366;
 
 #[test]
 fn it_went_back_until_a_person_switches() {
     let store = Store::memory().unwrap();
     let scenes = Scenes::default().with_standby(Some(config("mix a", "mix b", 3)));
-    assert_eq!(scenes.went_back(&store), Ok(None));
-    // 26.12.2026 10:12:46 CET.
-    store.set_last_switch("mix b", 1_798_276_366, USER).unwrap();
-    assert_eq!(
-        scenes.went_back(&store).unwrap().as_deref(),
-        Some("\"mix a\" fell silent: \"mix b\" since 10:12 by itself")
-    );
+    let said = || scenes.went_back(&store).unwrap();
+    assert_eq!(said(), None);
+    store.set_last_switch("mix b", AT, USER).unwrap();
+    let words = "\"mix a\" fell silent: \"mix b\" since 10:12 by itself";
+    assert_eq!(said().as_deref(), Some(words));
+    scenes
+        .standby
+        .say(|s| s.partly = "1 of 2 rows are as it asks".into());
+    assert_eq!(said(), Some(format!("{words}, 1 of 2 rows are as it asks")));
     assert_eq!(Scenes::default().went_back(&store), Ok(None));
     for (name, user) in [("mix b", "op@x"), ("mix a", USER)] {
-        store.set_last_switch(name, 1_798_276_400, user).unwrap();
-        assert_eq!(scenes.went_back(&store), Ok(None), "{name} {user}");
+        store.set_last_switch(name, AT + 34, user).unwrap();
+        assert_eq!(said(), None, "{name} {user}");
     }
 }
 
 #[test]
-fn another_scene_switched_to_ends_it_with_nothing_sent() {
+fn a_silence_nothing_could_be_done_about_is_said_too() {
     let store = Store::memory().unwrap();
-    let log = std::env::temp_dir().join("dc-standby-nothing-is-logged.jsonl");
-    let changes = Changes::new(log.clone());
-    let dante = Shared::default();
-    let c = config("mix a", "mix b", 3);
-    let scenes = Scenes::default().with_standby(Some(c.clone()));
-    store.set_last_switch("other", 5, "op@x").unwrap();
-    let w = Watched {
-        receiver: "stream".into(),
-        source: "mixer".into(),
-    };
+    let scenes = Scenes::default().with_standby(Some(config("mix a", "mix b", 3)));
+    store.set_last_switch("mix a", AT, "op@x").unwrap();
+    scenes
+        .standby
+        .say(|s| s.stuck = Some((AT + 60, "live is not on the network".into())));
     assert_eq!(
-        scenes.go_back((&store, &changes, &dante), &c, &w),
-        Ok(standby::Went::Over("another scene was switched to"))
+        scenes.went_back(&store).unwrap().as_deref(),
+        Some("\"mix a\" fell silent, not switched: live is not on the network")
     );
-    assert_eq!(store.last_switch().unwrap().unwrap().0, "other");
+    // Switched to by a person since, or away from it.
+    for name in ["mix a", "mix b"] {
+        store.set_last_switch(name, AT + 90, "op@x").unwrap();
+        assert_eq!(scenes.went_back(&store), Ok(None), "{name}");
+    }
+}
+
+/// `go_back` with `mix a` or `mix b` last switched to at [`AT`], the
+/// silence begun at `since` and `still` there; with nothing on the network.
+fn asked(last: &str, since: i64, still: bool) -> Went {
+    let store = Store::memory().unwrap();
+    let log = std::env::temp_dir().join(format!("dc-standby-{}.jsonl", std::process::id()));
+    let changes = Changes::new(log.clone());
+    let c = config("mix a", "mix b", 3);
+    let (a, b) = scenes_of("stream", "live");
+    let w = pair(Some(&a), Some(&b), &c).unwrap();
+    store.add_scene(&a).unwrap();
+    store.add_scene(&b).unwrap();
+    store.set_last_switch(last, AT, "op@x").unwrap();
+    let scenes = Scenes::default().with_standby(Some(c.clone()));
+    let site = (&store, &changes, &Shared::default());
+    let went = scenes.go_back(site, &c, &w, since, || still).unwrap();
+    // Nothing was sent, switched or logged.
+    assert_eq!(store.last_switch().unwrap().unwrap().1, AT);
     assert!(!log.exists());
+    went
+}
+
+#[test]
+fn what_happened_while_the_lock_was_held_ends_it() {
+    let other = Went::Over("another scene was switched to");
+    assert_eq!(asked("mix b", AT + 9, true), other);
+    // Switched to the same scene again after the silence began.
+    let again = Went::Over("switched to again since it fell silent");
+    assert_eq!(asked("mix a", AT, true), again);
+    assert_eq!(asked("mix a", AT - 5, true), again);
+    // The source came back while the lock was waited for.
+    assert_eq!(asked("mix a", AT + 9, false), Went::Over("heard again"));
+    // Else the receiver decides: here it is not on the network.
+    assert!(matches!(asked("mix a", AT + 9, true), Went::Later(_)));
 }
 
 #[test]
 fn a_way_back_is_named_with_the_local_time() {
-    assert_eq!(standby::label(1_798_276_366), "2026-12-26 10:12:46");
+    assert_eq!(standby::label(AT), "2026-12-26 10:12:46");
 }

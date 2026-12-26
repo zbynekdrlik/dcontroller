@@ -310,7 +310,7 @@ impl Judge {
                     .cloned()
                     .or_else(|| self.failing.clone());
                 let losses = self.kept(losses);
-                let standby = self.kept(s.scenes.went_back(&s.history)).flatten();
+                let standby = self.kept(s.scenes.went_back(&s.history));
                 let reads = judge::Reads {
                     ran: up,
                     services,

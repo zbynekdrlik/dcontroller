@@ -169,6 +169,7 @@ fn a_way_back_by_itself_is_in_force_once_its_source_was_heard() {
         source: "mixer".into(),
         after_s: 3,
         heard: true,
+        cannot: String::new(),
     };
     assert_eq!(
         standby_text(&s),
@@ -182,10 +183,14 @@ fn a_way_back_by_itself_is_in_force_once_its_source_was_heard() {
             "chip warn"
         )
     );
-    s.source.clear();
+    // What stands in its way comes first.
+    (s.heard, s.cannot) = (true, "no scene named \"mix b\"".into());
     assert_eq!(
         standby_text(&s),
-        ("mix b by itself: off, no single source".into(), "chip warn")
+        (
+            "mix b by itself: off, no scene named \"mix b\"".into(),
+            "chip warn"
+        )
     );
 }
 

@@ -13,7 +13,7 @@ const MIXER = "dc-e2e-standby-mixer";
 
 type Rx = { channel: number; source: { channel: string; device: string } | null; state: string | null };
 type Dev = { name: string; channels?: { rx: Rx[] } };
-type Last = { name: string; user: string; at: number; standby: { back: string; source: string; after_s: number; heard: boolean } | null };
+type Last = { name: string; user: string; at: number; standby: { back: string; source: string; after_s: number; heard: boolean; cannot: string } | null };
 
 test("the box goes back by itself when the scene's source dies, and says so until a person switches", async ({ page }) => {
   test.setTimeout(420_000);
@@ -60,7 +60,8 @@ test("the box goes back by itself when the scene's source dies, and says so unti
     await take(MIXER, ["Out L", "Out R"]);
     await save(STANDBY.scene);
 
-    // Switched to on the page, by a person: in force once it is heard.
+    // Switched to on the page, by a person: in force once it is heard. (The
+    // receiver holds its rows already: a heartbeat is enough.)
     await page.goto("/#scenes");
     const row = page.locator(`[data-testid="scene-row"][data-name="${STANDBY.scene}"]`);
     await row.getByTestId("scene-preview").click();
@@ -68,7 +69,7 @@ test("the box goes back by itself when the scene's source dies, and says so unti
     await page.getByTestId("scene-confirm-ok").click();
     await expect(page.getByTestId("last-panel")).toContainText(`Last switch: ${STANDBY.scene}`, { timeout: 30_000 });
     // The receiver's flows are read once a minute.
-    await expect.poll(async () => (await last()).standby, { timeout: 90_000 }).toEqual({ back: STANDBY.back, source: MIXER, after_s: 3, heard: true });
+    await expect.poll(async () => (await last()).standby, { timeout: 90_000 }).toEqual({ back: STANDBY.back, source: MIXER, after_s: 3, heard: true, cannot: "" });
     await page.getByTestId("last-check").click();
     const chip = page.getByTestId("last-standby");
     await expect(chip).toHaveText(`${STANDBY.back} by itself after 3 s without ${MIXER}`);

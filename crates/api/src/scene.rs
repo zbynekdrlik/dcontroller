@@ -471,6 +471,8 @@ pub struct Standby {
     pub after_s: u32,
     /// The source was heard: only then can it fall silent.
     pub heard: bool,
+    /// Why it cannot go back at all, else empty.
+    pub cannot: String,
 }
 
 #[cfg(test)]

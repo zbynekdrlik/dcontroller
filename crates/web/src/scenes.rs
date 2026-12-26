@@ -112,9 +112,9 @@ pub fn last_state(l: &LastSwitch) -> String {
 /// The scene's way back by itself (#375) and its chip's colour: in force
 /// once its source was heard.
 pub fn standby_text(s: &Standby) -> (String, &'static str) {
-    if s.source.is_empty() {
+    if !s.cannot.is_empty() {
         (
-            format!("{} by itself: off, no single source", s.back),
+            format!("{} by itself: off, {}", s.back, s.cannot),
             "chip warn",
         )
     } else if s.heard {

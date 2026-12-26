@@ -57,9 +57,9 @@ pub struct Reads {
     pub production_silent: Option<Duration>,
     /// The history DB's error, when it failed now.
     pub history: Option<String>,
-    /// The box switched a scene by itself, in words, and nobody has
-    /// switched since (`[standby]`, #375).
-    pub standby: Option<String>,
+    /// The box switched a scene by itself, or could not, in words
+    /// (`[standby]`, #375); `None` when the store did not say.
+    pub standby: Option<Option<String>>,
     /// The wall clock's unix seconds at this look.
     pub unix: i64,
     /// The OBS boxes whose run changed at this look (OBS started again),
@@ -502,10 +502,14 @@ fn history(r: &Reads, unstored: bool, look: &mut Look) {
 /// until a person switches.
 fn standby(r: &Reads, open: &[String], look: &mut Look) {
     let key = "standby".to_owned();
-    if let Some(w) = &r.standby {
-        look.insert(key, Verdict::Wrong(wrong(w.clone(), OURS, AT_ONCE)));
-    } else if open.contains(&key) {
-        look.insert(key, Verdict::Over("switched by a person"));
+    match &r.standby {
+        Some(Some(w)) => {
+            look.insert(key, Verdict::Wrong(wrong(w.clone(), OURS, AT_ONCE)));
+        }
+        Some(None) if open.contains(&key) => {
+            look.insert(key, Verdict::Over("switched by a person, or heard again"));
+        }
+        _ => {}
     }
 }
 
