@@ -170,11 +170,22 @@ fn belongs(g: &Graph, i: usize, layer: Layer) -> bool {
         NodeKind::Device if picture(&g.nodes[i]) => layer != Layer::Intercom,
         NodeKind::Device | NodeKind::Missing | NodeKind::Asio => layer == Layer::Audio,
         NodeKind::Video => layer == Layer::Video,
-        NodeKind::Service => layer == service_layer(app) && (!helper(app) || in_trouble(g, i)),
+        NodeKind::Service => {
+            layer == service_layer(app) && (!helper(app) || in_trouble(g, i)) && !never_met(g, i)
+        }
         // A leg's own box stands with its leg only; a machine with its
         // parts.
         NodeKind::Leg | NodeKind::Machine => false,
     }
+}
+
+/// Service `i` was never read, so nobody knows what it is, and its PC is
+/// off: no row beside others of that PC (#385: a mediabox that was off
+/// since the server started showed a row "port 8893").
+fn never_met(g: &Graph, i: usize) -> bool {
+    let n = &g.nodes[i];
+    let known = |r: usize| g.nodes[r].kind != NodeKind::Service || g.nodes[r].app.is_some();
+    n.app.is_none() && n.gone && other_rows(g, i).any(known)
 }
 
 /// Whether view `layer` says what the PC of its status service `i` says of
