@@ -84,14 +84,30 @@ export async function asPerson(page: import("@playwright/test").Page) {
   });
 }
 
-/** A click on a box of the Map. The drawing is replaced on a read and when
- * what the mouse points at changes (scrolling a box into view under a still
- * mouse is enough): a click that found its box gone ("Element is not
- * visible") was none, and is made again. In its corner: a page's link, which
- * has a click of its own, may stand in its middle. */
+/** A click on a box of the Map, at its title: a page's link, which has a
+ * click of its own, may stand lower in it. The drawing is replaced on a read
+ * and moves when a panel closes or a line of the page changes its height, so
+ * the click waits until the box stands still and is the topmost thing there;
+ * a click a few px beside it would choose the line that ends at it. */
 export async function clickBox(box: import("@playwright/test").Locator): Promise<void> {
   const { expect } = await import("@playwright/test");
-  await expect(() => box.locator("rect").first().click({ force: true, timeout: 2_000, position: { x: 6, y: 6 } })).toPass({ timeout: 20_000 });
+  const page = box.page();
+  const title = () =>
+    box
+      .locator("rect")
+      .first()
+      .evaluate((rect) => {
+        const b = rect.getBoundingClientRect();
+        const [x, y] = [b.x + b.width / 2, b.y + 14];
+        return { x, y, top: rect.closest("g.node")!.contains(document.elementFromPoint(x, y)) };
+      }, undefined, { timeout: 2_000 });
+  await expect(async () => {
+    await scrollTo(box);
+    const at = await title();
+    await page.waitForTimeout(100);
+    expect(await title()).toEqual({ ...at, top: true });
+    await page.mouse.click(at.x, at.y);
+  }).toPass({ timeout: 20_000 });
 }
 
 // Scrolls an element of the Map into view. The Map's drawing is replaced
