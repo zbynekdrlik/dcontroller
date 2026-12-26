@@ -1,11 +1,11 @@
-//! When each device is drawn on the Map (#255, owner 14.12.2026, proposal
-//! v2): the device panel's setting (always, only when on, only on a
-//! problem) and the Audio drawing's button ("N hidden") that draws the
-//! devices left out too. The setting is changed only on a
+//! When each box is drawn on the Map (#255, owner 14.12.2026, proposal v2;
+//! every box in every view: #385): its panel's setting (always, only when
+//! on, only on a problem) and the drawing's button ("N hidden") that draws
+//! the boxes left out too. The setting is changed only on a
 //! confirm, stored on the box (`POST /api/map-show`) and logged in Changes;
 //! what the drawing leaves out is pure in `map/show.rs`.
 
-use dcontroller_api::{DeviceShow, MapShow, Places};
+use dcontroller_api::{DeviceShow, MapShow, Places, machine_of_key};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -13,11 +13,11 @@ use crate::map::show::Drawn;
 use crate::mappage::MapCtl;
 
 const ALWAYS_HOVER: &str = "Drawn on and off the network.";
-const WHEN_ON_HOVER: &str = "Not drawn while it is off the network: its receivers say so on their boxes, and \"N hidden\" draws it again.";
+const WHEN_ON_HOVER: &str = "Not drawn while it is off; \"N hidden\" draws it again.";
 const ON_PROBLEM_HOVER: &str =
     "Drawn only while it or one of its lines is amber or red; \"N hidden\" draws it again.";
 const HIDDEN_HOVER: &str =
-    "Devices off the network or with no problem, hidden by their own setting: drawn too.";
+    "Boxes that are off or have no problem, hidden by their own setting: drawn too.";
 
 /// A setting's label on its button.
 fn label(s: MapShow) -> &'static str {
@@ -36,9 +36,15 @@ fn hover(s: MapShow) -> &'static str {
     }
 }
 
-/// The confirm's question for setting `device` to `s`.
+/// The confirm's question for setting `device` (a setting's name) to `s`.
 pub fn question(device: &str, s: MapShow) -> String {
-    format!("Show {device} on the Map: {}?", s.words())
+    format!("Show {} on the Map: {}?", name(device), s.words())
+}
+
+/// The box a setting's name is of, as the page calls it: a machine by its
+/// own name (#385).
+fn name(device: &str) -> &str {
+    machine_of_key(device).unwrap_or(device)
 }
 
 async fn send_show(req: &DeviceShow) -> Result<Places, String> {
@@ -58,8 +64,9 @@ async fn send_show(req: &DeviceShow) -> Result<Places, String> {
     res.json().await.map_err(|e| e.to_string())
 }
 
-/// A Dante device's setting in its panel (#255): one button per value,
-/// the one in force pressed; another asks, then sets it.
+/// A box's setting in its panel (#255), `device` the name it is kept by
+/// ([`DeviceShow::device`]): one button per value, the one in force
+/// pressed; another asks, then sets it.
 #[component]
 pub fn ShowEdit(device: String) -> impl IntoView {
     let m = expect_context::<MapCtl>();
@@ -89,10 +96,8 @@ pub fn ShowEdit(device: String) -> impl IntoView {
             match send_show(&req).await {
                 Ok(p) => {
                     m.places.set(Some(p));
-                    m.show_note.set(Some((
-                        device.clone(),
-                        format!("{device}: {}", want.words()),
-                    )));
+                    let done = format!("{}: {}", name(&device), want.words());
+                    m.show_note.set(Some((device, done)));
                 }
                 Err(e) => m.show_note.set(Some((device, e))),
             }
@@ -120,7 +125,7 @@ pub fn ShowEdit(device: String) -> impl IntoView {
     }
 }
 
-/// The Audio drawing's one button (#255, #345): how many devices their
+/// The drawing's one button (#255, #345): how many boxes their
 /// setting hides now; pressed, they are drawn too and stand out. It shows
 /// while there are any (or while it is on), and is built again only when its
 /// count or its state changes, never on every poll that draws the Map again
@@ -157,6 +162,15 @@ mod tests {
         assert_eq!(
             question("stage-rack-tascam", MapShow::Always),
             "Show stage-rack-tascam on the Map: always?"
+        );
+        // A PC, a rig service (#385).
+        assert_eq!(
+            question(&dcontroller_api::machine_key("dev2"), MapShow::OnProblem),
+            "Show dev2 on the Map: only on a problem?"
+        );
+        assert_eq!(
+            question("10.77.9.12:9898", MapShow::OnProblem),
+            "Show 10.77.9.12:9898 on the Map: only on a problem?"
         );
     }
 }

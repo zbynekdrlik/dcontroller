@@ -138,10 +138,15 @@ pub(crate) fn spark_of(values: &[Option<u32>], class: &'static str) -> AnyView {
 /// A device's name as a link to its place on the Map (#123): on every
 /// page a device is the same thing, one click from its connections.
 pub(crate) fn dev_link(name: &str) -> impl IntoView + use<> {
-    let href = crate::map::Sel::Device {
+    let device = crate::map::Sel::Device {
         name: name.to_owned(),
-    }
-    .hash();
+    };
+    box_link(device, name)
+}
+
+/// [`dev_link`] to any box, `sel`: a machine, a rig service (#385).
+pub(crate) fn box_link(sel: crate::map::Sel, name: &str) -> impl IntoView + use<> {
+    let href = sel.hash();
     view! { <a class="devlink" href=href data-testid="dev-link" title="Show this device on the Map">{name.to_owned()}</a> }
 }
 

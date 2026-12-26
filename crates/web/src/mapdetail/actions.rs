@@ -416,10 +416,21 @@ pub(super) fn actions(d: Detail) -> AnyView {
         map::Sel::Service { id } => {
             let node = d.node.get();
             let part = node.clone().unwrap_or_else(|| id.clone());
+            // One that carries no signal stands only while in trouble,
+            // whatever is set: nothing to set (#385).
+            let service = id.clone();
+            let helper = Memo::new(move |_| {
+                d.all.with(|g| {
+                    map::service_node_of(g, &service)
+                        .is_some_and(|i| map::helper(g.nodes[i].app.as_deref()))
+                })
+            });
+            let show = part.clone();
             view! {
                 {node.map(|n| view! { <a class="act" href=dev(&n) data-testid="map-act-device">{format!("Device {n}")}</a> })}
                 {place}
                 <crate::machine::JoinEdit part=part all=d.all/>
+                {move || (!helper.get()).then(|| view! { <crate::mapshow::ShowEdit device=show.clone()/> })}
                 <crate::tally::Lights id=id.clone()/>
                 <crate::svcpanel::Settings id=id/>
             }
@@ -430,6 +441,7 @@ pub(super) fn actions(d: Detail) -> AnyView {
         map::Sel::Machine { name } => view! {
             {place}
             <crate::machine::NameEdit name=name.clone() all=d.all/>
+            <crate::mapshow::ShowEdit device=dcontroller_api::machine_key(&name)/>
             // Its services, each switched on or off here (#260 step 3).
             <crate::svcswitch::Switches machine=name all=d.all/>
         }
@@ -525,8 +537,9 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
         {place}
         // The machine it runs on (#260): a Dante device's, a video node's.
         <crate::machine::JoinEdit part=name.clone() all=d.all/>
-        // When its box is drawn (#255): a Dante device's, listed or not.
-        {(!video_box).then(|| view! { <crate::mapshow::ShowEdit device=name.clone()/> })}
+        // When its box is drawn (#255): a Dante device's, listed or not, a
+        // video node's.
+        <crate::mapshow::ShowEdit device=name.clone()/>
         {body}
     }
     .into_any()

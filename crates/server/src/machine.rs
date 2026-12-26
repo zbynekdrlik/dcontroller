@@ -30,6 +30,9 @@ pub struct Joined {
     pub before: Vec<Option<String>>,
     /// The machine's place, kept across its name's change, when it had one.
     pub place: Option<Kept>,
+    /// When it is drawn on the Map (#385), kept or dropped with its name,
+    /// when it had a setting.
+    pub show: Option<Shown>,
     /// The parts joined to the machine's old name that the request did not
     /// name and that are not on the Map now: they took its new name, or
     /// were taken out with it.
@@ -45,6 +48,18 @@ pub struct Kept {
     pub under: String,
     /// The place that name had before and that gave way.
     pub gave_way: Option<String>,
+}
+
+/// A machine's Map setting across a change of its name (#385).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// The setting it had under its old name.
+    pub show: api::MapShow,
+    /// The name it is kept under now; `None`: its name was taken off, it is
+    /// drawn always.
+    pub under: Option<String>,
+    /// The setting that name had before and that gave way.
+    pub gave_way: api::MapShow,
 }
 
 impl Store {
@@ -124,18 +139,20 @@ impl Store {
             }
             .map_err(|e| e.to_string())?;
         }
-        let (place, also) = match req.was.as_deref() {
+        let (place, show, also) = match req.was.as_deref() {
             Some(old) if old != machine => {
                 let also = others(&tx, old, req, on_map).map_err(|e| e.to_string())?;
                 let place = keep_place(&tx, old, req).map_err(|e| e.to_string())?;
-                (place, also)
+                let show = keep_show(&tx, old, req).map_err(|e| e.to_string())?;
+                (place, show, also)
             }
-            _ => (None, Vec::new()),
+            _ => (None, None, Vec::new()),
         };
         tx.commit().map_err(|e| e.to_string())?;
         Ok(Joined {
             before,
             place,
+            show,
             also,
         })
     }
@@ -220,6 +237,43 @@ fn keep_place(
     }))
 }
 
+/// A machine's name changes from `old`: when it is drawn (#385) goes with
+/// it as its place does. With its name taken off it stays under it while a
+/// part carries the name (the machine's name is that part's again), else
+/// the machine is drawn always.
+fn keep_show(
+    tx: &Transaction<'_>,
+    old: &str,
+    req: &api::MachineSet,
+) -> rusqlite::Result<Option<Shown>> {
+    use crate::mapshow::{forget, move_name, show_in};
+    let new = req.machine.as_str();
+    let key = api::machine_key(old);
+    if new.is_empty() {
+        if req.parts.iter().any(|p| p.eq_ignore_ascii_case(old)) {
+            return Ok(None);
+        }
+        let show = show_in(tx, &key)?;
+        let dropped = forget(tx, &key)? > 0;
+        return Ok(dropped.then_some(Shown {
+            show,
+            under: None,
+            gave_way: api::MapShow::Always,
+        }));
+    }
+    let gave_way = if new.eq_ignore_ascii_case(old) {
+        api::MapShow::Always
+    } else {
+        show_in(tx, &api::machine_key(new))?
+    };
+    let moved = move_name(tx, &key, &api::machine_key(new))?;
+    Ok(moved.map(|show| Shown {
+        show,
+        under: Some(new.to_owned()),
+        gave_way,
+    }))
+}
+
 /// The machine `part` is joined to, inside a transaction.
 fn machine_in(tx: &Transaction<'_>, part: &str) -> rusqlite::Result<Option<String>> {
     tx.query_row(
@@ -293,8 +347,8 @@ pub fn validate(req: &api::MachineSet) -> Result<(), String> {
 
 /// The Changes entries of a request and its outcome: one per part, with
 /// the machine it was joined to before, the one asked for and the one it
-/// is joined to after (or why nothing was stored); and one for the place
-/// that moved with the machine's name. A machine's name taken off names
+/// is joined to after (or why nothing was stored); and one each for the
+/// place and the Map setting (#385) that moved with the machine's name. A machine's name taken off names
 /// every part of it (its place goes to one of them): a part no join named
 /// is not a change and gets no entry, unless no part had a join. A part
 /// the request did not name that went with the machine's old name
@@ -307,6 +361,30 @@ pub fn entries(
 ) -> Vec<api::ChangeEntry> {
     let asked = (!req.machine.is_empty()).then(|| req.machine.clone());
     let was = req.was.as_deref().unwrap_or_default();
+    let shown = done.as_ref().ok().and_then(|d| d.show.clone()).map(|s| {
+        let kept = s.under.is_some();
+        let (before, after) = match kept {
+            true => (s.gave_way, s.show),
+            false => (s.show, api::MapShow::Always),
+        };
+        api::ChangeEntry {
+            at: u64::try_from(at).unwrap_or(0),
+            user: who.to_owned(),
+            kind: "place".to_owned(),
+            what: "show".to_owned(),
+            rx_device: s.under.unwrap_or_else(|| was.to_owned()),
+            rx_label: crate::mapshow::MACHINE.to_owned(),
+            name_before: Some(before.words().to_owned()),
+            name_asked: Some(after.words().to_owned()),
+            name_after: Some(after.words().to_owned()),
+            ok: true,
+            message: match kept {
+                true => format!("kept with the machine's new name (was {was})"),
+                false => "the machine's name taken off".to_owned(),
+            },
+            ..api::ChangeEntry::default()
+        }
+    });
     let moved = done
         .as_ref()
         .ok()
@@ -390,6 +468,7 @@ pub fn entries(
         })
         .chain(followed)
         .chain(moved)
+        .chain(shown)
         .collect()
 }
 

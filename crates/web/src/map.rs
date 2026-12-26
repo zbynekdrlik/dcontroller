@@ -32,8 +32,8 @@ pub(crate) mod testkit;
 mod views;
 
 pub use views::{
-    Layer, asio_node_of, away, chosen_box, drag_owner, in_trouble, machine_node_of, machine_of,
-    node_sel, node_state, only, pointed, rows_of,
+    Layer, asio_node_of, away, chosen_box, drag_owner, helper, in_trouble, machine_node_of,
+    machine_of, node_sel, node_state, only, pointed, rows_of,
 };
 
 /// How a connection did in the chosen window ([`Span`]), and the rules for
@@ -365,6 +365,9 @@ pub struct Node {
     /// Hidden by its setting and drawn because the page's "N hidden" is on
     /// (`show::apply`): it stands out, the rest steps back.
     pub shown_hidden: bool,
+    /// Not of its view (`views::only`): it stands there only as the end of
+    /// a line, and goes with the last one left out (#385).
+    pub guest: bool,
 }
 
 /// The rig service a video node's box is too ([`Node::program`]).
@@ -440,6 +443,7 @@ impl Node {
             pages: Vec::new(),
             title: None,
             shown_hidden: false,
+            guest: false,
         }
     }
 }

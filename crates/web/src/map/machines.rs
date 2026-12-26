@@ -138,7 +138,8 @@ pub(super) fn head_height(n: &Node, w: f64) -> f64 {
 /// Machine `m`'s frame at (`x`, `y`), `w` wide, and each row's box with
 /// its rect: its name's lines, where its lines end, at least `least` high
 /// (a row many lines end at gets the room for their arrows, #345); a part
-/// under its service stands in by [`SUB_X`]. The row's words are under it.
+/// under its service stands in by [`SUB_X`]. The row's words are under its
+/// name, inside that room where it has some (#385).
 pub(super) fn frame(
     g: &Graph,
     m: usize,
@@ -151,7 +152,7 @@ pub(super) fn frame(
     for e in rows::entries(g, m) {
         let dx = if e.sub { SUB_X } else { 0.0 };
         let face = face(g, m, &e, w - dx);
-        let h = (ROW_H + (face.names.len() - 1) as f64 * SMALL_H).max(least(e.node));
+        let h = face.text_height().max(least(e.node));
         each.push((
             e.node,
             Rect {
@@ -161,7 +162,7 @@ pub(super) fn frame(
                 h,
             },
         ));
-        at += h + face.under_height();
+        at += h.max(face.text_height() + face.under_height());
     }
     at += rows::notes(g, m)
         .iter()
@@ -188,6 +189,11 @@ struct Face {
 }
 
 impl Face {
+    /// Its name's lines.
+    fn text_height(&self) -> f64 {
+        ROW_H + (self.names.len() - 1) as f64 * SMALL_H
+    }
+
     fn under_height(&self) -> f64 {
         let lines: usize = self.under.iter().map(|u| u.1.len()).sum();
         let lines = lines + lines_of(&self.pages);
@@ -545,8 +551,11 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         (_, State::Bad) => " bad",
         _ => "",
     };
-    let text_h = ROW_H + (face.names.len() - 1) as f64 * SMALL_H;
-    let base = r.y + (r.h - text_h) / 2.0 + ROW_H / 2.0 + 5.0;
+    // Its name and what is under it are one block, in the middle of a row
+    // made higher by its lines (#385).
+    let text_h = face.text_height();
+    let top = r.y + ((r.h - text_h - face.under_height()) / 2.0).max(0.0);
+    let base = top + ROW_H / 2.0 + 5.0;
     let x = r.x + ROW_X;
     let right = if face.right.is_empty() {
         String::new()
@@ -570,7 +579,7 @@ pub(super) fn svg(g: &Graph, i: usize, r: Rect, marks: &str, data: &str) -> Stri
         })
         .collect();
     let mut under = String::new();
-    let mut y = r.y + r.h + SMALL_H - 5.0;
+    let mut y = top + text_h + SMALL_H - 5.0;
     under.push_str(&links_svg(&face.pages, x, y));
     y += lines_of(&face.pages) as f64 * SMALL_H;
     for (state, lines) in &face.under {
@@ -958,5 +967,7 @@ mod placed;
 #[cfg(test)]
 mod program;
 pub mod rows;
+#[cfg(test)]
+mod shown;
 #[cfg(test)]
 mod tests;

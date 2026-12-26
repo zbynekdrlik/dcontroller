@@ -137,6 +137,16 @@ fn a_setting_names_a_device_and_its_change_is_logged_with_both_words() {
     assert!(e.ok);
     assert_eq!(e.message, "on the Map: only when on");
 
+    assert_eq!(e.rx_label, "");
+
+    // A PC's (#385): by its own name, marked as one.
+    let pc = ask(&api::machine_key("dev2"), MapShow::OnProblem);
+    let e = entry("o".into(), 1, &pc, &Ok(MapShow::Always));
+    assert_eq!(
+        (e.rx_device.as_str(), e.rx_label.as_str()),
+        ("dev2", "machine")
+    );
+
     let same = entry("o".into(), 1, &req, &Ok(MapShow::WhenOn));
     assert_eq!(same.message, "unchanged");
 

@@ -2,15 +2,18 @@
 //! 14.12.2026, proposal v2): nothing by a blanket rule. A device set "only
 //! when on" is not drawn while it is off the network; one set "only on a
 //! problem" only while it or one of its lines is amber or red. The page's
-//! button "N hidden" draws them too, marked. Applied to the Audio view's drawing only:
-//! the tables, the strip and the panel keep the whole view. Pure, so it is
-//! tested on the host.
+//! button "N hidden" draws them too, marked. The same for every box in every
+//! view (#385, owner 26.12.2026: a PC in Video could not be hidden).
+//! Applied to the drawing only: the tables, the strip and the panel keep
+//! the whole view. Pure, so it is tested on the host.
 
-use dcontroller_api::{DeviceShow, MapShow};
+use std::borrow::Cow;
+
+use dcontroller_api::{DeviceShow, MapShow, machine_key};
 
 use super::places::placed_here;
 use super::views::{machine_of, rows_of, sub, unit};
-use super::{Graph, NodeKind, State, in_trouble};
+use super::{Graph, Node, NodeKind, State, in_trouble};
 
 /// The graph to lay out and draw, and what the button counts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,6 +40,30 @@ pub fn expected_off(g: &mut Graph, shows: &[DeviceShow]) {
     }
 }
 
+/// The name box `n`'s setting is kept by (#385). A leg's own box and an ASIO
+/// side have none: they go with the box they hang from.
+fn kept_by(n: &Node) -> Option<Cow<'_, str>> {
+    match n.kind {
+        NodeKind::Device | NodeKind::Missing | NodeKind::Video | NodeKind::Service => {
+            Some(Cow::Borrowed(&n.name))
+        }
+        NodeKind::Machine => Some(Cow::Owned(machine_key(&n.name))),
+        NodeKind::Leg | NodeKind::Asio => None,
+    }
+}
+
+/// Box `i` is off: off the network, switched off, or on a PC that is; a
+/// machine with every row of the view. One that does not answer on a PC
+/// that is on is a trouble, never off.
+fn off(g: &Graph, i: usize) -> bool {
+    let n = &g.nodes[i];
+    match n.kind {
+        NodeKind::Machine => rows_of(g, i).into_iter().all(|r| off(g, r)),
+        NodeKind::Missing => true,
+        _ => n.gone || n.off,
+    }
+}
+
 /// Box `i`, the box it hangs from, and so on to the top.
 fn with_owners(g: &Graph, i: usize) -> impl Iterator<Item = usize> + '_ {
     // A loop in `of` (none is built) ends after as many steps as boxes.
@@ -47,12 +74,13 @@ fn with_owners(g: &Graph, i: usize) -> impl Iterator<Item = usize> + '_ {
 /// `all` ("N hidden" is on) what they hide is drawn too, marked. A box
 /// attached to one left out (an ASIO side) goes with it; a machine's part
 /// left out is no row of its frame, and a machine with no row of the view
-/// left is not drawn (#260). Nothing else on the drawing says what was left
+/// left is not drawn (#260); one left out by its own setting goes with all
+/// its rows and counts once (#385). Nothing else on the drawing says what was left
 /// out: the button counts it (owner, 25.12.2026: "nerozumiem tym textom
 /// '1 sources offline'").
 ///
 /// On a rig whose boxes have places, an absent device with none is left out
-/// too (#345): nobody said where it belongs, so it took a
+/// of its own view too (#345): nobody said where it belongs, so it took a
 /// column of its own for a box that is not there. One the event needs, or
 /// one the owner set to show always, is drawn; so is one heard on another
 /// network (#188): it is there, and plugged in wrong; and one that just
@@ -60,12 +88,14 @@ fn with_owners(g: &Graph, i: usize) -> impl Iterator<Item = usize> + '_ {
 pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
     let setting = |i: usize| {
         let n = &g.nodes[i];
-        shows
+        let key = kept_by(n)?;
+        let set = shows
             .iter()
-            .find(|s| s.device.eq_ignore_ascii_case(&n.name))
+            .find(|s| s.device.eq_ignore_ascii_case(&key))
             .map_or_else(
                 || {
                     let homeless = n.kind == NodeKind::Missing
+                        && !n.guest
                         && !g.places.is_empty()
                         && n.ready.is_empty()
                         && !n.elsewhere
@@ -78,18 +108,15 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
                     }
                 },
                 |s| s.show,
-            )
+            );
+        Some(set)
     };
-    // Each top box its setting leaves out.
+    // Each box its own setting leaves out.
     let hidden: Vec<bool> = (0..g.nodes.len())
-        .map(|i| {
-            let n = &g.nodes[i];
-            matches!(n.kind, NodeKind::Device | NodeKind::Missing)
-                && match setting(i) {
-                    MapShow::Always => false,
-                    MapShow::WhenOn => n.kind == NodeKind::Missing,
-                    MapShow::OnProblem => !in_trouble(g, i),
-                }
+        .map(|i| match setting(i) {
+            None | Some(MapShow::Always) => false,
+            Some(MapShow::WhenOn) => off(g, i),
+            Some(MapShow::OnProblem) => !in_trouble(g, i),
         })
         .collect();
     let gone = |i: usize| hidden[i] && !all;
@@ -101,7 +128,24 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
     let left_out = |i: usize| {
         with_owners(g, i).any(|k| gone(k) || emptied(k) || machine_of(g, k).is_some_and(emptied))
     };
-    let keep: Vec<bool> = (0..g.nodes.len()).map(|i| !left_out(i)).collect();
+    // A box that is not of this view goes with the last line that brought it
+    // (#385), a frame with its last row, what hangs from either with it.
+    let stranded = |i: usize| {
+        g.nodes[i].guest
+            && !g
+                .edges
+                .iter()
+                .any(|e| (e.from == i && !left_out(e.to)) || (e.to == i && !left_out(e.from)))
+    };
+    let mut keep: Vec<bool> = (0..g.nodes.len())
+        .map(|i| !left_out(i) && !stranded(i))
+        .collect();
+    for m in (0..g.nodes.len()).filter(|&m| g.nodes[m].kind == NodeKind::Machine) {
+        keep[m] = keep[m] && rows_of(g, m).into_iter().any(|r| keep[r]);
+    }
+    let keep: Vec<bool> = (0..g.nodes.len())
+        .map(|i| with_owners(g, i).all(|k| keep[k]))
+        .collect();
     let mut drawn = sub(g, &keep, |_| true);
     // `sub` keeps the boxes in order. What hangs from a hidden box came with
     // it, so it is marked too.
@@ -111,9 +155,10 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
     }
     Drawn {
         graph: drawn,
-        hidden: (g.nodes.iter().zip(&hidden))
-            .filter(|(_, h)| **h)
-            .map(|(n, _)| n.name.clone())
+        // A row of a machine left out is not counted beside it.
+        hidden: (0..g.nodes.len())
+            .filter(|&i| hidden[i] && !with_owners(g, i).skip(1).any(|k| hidden[k]))
+            .map(|i| g.nodes[i].name.clone())
             .collect(),
     }
 }
