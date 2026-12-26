@@ -76,7 +76,7 @@ fn service_layer(app: Option<&str>) -> Layer {
 
 /// A service that carries no signal: said only while it is in trouble
 /// (#345); its machine's panel lists it always.
-fn helper(app: Option<&str>) -> bool {
+pub fn helper(app: Option<&str>) -> bool {
     app.is_some_and(|a| a == MACHINE || AUDIO_HELPERS.contains(&a))
 }
 
@@ -137,7 +137,11 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
         keep[m] = rows_of(g, m).into_iter().any(|r| keep[r]);
     }
     let mut out = sub(g, &keep, keep_edge);
-    for n in &mut out.nodes {
+    let kept = (0..g.nodes.len()).filter(|&i| keep[i]);
+    for (n, i) in out.nodes.iter_mut().zip(kept) {
+        n.guest = !own(i)
+            && app(i) != Some(MACHINE)
+            && !matches!(n.kind, NodeKind::Machine | NodeKind::Leg | NodeKind::Asio);
         // A box that stands here as a line's end, or that two networks
         // share: a picture's troubles are Video's, a Dante device's not
         // (the intercom runs over Dante: there they stay).
@@ -181,11 +185,12 @@ fn belongs(g: &Graph, i: usize, layer: Layer) -> bool {
 
 /// Service `i` was never read, so nobody knows what it is, and its PC is
 /// off: no row beside others of that PC (#385: a mediabox that was off
-/// since the server started showed a row "port 8893").
+/// since the server started showed a row "port 8893"), unless the event
+/// needs it.
 fn never_met(g: &Graph, i: usize) -> bool {
     let n = &g.nodes[i];
     let known = |r: usize| g.nodes[r].kind != NodeKind::Service || g.nodes[r].app.is_some();
-    n.app.is_none() && n.gone && other_rows(g, i).any(known)
+    n.app.is_none() && n.gone && n.ready.is_empty() && other_rows(g, i).any(known)
 }
 
 /// Whether view `layer` says what the PC of its status service `i` says of

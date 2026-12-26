@@ -416,11 +416,21 @@ pub(super) fn actions(d: Detail) -> AnyView {
         map::Sel::Service { id } => {
             let node = d.node.get();
             let part = node.clone().unwrap_or_else(|| id.clone());
+            // One that carries no signal stands only while in trouble,
+            // whatever is set: nothing to set (#385).
+            let service = id.clone();
+            let helper = Memo::new(move |_| {
+                d.all.with(|g| {
+                    map::service_node_of(g, &service)
+                        .is_some_and(|i| map::helper(g.nodes[i].app.as_deref()))
+                })
+            });
+            let show = part.clone();
             view! {
                 {node.map(|n| view! { <a class="act" href=dev(&n) data-testid="map-act-device">{format!("Device {n}")}</a> })}
                 {place}
-                <crate::machine::JoinEdit part=part.clone() all=d.all/>
-                <crate::mapshow::ShowEdit device=part/>
+                <crate::machine::JoinEdit part=part all=d.all/>
+                {move || (!helper.get()).then(|| view! { <crate::mapshow::ShowEdit device=show.clone()/> })}
                 <crate::tally::Lights id=id.clone()/>
                 <crate::svcpanel::Settings id=id/>
             }

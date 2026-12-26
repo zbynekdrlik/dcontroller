@@ -346,8 +346,30 @@ fn a_machine_named_anew_keeps_when_it_is_drawn() {
     // Its row of the new name has a setting of its own.
     st.set_show("fohabl", MapShow::WhenOn, 1, "owner").unwrap();
     let abl = ["ableton-dlisten", "ableton-dsend"];
-    st.set_machine(&named(&abl, "fohabl", "10.77.7.30"), 10, "owner")
-        .unwrap();
+    // What the request's Changes say of the setting.
+    let log = |req: &api::MachineSet, done: Joined| -> Vec<[String; 4]> {
+        let all = entries("o", 1, req, &Ok(done));
+        let said = all.into_iter().filter(|e| e.what == "show");
+        let of = |e: api::ChangeEntry| {
+            let words = |w: Option<String>| w.unwrap_or_default();
+            [
+                e.rx_device,
+                e.rx_label,
+                words(e.name_before),
+                words(e.name_after),
+            ]
+        };
+        said.map(of).collect()
+    };
+    let entry = |device: &str, before: &str, after: &str| {
+        [device, "machine", before, after].map(str::to_owned)
+    };
+    let anew = named(&abl, "fohabl", "10.77.7.30");
+    let done = st.set_machine(&anew, 10, "owner").unwrap();
+    assert_eq!(
+        log(&anew, done),
+        [entry("fohabl", "always", "only on a problem")]
+    );
     assert_eq!(
         shows(&st),
         [
@@ -355,9 +377,19 @@ fn a_machine_named_anew_keeps_when_it_is_drawn() {
             (pc("fohabl"), MapShow::OnProblem)
         ]
     );
-    // Its name taken off: drawn always again, the row's setting stays.
-    st.set_machine(&named(&abl, "", "fohabl"), 11, "owner")
-        .unwrap();
+    // Its name taken off while one of its parts carries it: the machine is
+    // still called so, and is drawn as set.
+    let still = named(&["fohabl", "ableton-dsend"], "", "fohabl");
+    let done = st.set_machine(&still, 11, "owner").unwrap();
+    assert_eq!(done.show, None);
+    assert_eq!(shows(&st).len(), 2);
+    // No part carries it: drawn always again, the row's setting stays.
+    let off = named(&abl, "", "fohabl");
+    let done = st.set_machine(&off, 12, "owner").unwrap();
+    assert_eq!(
+        log(&off, done),
+        [entry("fohabl", "only on a problem", "always")]
+    );
     assert_eq!(shows(&st), [("fohabl".into(), MapShow::WhenOn)]);
 }
 

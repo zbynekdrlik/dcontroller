@@ -19,6 +19,9 @@ use crate::{Shared, user};
 pub const SCHEMA: &str = "CREATE TABLE map_show (device TEXT PRIMARY KEY COLLATE NOCASE,
          show TEXT NOT NULL, at INTEGER NOT NULL, user TEXT NOT NULL) WITHOUT ROWID;";
 
+/// What marks a machine's entry in Changes (`rx_label`, #385).
+pub const MACHINE: &str = "machine";
+
 impl Store {
     /// Every device set to other than always, by name. A stored word this
     /// build does not know is left out (drawn always) and said.
@@ -73,7 +76,7 @@ impl Store {
 }
 
 /// `device`'s setting inside a transaction: always when it has no row.
-fn show_in(tx: &Transaction<'_>, device: &str) -> rusqlite::Result<api::MapShow> {
+pub fn show_in(tx: &Transaction<'_>, device: &str) -> rusqlite::Result<api::MapShow> {
     let key: Option<String> = tx
         .query_row(
             "SELECT show FROM map_show WHERE device = ?1",
@@ -148,7 +151,7 @@ pub fn entry(
         kind: "place".to_owned(),
         what: "show".to_owned(),
         rx_device: machine.unwrap_or(&req.device).to_owned(),
-        rx_label: machine.map_or_else(String::new, |_| "machine".to_owned()),
+        rx_label: machine.map_or_else(String::new, |_| MACHINE.to_owned()),
         name_before: done.as_ref().ok().map(|b| b.words().to_owned()),
         name_asked: Some(asked.clone()),
         name_after: done.is_ok().then_some(asked),

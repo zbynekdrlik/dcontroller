@@ -129,14 +129,84 @@ fn only_when_on_leaves_out_what_is_off_never_what_does_not_answer() {
 }
 
 #[test]
-fn with_nothing_set_every_view_is_drawn_as_it_is() {
-    let g = snv();
-    for layer in Layer::ALL {
-        let v = only(&g, layer);
-        let d = show::apply(&v, &[], false);
-        assert_eq!(d.graph, v, "{layer:?}");
-        assert!(d.hidden.is_empty(), "{layer:?}");
+fn a_video_node_that_is_off_goes_only_when_on() {
+    let shows = [set("cam2", MapShow::WhenOn)];
+    let drawn = |change: &dyn Fn(&mut Node)| {
+        let mut g = snv();
+        change(service(&mut g, "cam2"));
+        let d = show::apply(&only(&g, Layer::Video), &shows, false);
+        (d.graph.nodes.iter()).any(|n| n.name == "cam2")
+    };
+    assert!(drawn(&|_| {}));
+    assert!(!drawn(&|n| n.gone = true));
+    assert!(!drawn(&|n| n.off = true));
+}
+
+/// SNV with the hub's legs: to a cambox, to a Dante device that is there
+/// and to one that is off.
+fn intercom() -> Graph {
+    let (mut d, video) = (snv_devices(), snv_video());
+    let gone = d.devices.pop().unwrap();
+    assert_eq!(gone.name, "foh-abl-yamaha-accelerator");
+    // Nobody takes from it but the hub: no line of its own is in trouble.
+    for dev in &mut d.devices {
+        for rx in dev.channels.iter_mut().flat_map(|c| &mut c.rx) {
+            rx.source = None;
+        }
     }
+    d.absent.push(dcontroller_api::Absent {
+        device: gone,
+        last_seen: 1,
+        ago_s: 90_000,
+        elsewhere: None,
+    });
+    let mut services = snv_services();
+    let leg = |to: &str, health: &str| serde_json::json!({"id": to, "to": to, "kind": "vban", "direction": "both", "health": health});
+    services[0].status = serde_json::json!({"app": "intercom-hub", "health": "ok", "links": [
+        leg("cam2", "ok"), leg("band-asio-dante", "ok"), leg("foh-abl-yamaha-accelerator", "ok")
+    ]});
+    let mut g = build(&d, None, Span::H1);
+    with_video(&mut g, &video, Span::H1);
+    crate::services::with_services(&mut g, &services, &d, Some(&video));
+    g.places = vec![("cam2".into(), "Stage".into())];
+    with_machines(&g, &d, Some(&video), &services, &[])
+}
+
+#[test]
+fn what_stands_only_as_a_lines_end_goes_with_the_last_line() {
+    let v = only(&intercom(), Layer::Intercom);
+    let ends = ["cam2", "band-asio-dante", "foh-abl-yamaha-accelerator"];
+    let has = |g: &Graph, name: &str| g.nodes.iter().any(|n| n.name == name);
+    assert!(ends.iter().all(|e| has(&v, e)));
+    // The PC of the hub, the only box of this view, left out: nothing stays.
+    let shows = [set(&machine_key("strih-snv"), MapShow::OnProblem)];
+    let d = show::apply(&v, &shows, false);
+    assert_eq!(d.graph.nodes, []);
+    assert_eq!(d.hidden, ["strih-snv"]);
+    // One end left out: the hub and the other ends stay.
+    let d = show::apply(&v, &[set("cam2", MapShow::OnProblem)], false);
+    assert!(!has(&d.graph, "cam2") && has(&d.graph, "band-asio-dante"));
+    assert!(machine_node_of(&d.graph, "strih-snv").is_some());
+    // In a view of its own a box stands whatever its lines do.
+    let v = only(&snv(), Layer::Video);
+    let d = show::apply(&v, &shows, false);
+    assert!(has(&d.graph, "cam2") && !has(&d.graph, "10.77.9.202:9240"));
+}
+
+#[test]
+fn with_nothing_set_every_view_is_drawn_as_it_is() {
+    for g in [snv(), intercom()] {
+        for layer in [Layer::Video, Layer::Intercom] {
+            let v = only(&g, layer);
+            let d = show::apply(&v, &[], false);
+            assert_eq!(d.graph, v, "{layer:?}");
+            assert!(d.hidden.is_empty(), "{layer:?}");
+        }
+    }
+    // Audio leaves out an absent device nobody placed (#345), as before.
+    let v = only(&intercom(), Layer::Audio);
+    let d = show::apply(&v, &[], false);
+    assert_eq!(d.hidden, ["foh-abl-yamaha-accelerator"]);
 }
 
 #[test]
@@ -160,6 +230,15 @@ fn a_service_never_read_on_a_pc_that_is_off_is_no_row_beside_others() {
         v.nodes.iter().any(|n| n.name == "10.77.9.202:9240")
     };
     assert!(!rows(false, true, false));
+    // The event needs it (#294): it stands and says so.
+    let mut g = snv();
+    let i = (g.nodes.iter())
+        .position(|n| n.name == "10.77.9.202:9240")
+        .unwrap();
+    (g.nodes[i].app, g.nodes[i].gone) = (None, true);
+    g.nodes[i].ready = vec![super::super::testkit::need("off", "tally off")];
+    let v = only(&g, Layer::Video);
+    assert!(v.nodes.iter().any(|n| n.name == "10.77.9.202:9240"));
     // Known, on, or all its PC has: said.
     assert!(rows(true, true, false));
     assert!(rows(false, false, false));

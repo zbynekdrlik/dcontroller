@@ -80,7 +80,7 @@ fn with_owners(g: &Graph, i: usize) -> impl Iterator<Item = usize> + '_ {
 /// '1 sources offline'").
 ///
 /// On a rig whose boxes have places, an absent device with none is left out
-/// too (#345): nobody said where it belongs, so it took a
+/// of its own view too (#345): nobody said where it belongs, so it took a
 /// column of its own for a box that is not there. One the event needs, or
 /// one the owner set to show always, is drawn; so is one heard on another
 /// network (#188): it is there, and plugged in wrong; and one that just
@@ -95,6 +95,7 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
             .map_or_else(
                 || {
                     let homeless = n.kind == NodeKind::Missing
+                        && !n.guest
                         && !g.places.is_empty()
                         && n.ready.is_empty()
                         && !n.elsewhere
@@ -127,7 +128,24 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
     let left_out = |i: usize| {
         with_owners(g, i).any(|k| gone(k) || emptied(k) || machine_of(g, k).is_some_and(emptied))
     };
-    let keep: Vec<bool> = (0..g.nodes.len()).map(|i| !left_out(i)).collect();
+    // A box that is not of this view goes with the last line that brought it
+    // (#385), a frame with its last row, what hangs from either with it.
+    let stranded = |i: usize| {
+        g.nodes[i].guest
+            && !g
+                .edges
+                .iter()
+                .any(|e| (e.from == i && !left_out(e.to)) || (e.to == i && !left_out(e.from)))
+    };
+    let mut keep: Vec<bool> = (0..g.nodes.len())
+        .map(|i| !left_out(i) && !stranded(i))
+        .collect();
+    for m in (0..g.nodes.len()).filter(|&m| g.nodes[m].kind == NodeKind::Machine) {
+        keep[m] = keep[m] && rows_of(g, m).into_iter().any(|r| keep[r]);
+    }
+    let keep: Vec<bool> = (0..g.nodes.len())
+        .map(|i| with_owners(g, i).all(|k| keep[k]))
+        .collect();
     let mut drawn = sub(g, &keep, |_| true);
     // `sub` keeps the boxes in order. What hangs from a hidden box came with
     // it, so it is marked too.
