@@ -861,6 +861,33 @@ fn a_row_says_the_parts_name_and_only_what_is_notable() {
 }
 
 #[test]
+fn a_cameras_row_says_its_quality_at_its_right_whatever_is_wrong_with_it() {
+    let mut g = machine_rig();
+    let cam = (0..g.nodes.len())
+        .find(|&i| g.nodes[i].kind == NodeKind::Video && machine_of(&g, i).is_some())
+        .expect("a video node in a PC");
+    g.nodes[cam].sends = "8 bpp".into();
+    let drawn = |g: &Graph| {
+        let v = only(g, Layer::Video);
+        svg(&v, &layout(&v), None)
+    };
+    // Muted: no colour of a trouble, also beside one (#381).
+    let quality = r#"<text class="badge" data-testid="map-row-words""#;
+    let says = |s: &str| {
+        s.split(quality)
+            .skip(1)
+            .any(|t| t.split_once('>').is_some_and(|t| t.1.starts_with("8 bpp<")))
+    };
+    let s = drawn(&g);
+    assert!(says(&s), "{s}");
+    assert!(s.contains("JPEG XS 8 bpp"), "its hover: {s}");
+    g.nodes[cam].lamp = Some(crate::lamps::Trouble::Missing);
+    let s = drawn(&g);
+    assert!(says(&s), "{s}");
+    assert!(testkit::says(&s, "no tally light"), "{s}");
+}
+
+#[test]
 fn a_part_says_the_machine_it_stands_in() {
     // For its panel; none for a box alone and for what only hangs from a
     // row.

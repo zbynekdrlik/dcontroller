@@ -95,6 +95,8 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   await page.getByTestId("map-layer-video").click();
   await expect(page.getByTestId("map-layer-video")).toHaveAttribute("aria-pressed", "true");
   await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"]`)).toHaveClass(/\bvideo\b/, { timeout: 30_000 });
+  // The quality it sends, on its box (#381): its own report's.
+  await expect(map.locator(`[data-testid="map-node"][data-node="${VIDEO.cam}"]`)).toContainText("JPEG XS 4 bpp");
   // The camera's own loss is its box's badge, coloured by its rate a
   // minute in the 5 min range (#292, owner 18.12.2026: up to 1 none, above
   // 1 amber, 3 and more red), over at most the camera's history (a shorter

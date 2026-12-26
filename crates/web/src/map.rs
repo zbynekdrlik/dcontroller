@@ -3177,6 +3177,57 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_says_the_quality_it_sends() {
+        use dcontroller_api::{VideoConn, VideoNode, VideoReport};
+        let node = |name: &str, kind: &str| VideoNode {
+            name: name.into(),
+            kind: kind.into(),
+            ..VideoNode::default()
+        };
+        let conn = |node: &str, direction: &str, bpp: f64| VideoConn {
+            node: node.into(),
+            source: "cam2".into(),
+            sink: "strih".into(),
+            kind: "jxs".into(),
+            direction: direction.into(),
+            bpp: Some(bpp),
+            ..VideoConn::default()
+        };
+        let mut v = VideoReport {
+            nodes: vec![node("cam2", "cambox"), node("strih", "obs")],
+            connections: vec![conn("strih", "in", 6.0), conn("cam2", "out", 8.0)],
+            ..VideoReport::default()
+        };
+        let says = |v: &VideoReport, name: &str| camera_sends(v, name).map(bpp_text);
+        // As it says itself; as the strih reads it when it does not.
+        assert_eq!(says(&v, "CAM2").as_deref(), Some("8 bpp"));
+        v.connections[1].bpp = None;
+        assert_eq!(says(&v, "cam2").as_deref(), Some("6 bpp"));
+        // An old window is no reading of now.
+        v.connections[0].quality_problems = vec!["no window line yet".into()];
+        assert_eq!(says(&v, "cam2"), None);
+        v.connections[0].quality_problems.clear();
+        // An NDI output has none, a strih is no camera.
+        v.connections[0].kind = "ndi".into();
+        assert_eq!(says(&v, "cam2"), None);
+        v.connections[0] = conn("strih", "in", 6.0);
+        v.nodes[0].kind = "obs".into();
+        assert_eq!(says(&v, "cam2"), None);
+        // On its box on the Map, and gone with its PC.
+        v.nodes[0].kind = "cambox".into();
+        let on_the_map = |v: &VideoReport| {
+            let mut g = Graph::default();
+            with_video(&mut g, v, Span::M5);
+            let cam = g.nodes.iter().find(|n| n.name == "cam2").expect("cam2");
+            cam.sends.clone()
+        };
+        assert_eq!(on_the_map(&v), "6 bpp");
+        v.nodes[0].error = Some("No route to host (os error 113)".into());
+        assert!(v.nodes[0].away());
+        assert_eq!(on_the_map(&v), "");
+    }
+
+    #[test]
     fn an_unread_node_list_or_a_silent_video_node_is_named() {
         use dcontroller_api::{VideoNode, VideoReport};
         let node = |name: &str, error: Option<&str>| VideoNode {
