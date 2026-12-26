@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -132,6 +132,48 @@ pub fn beat_samples(
         .collect()
 }
 
+/// One heartbeat of a receiver as it came, for who listens to its sound
+/// live (`scenes::standby`, #375).
+#[derive(Debug, Clone)]
+pub struct Pulse {
+    pub receiver: String,
+    pub at: Instant,
+    pub flows: Vec<PulseFlow>,
+}
+
+/// One RX flow slot in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulseFlow {
+    /// The devices that feed it, as last read, up to [`FLOWS_EVERY`] ago;
+    /// none for a slot not known to carry a flow.
+    pub sources: Vec<String>,
+    /// The largest lateness of that second, in samples: 0 when nothing came.
+    pub lateness: u32,
+}
+
+/// `beat` of `receiver`, with what is known of its flows; `None` for a
+/// heartbeat that says nothing of lateness.
+pub fn pulse(
+    receiver: &str,
+    beat: &Beat,
+    active: Option<&BTreeMap<u16, FlowInfo>>,
+    at: Instant,
+) -> Option<Pulse> {
+    let (_, lateness) = beat.lateness.as_ref()?;
+    Some(Pulse {
+        receiver: receiver.to_owned(),
+        at,
+        flows: (1u16..)
+            .zip(lateness)
+            .map(|(slot, &lateness)| PulseFlow {
+                sources: (active.and_then(|a| a.get(&slot)))
+                    .map_or_else(Vec::new, |f| f.sources.clone()),
+                lateness,
+            })
+            .collect(),
+    })
+}
+
 /// The longest wait between two heartbeats of a running device, seconds:
 /// a longer one means it stopped (a restart, a deploy).
 pub const STOP_GAP_S: i64 = 2;
@@ -171,8 +213,8 @@ pub fn remember(beat: &Beat, last: &mut BTreeMap<u16, u32>) {
 
 /// Starts the recorder: the heartbeat thread, and the flows thread that
 /// keeps each receiver's flows read (so a slow device never holds the
-/// heartbeats up).
-pub fn start(dante: Shared, store: Arc<Store>, stop: Arc<AtomicBool>) {
+/// heartbeats up). Every heartbeat goes to `pulses` too, as it comes.
+pub fn start(dante: Shared, store: Arc<Store>, pulses: Sender<Pulse>, stop: Arc<AtomicBool>) {
     let flows: Flows = Arc::default();
     {
         let (dante, store, stop, flows) = (
@@ -188,7 +230,7 @@ pub fn start(dante: Shared, store: Arc<Store>, stop: Arc<AtomicBool>) {
     }
     std::thread::Builder::new()
         .name("recorder".into())
-        .spawn(move || run(&dante, &store, &stop, &flows))
+        .spawn(move || run(&dante, &store, &pulses, &stop, &flows))
         .expect("spawn the recorder");
 }
 
@@ -208,7 +250,7 @@ struct Receiving {
     stored: u64,
 }
 
-fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
+fn run(dante: &Shared, store: &Store, pulses: &Sender<Pulse>, stop: &AtomicBool, flows: &Flows) {
     let mut listening: Option<Listening> = None;
     let mut devices: Vec<Device> = Vec::new();
     let mut state: HashMap<String, Receiving> = HashMap::new();
@@ -269,6 +311,10 @@ fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
                         .cloned();
                     let r = state.entry(key).or_default();
                     r.name.clone_from(&d.name);
+                    if let Some(p) = pulse(&d.name, &beat, active.as_deref(), Instant::now()) {
+                        // Nobody listens on a box without `[standby]`.
+                        let _ = pulses.send(p);
+                    }
                     let Some(active) = active else {
                         remember(&beat, &mut r.last_late);
                         continue;

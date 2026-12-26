@@ -57,6 +57,9 @@ pub struct Reads {
     pub production_silent: Option<Duration>,
     /// The history DB's error, when it failed now.
     pub history: Option<String>,
+    /// The box switched a scene by itself, or could not, in words
+    /// (`[standby]`, #375); `None` when the store did not say.
+    pub standby: Option<Option<String>>,
     /// The wall clock's unix seconds at this look.
     pub unix: i64,
     /// The OBS boxes whose run changed at this look (OBS started again),
@@ -319,6 +322,7 @@ const LOST: (u64, u64) = (10, 60);
 const CAPTURE: (u64, u64) = (30, 60);
 const UNLOCKED: (u64, u64) = (20, 60);
 const RESTART: (u64, u64) = (0, 600);
+const AT_ONCE: (u64, u64) = (0, 0);
 
 /// A box that does not answer, and the alarm that says so.
 struct Gone {
@@ -443,6 +447,7 @@ pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
     dante(entries, r, &mut look);
     production(entries, r, &mut look);
     history(r, unstored, &mut look);
+    standby(r, open, &mut look);
     network(entries, r, &mut look);
     for key in open {
         if !look.contains_key(key)
@@ -491,6 +496,21 @@ fn history(r: &Reads, unstored: bool, look: &mut Look) {
         Verdict::Wrong(wrong(w, OURS, READER))
     });
     look.insert("reader:history".to_owned(), v);
+}
+
+/// The box went to its other scene by itself (#375): an alarm at once, and
+/// until a person switches.
+fn standby(r: &Reads, open: &[String], look: &mut Look) {
+    let key = "standby".to_owned();
+    match &r.standby {
+        Some(Some(w)) => {
+            look.insert(key, Verdict::Wrong(wrong(w.clone(), OURS, AT_ONCE)));
+        }
+        Some(None) if open.contains(&key) => {
+            look.insert(key, Verdict::Over("switched by a person, or heard again"));
+        }
+        _ => {}
+    }
 }
 
 /// How long its service may be silent after a "yes", s.

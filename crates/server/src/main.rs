@@ -121,7 +121,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("history {}: {e}", cfg.history_db.display()))?,
     );
     info!(history_db = %cfg.history_db.display(), "history");
-    dcontroller::latency::start(Arc::clone(&dante), Arc::clone(&history), Arc::clone(&stop));
+    let (pulse, pulses) = std::sync::mpsc::channel();
+    dcontroller::latency::start(
+        Arc::clone(&dante),
+        Arc::clone(&history),
+        pulse,
+        Arc::clone(&stop),
+    );
     dcontroller::bridge::start(Arc::clone(&dante), Arc::clone(&history), Arc::clone(&stop));
     // Carried renames (#164): the known devices leave the stored names to
     // one that runs (#217).
@@ -148,9 +154,18 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
     // The receivers of the last scene switched to get their rows when they
     // come online, its services their settings when they answer (#252).
-    let scenes = Arc::new(dcontroller::scenes::Scenes::with_services(Arc::clone(
-        &services,
-    )));
+    let scenes = Arc::new(
+        dcontroller::scenes::Scenes::with_services(Arc::clone(&services))
+            .with_standby(cfg.standby.clone()),
+    );
+    dcontroller::scenes::standby::start(
+        Arc::clone(&scenes),
+        Arc::clone(&history),
+        Arc::clone(&changes),
+        Arc::clone(&dante),
+        pulses,
+        Arc::clone(&stop),
+    );
     dcontroller::scenes::follow::start(
         Arc::clone(&scenes),
         Arc::clone(&history),

@@ -9,7 +9,7 @@
 use dcontroller_api::{
     ChannelLevel, LastSwitch, MeterReport, RowKey, Scene, SceneApply, SceneArrival, SceneDraft,
     SceneName, ScenePreview, SceneRename, SceneRenames, SceneReply, SceneResult, SceneSave,
-    SceneService, SettingRow, settings_counts,
+    SceneService, SettingRow, Standby, settings_counts,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -106,6 +106,30 @@ pub fn last_state(l: &LastSwitch) -> String {
         format!("{} service(s) not compared", l.settings.len())
     } else {
         "every row is as the scene".to_owned()
+    }
+}
+
+/// The scene's way back by itself (#375) and its chip's colour: in force
+/// once its source was heard.
+pub fn standby_text(s: &Standby) -> (String, &'static str) {
+    if !s.cannot.is_empty() {
+        (
+            format!("{} by itself: off, {}", s.back, s.cannot),
+            "chip warn",
+        )
+    } else if s.heard {
+        (
+            format!(
+                "{} by itself after {} s without {}",
+                s.back, s.after_s, s.source
+            ),
+            "chip ok",
+        )
+    } else {
+        (
+            format!("{} by itself: off, {} not heard yet", s.back, s.source),
+            "chip warn",
+        )
     }
 }
 
@@ -538,6 +562,10 @@ fn LastPanel(p: Page) -> impl IntoView {
                         })}
                     </div>
                     {l.warnings.iter().map(|w| view! { <p class="alarm" data-testid="last-warning">{w.clone()}</p> }).collect_view()}
+                    {l.standby.as_ref().map(|s| {
+                        let (text, class) = standby_text(s);
+                        view! { <p class="status"><span class=class data-testid="last-standby">{text}</span></p> }
+                    })}
                     {(!l.waiting.is_empty() && !l.gone).then(|| view! {
                         <p class="status" data-testid="last-waiting">{waiting_text(&l.waiting)}</p>
                     })}

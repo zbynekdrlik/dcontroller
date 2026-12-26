@@ -454,6 +454,25 @@ pub struct LastSwitch {
     pub settings_waiting: Vec<String>,
     /// The ones set so since (`message` says what was done).
     pub settings_arrivals: Vec<SceneArrival>,
+    /// Its way back by itself, when the box's `[standby]` has one for this
+    /// scene (#375).
+    pub standby: Option<Standby>,
+}
+
+/// The scene a box goes to by itself when the last one's source falls
+/// silent (#375, `[standby]` in its config).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Standby {
+    pub back: String,
+    /// The source listened to; empty when the scene has no single one.
+    pub source: String,
+    /// So many seconds of silence.
+    pub after_s: u32,
+    /// The source was heard: only then can it fall silent.
+    pub heard: bool,
+    /// Why it cannot go back at all, else empty.
+    pub cannot: String,
 }
 
 #[cfg(test)]

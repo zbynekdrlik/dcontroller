@@ -175,7 +175,7 @@ fn a_fault_with_no_reason_is_listed_by_its_word() {
 }
 
 #[test]
-fn a_source_that_went_off_a_while_ago_is_counted_one_just_lost_is_amber() {
+fn a_source_that_went_off_a_while_ago_is_no_trouble_one_just_lost_is_amber() {
     let desk = || {
         let mut desk = dev("desk", 0, &[Some("mixer"), Some("mixer"), Some("player")]);
         let rx = &mut desk.channels.as_mut().unwrap().rx;

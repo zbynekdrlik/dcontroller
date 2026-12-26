@@ -539,3 +539,35 @@ fn an_alarm_open_for_an_hour_writes_its_start_and_when_it_was_judged_once_a_minu
     let after = written() - before;
     assert!((60..=62).contains(&after), "{after}");
 }
+
+#[test]
+fn a_scene_the_box_went_to_by_itself_is_an_alarm_until_a_person_switches() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.s.scenes = Arc::new(crate::scenes::Scenes::default().with_standby(Some(
+        crate::scenes::standby::Config {
+            scene: "mix a".into(),
+            back: "mix b".into(),
+            after_s: 3,
+        },
+    )));
+    v.production = Some(true);
+    v.looks(20);
+    assert_eq!(v.open(), NONE);
+    db.set_last_switch("mix b", UNIX + 20, crate::scenes::standby::USER)
+        .unwrap();
+    v.looks(5);
+    let open = v.answer().open;
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].key, "standby");
+    assert!(
+        open[0]
+            .words
+            .starts_with("\"mix a\" fell silent: \"mix b\" since "),
+        "{}",
+        open[0].words
+    );
+    db.set_last_switch("mix b", UNIX + 25, "op@x").unwrap();
+    v.looks(5);
+    assert_eq!(v.open(), NONE);
+}

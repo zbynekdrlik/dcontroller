@@ -101,6 +101,7 @@ fn unstored() -> Reads {
     sound.received = None;
     sound.counts_received = false;
     Reads {
+        standby: None,
         links: links::Links::default(),
         ran: Duration::from_secs(3600),
         services: vec![

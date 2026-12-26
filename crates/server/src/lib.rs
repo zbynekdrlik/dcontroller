@@ -180,6 +180,12 @@ pub struct Config {
     /// judged.
     #[serde(default)]
     pub alarms: Option<alarms::Config>,
+    /// The one switch made without a person (#375): `[standby] scene, back,
+    /// after_s`: while `scene` is the last one switched to and its source
+    /// falls silent for `after_s` seconds, the box switches to `back`. A
+    /// site fact: in the box's config. Without it nothing goes by itself.
+    #[serde(default)]
+    pub standby: Option<scenes::standby::Config>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -214,6 +220,9 @@ impl Config {
             a.production
                 .check(&service_ids)
                 .map_err(anyhow::Error::msg)?;
+        }
+        if let Some(c) = &cfg.standby {
+            scenes::standby::check(c).map_err(anyhow::Error::msg)?;
         }
         dstackver::check(&cfg.dstack_pins).map_err(anyhow::Error::msg)?;
         addresses::check(&cfg.pages).map_err(anyhow::Error::msg)?;

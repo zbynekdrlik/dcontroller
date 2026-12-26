@@ -1,0 +1,9 @@
+# The two devices of standby.spec.ts (#375): the receiver, and the source
+# that is killed. Each spec run appends its name and state_file.
+manufacturer = "dcontroller-e2e"
+model = "standby-box"
+sample_rate = 48000
+encoding = 24
+latency_ns = 5000000
+rx = ["In L", "In R"]
+tx = ["Out L", "Out R"]

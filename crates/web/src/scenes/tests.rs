@@ -163,6 +163,38 @@ fn a_reply_is_its_value_or_its_refusal() {
 }
 
 #[test]
+fn a_way_back_by_itself_is_in_force_once_its_source_was_heard() {
+    let mut s = Standby {
+        back: "mix b".into(),
+        source: "mixer".into(),
+        after_s: 3,
+        heard: true,
+        cannot: String::new(),
+    };
+    assert_eq!(
+        standby_text(&s),
+        ("mix b by itself after 3 s without mixer".into(), "chip ok")
+    );
+    s.heard = false;
+    assert_eq!(
+        standby_text(&s),
+        (
+            "mix b by itself: off, mixer not heard yet".into(),
+            "chip warn"
+        )
+    );
+    // What stands in its way comes first.
+    (s.heard, s.cannot) = (true, "no scene named \"mix b\"".into());
+    assert_eq!(
+        standby_text(&s),
+        (
+            "mix b by itself: off, no scene named \"mix b\"".into(),
+            "chip warn"
+        )
+    );
+}
+
+#[test]
 fn the_last_switch_reads_plainly() {
     let mut l = LastSwitch {
         name: "snv".into(),
