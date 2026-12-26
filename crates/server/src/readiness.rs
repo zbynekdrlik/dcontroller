@@ -226,10 +226,10 @@ pub fn weekdays(words: &[String]) -> Result<Vec<Weekday>, String> {
 
 /// Whether the venue is to be ready at `unix` (#345): while a production
 /// runs, and the whole of each weekday of `days` by the local clock
-/// ([`crate::alarms::judge::local`]). Pure.
+/// ([`api::clock::local`]). Pure.
 pub fn due(production: Option<api::Production>, days: &[Weekday], unix: i64) -> bool {
     production == Some(api::Production::On)
-        || crate::alarms::judge::local(unix).is_some_and(|t| days.contains(&t.weekday()))
+        || api::clock::local(unix).is_some_and(|t| days.contains(&t.weekday()))
 }
 
 /// Every entry judged by its read (pure, in the config's order): the rig
@@ -588,7 +588,7 @@ pub fn now(s: &crate::Shared) -> Vec<api::ReadyItem> {
 }
 
 /// `GET /api/readiness`: the event set judged now (#294) and whether it is
-/// due now ([`due`]); each change of an entry's state is logged once, when
+/// due now ([`due`], or the event plan has one today, #386); each change of an entry's state is logged once, when
 /// the set is read.
 pub async fn route(
     State(s): State<crate::Shared>,
@@ -598,7 +598,8 @@ pub async fn route(
         let unix = crate::history::unix_now();
         api::Readiness {
             items,
-            due: due(s.alarms.production(), &s.readiness.days, unix),
+            due: due(s.alarms.production(), &s.readiness.days, unix)
+                || crate::events::today(&s, unix),
         }
     })
     .await

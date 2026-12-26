@@ -169,6 +169,8 @@ const MIGRATIONS: &[&str] = &[
     // 26: which devices of one box were listed side by side, `a` < `b` in
     // lower case, and over how many passes (#337, `known::beside`).
     crate::known::beside::SCHEMA,
+    // 27: the plan of the venue's events (#386, `events.rs`).
+    crate::events::SCHEMA,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
