@@ -23,12 +23,6 @@ fi
 # dstack reads an interface's MAC from /sys/class/net: a sysfs of this
 # namespace, not the host's.
 mount -t sysfs sysfs /sys
-# Ports the system picks stay off the devices' fixed ones (29800-31879): on
-# CI one of them was taken before the test device bound it (run 51977688043,
-# 26.12.2026). The range found is said, so the next log tells whether it was
-# another than Linux's own.
-echo "isolated.sh: ports picked by the system: $(tr '\t' '-' < /proc/sys/net/ipv4/ip_local_port_range)"
-echo "32768 60999" > /proc/sys/net/ipv4/ip_local_port_range
 ip link set lo up
 ip link add e2e0 type dummy
 ip link set e2e0 multicast on up

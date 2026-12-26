@@ -177,8 +177,11 @@ impl Known {
     }
 }
 
-/// The resolver `b` describes, as every one here is built.
-fn build(b: ResolverBuilder<TokioRuntimeProvider>) -> Result<TokioResolver, NetError> {
+/// The resolver `b` describes, as every one here is built: the system picks
+/// the port of each question (#383). The library's own pick is any from 1024
+/// up, a port of a Dante device that starts on this box just then too.
+fn build(mut b: ResolverBuilder<TokioRuntimeProvider>) -> Result<TokioResolver, NetError> {
+    b.options_mut().os_port_selection = true;
     b.build()
 }
 
