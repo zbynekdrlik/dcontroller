@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "buildver"
-version = "1.5.1"
+version = "1.5.2"
 
 [[package]]
 name = "bumpalo"
@@ -583,7 +583,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "dcontroller"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -622,7 +622,7 @@ dependencies = [
 
 [[package]]
 name = "dcontroller-api"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "dcontroller-web"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "buildver",
  "console_error_panic_hook",
@@ -3998,8 +3998,8 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wstack-https"
-version = "0.2.0"
-source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.2.0#50785baa0939833473344470e3f0d6a43fd64c71"
+version = "0.5.0"
+source = "git+https://github.com/zbynekdrlik/wstack?tag=v0.5.0#89efb4af5784ff6385b1ca0a59fc97656d9c18f6"
 dependencies = [
  "axum",
  "axum-server",
@@ -4008,6 +4008,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "instant-acme",
+ "rcgen",
  "rustls",
  "serde",
  "serde_json",
