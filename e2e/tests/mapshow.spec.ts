@@ -216,3 +216,94 @@ test("a chosen device's actions stay in place while another device's time runs",
   await expect(edit).toHaveAttribute("data-same", "yes");
   expect(msgs).toEqual([]);
 });
+
+// Any box in any view (#385, owner 26.12.2026: "vidim tam dev2 a nemozem ho
+// schovat ako sa mi to da v audiu"): a PC with one rig service stands in the
+// Video view and is left out there by the same setting, in its own panel.
+test("a PC of the Video view is left out by its own setting, and comes back by itself when its service is in trouble", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const PC = "dc-e2e-lone";
+  const ID = "10.199.0.251:9898";
+  const KEY = `machine:${PC}`;
+  let health = "ok";
+  // The server's own answer, passed on with one more service.
+  await page.route("**/api/services", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    const machine = { name: PC, addresses: ["10.199.0.251"] };
+    const problems = health === "ok" ? [] : ["no signal"];
+    json.push({
+      id: ID, host: "10.199.0.251", app: "lipsync", version: "1.8.43", run_id: "1", health, problems, age_s: 1, error: null, contract: 2, machine, state: "on", switchable: false, unwell_ms: health === "ok" ? null : 600_000,
+      status: { app: "lipsync", version: "1.8.43", health, problems, contract: 2, machine, state: "on" },
+    });
+    await route.fulfill({ response, json });
+  });
+  const changes = async (): Promise<(Entry & { rx_label: string })[]> => page.request.get("/api/changes").then((r) => r.json());
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const map = page.getByTestId("map");
+  const frame = map.locator(`.node.machine[data-machine="${PC}"]`);
+  const row = map.locator(`.node.row[data-node="${ID}"]`);
+  const hidden = page.getByTestId("map-hidden");
+  const before = await changes();
+  try {
+    await page.goto("/#map");
+    await page.getByTestId("map-layer-video").click();
+    await expect(frame).toBeVisible({ timeout: 40_000 });
+    await expect(row).toBeVisible();
+    await expect(hidden).toHaveCount(0);
+
+    // Its head is chosen as the owner does, and its panel has the setting.
+    await frame.locator("text.name").click();
+    const edit = page.locator(`[data-testid="map-show"][data-device="${KEY}"]`);
+    await expect(edit).toHaveAttribute("data-show", "always");
+    let asked = "";
+    page.once("dialog", (d) => {
+      asked = d.message();
+      void d.accept();
+    });
+    await edit.locator('[data-testid="map-show-value"][data-value="on-problem"]').click();
+    await expect(edit).toHaveAttribute("data-show", "on-problem");
+    expect(asked).toBe(`Show ${PC} on the Map: only on a problem?`);
+    await expect(edit.getByTestId("map-show-note")).toHaveText(`${PC}: only on a problem`);
+    await expect(frame).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+    await expect(hidden).toHaveText("1 hidden");
+
+    // The button draws it, marked; the Audio view has nothing of it.
+    await hidden.click();
+    await expect(frame).toHaveClass(/\bwas-hidden\b/);
+    await expect(row).toBeVisible();
+    await hidden.click();
+    await expect(frame).toHaveCount(0);
+    await page.getByTestId("map-layer-audio").click();
+    await expect(page.getByTestId("map-layer-audio")).toHaveClass(/\bon\b/);
+    await expect(hidden).toHaveCount(0);
+    await page.getByTestId("map-layer-video").click();
+    await expect(hidden).toHaveText("1 hidden");
+
+    // Its service in trouble brings it back by itself.
+    health = "bad";
+    await expect(frame).toBeVisible({ timeout: 30_000 });
+    await expect(row).toContainText("no signal");
+    health = "ok";
+    await expect(frame).toHaveCount(0, { timeout: 30_000 });
+
+    // Its service's own panel has the setting of the row; Changes says the
+    // PC by its name and leads to it.
+    await page.goto(`/#map/service/${encodeURIComponent(ID)}`);
+    await expect(page.locator(`[data-testid="map-show"][data-device="${ID}"]`)).toHaveAttribute("data-show", "always");
+    const mine = newEntries(before, await changes()).filter((e) => e.kind === "place" && e.what === "show");
+    expect(mine.map((e) => [e.rx_device, e.rx_label, e.name_before, e.name_after, e.ok])).toEqual([[PC, "machine", "always", "only on a problem", true]]);
+    await page.goto("/#changes");
+    await expect(page.getByTestId("dev-link").filter({ hasText: PC }).first()).toHaveAttribute("href", `#map/machine/${PC}`);
+  } finally {
+    await page.request.post("/api/map-show", { data: { device: KEY, show: "always" } });
+    await page.unroute("**/api/services");
+  }
+  expect(msgs).toEqual([]);
+});

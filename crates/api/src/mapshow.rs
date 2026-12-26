@@ -1,6 +1,6 @@
-//! When a device's box is drawn on the Map's Audio view (#255, owner
-//! 14.12.2026: nothing leaves the Map by a blanket rule, each device by
-//! the owner's own setting). `GET /api/places` carries the settings
+//! When a box is drawn on the Map (#255, owner 14.12.2026: nothing leaves
+//! the Map by a blanket rule, each device by the owner's own setting;
+//! #385, 26.12.2026: any box, in every view). `GET /api/places` carries the settings
 //! ([`crate::Places::shows`]); `POST /api/map-show` sets one.
 
 use serde::{Deserialize, Serialize};
@@ -48,7 +48,24 @@ impl MapShow {
     }
 }
 
-/// A device's Map setting; as `POST /api/map-show`, sets it. Both fields
+/// What a machine's setting is kept by, before its name (#385): a PC often
+/// carries the name of its own Dante device or video node, whose setting is
+/// that row's. No Dante name has a `:`, and a service's id ends with a port.
+const MACHINE: &str = "machine:";
+
+/// The name machine `name`'s setting is kept by ([`DeviceShow::device`]).
+pub fn machine_key(name: &str) -> String {
+    format!("{MACHINE}{name}")
+}
+
+/// The machine a setting's name is of; `None` for a box's own name.
+pub fn machine_of_key(key: &str) -> Option<&str> {
+    key.strip_prefix(MACHINE)
+}
+
+/// A box's Map setting: a Dante device's or a video node's by its name, a
+/// rig service's by its id, a machine's by [`machine_key`]. As
+/// `POST /api/map-show`, sets it. Both fields
 /// are required: a request with no `show` is refused, never taken as
 /// "always".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,5 +125,22 @@ mod tests {
         }
         assert_eq!(MapShow::of_key("sometimes"), None);
         assert_eq!(MapShow::WhenOn.words(), "only when on");
+    }
+
+    #[test]
+    fn a_machines_setting_is_not_its_rows_of_the_same_name() {
+        let p = Places {
+            shows: vec![DeviceShow {
+                device: machine_key("strih-snv"),
+                show: MapShow::OnProblem,
+            }],
+            ..Places::default()
+        };
+        assert_eq!(p.show_of("strih-snv"), MapShow::Always);
+        assert_eq!(p.show_of(&machine_key("STRIH-snv")), MapShow::OnProblem);
+        assert_eq!(machine_of_key(&machine_key("dev2")), Some("dev2"));
+        // A device, a service by its id.
+        assert_eq!(machine_of_key("dev2"), None);
+        assert_eq!(machine_of_key("10.77.9.12:9898"), None);
     }
 }

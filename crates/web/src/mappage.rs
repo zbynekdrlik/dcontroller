@@ -484,19 +484,12 @@ pub fn MapPage() -> impl IntoView {
     // The line pointed at, or its label (#206): the label lies in its own
     // layer over every line, so the two stand out together by the drawing.
     let hover_line = RwSignal::new(None::<String>);
-    // What the drawing shows (#255): on the Audio view, the devices left
+    // What the drawing shows (#255, every view since #385): the boxes left
     // out by the owner's setting go, unless a chip draws them again. Only
     // the drawing: the tables, the strip and the panel keep the whole view.
     let drawn = Memo::new(move |_| {
-        let layer = m.layer.get();
         let all = m.all.get();
         graph.with(|g| {
-            if layer != map::Layer::Audio {
-                return map::show::Drawn {
-                    graph: g.clone(),
-                    ..map::show::Drawn::default()
-                };
-            }
             m.places.with(|p| {
                 let shows = p.as_ref().map_or(&[][..], |p| p.shows.as_slice());
                 map::show::apply(g, shows, all)
@@ -848,10 +841,8 @@ pub fn MapPage() -> impl IntoView {
                     aria-pressed=move || m.problems.get().to_string()
                     class=move || if m.problems.get() { "seg solo on" } else { "seg solo" }
                     on:click=move |_| m.problems.update(|p| *p = !*p)>"Problems only"</button>
-                // The devices left out by their setting (#255): Audio only.
-                {move || (m.layer.get() == map::Layer::Audio).then(|| view! {
-                    <crate::mapshow::HiddenButton drawn=drawn/>
-                })}
+                // The boxes left out by their setting (#255).
+                <crate::mapshow::HiddenButton drawn=drawn/>
             </span>
             <span class="status" data-testid="status">{status}</span>
         </div>

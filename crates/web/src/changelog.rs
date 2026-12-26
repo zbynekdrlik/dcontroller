@@ -32,7 +32,8 @@ fn target_view(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
     let text = change_target(ix, e);
     match changes::device_of(e).and_then(|d| changes::around(&text, d).map(|p| (d, p))) {
         Some((d, (before, after))) => {
-            view! { {before.to_owned()}{pages::dev_link(d)}{after.to_owned()} }.into_any()
+            let link = pages::box_link(changes::box_of(e, d), d);
+            view! { {before.to_owned()}{link}{after.to_owned()} }.into_any()
         }
         None => text.into_any(),
     }

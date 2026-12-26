@@ -1,6 +1,6 @@
-//! When each device's box is drawn on the Map's Audio view (#255, owner
-//! 14.12.2026: nothing leaves the Map by a blanket rule; each device by
-//! the owner's own setting): always (no row, every device until set), only
+//! When each box is drawn on the Map (#255, owner 14.12.2026: nothing leaves
+//! the Map by a blanket rule; each device by the owner's own setting; any
+//! box in every view: #385): always (no row, every box until set), only
 //! when on, only on a problem. Kept in the history DB beside the places
 //! (schema step 19), moved with a rename (`carry/store.rs`), dropped with
 //! a forget, set by `POST /api/map-show` as a logged change.
@@ -139,12 +139,16 @@ pub fn entry(
     done: &Result<api::MapShow, String>,
 ) -> api::ChangeEntry {
     let asked = req.show.words().to_owned();
+    // A machine's by its own name, marked as one: its device or video node
+    // may carry the same name (#385).
+    let machine = api::machine_of_key(&req.device);
     api::ChangeEntry {
         at: u64::try_from(at).unwrap_or(0),
         user: who,
         kind: "place".to_owned(),
         what: "show".to_owned(),
-        rx_device: req.device.clone(),
+        rx_device: machine.unwrap_or(&req.device).to_owned(),
+        rx_label: machine.map_or_else(String::new, |_| "machine".to_owned()),
         name_before: done.as_ref().ok().map(|b| b.words().to_owned()),
         name_asked: Some(asked.clone()),
         name_after: done.is_ok().then_some(asked),

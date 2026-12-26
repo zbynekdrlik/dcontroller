@@ -333,6 +333,35 @@ fn named(parts: &[&str], machine: &str, was: &str) -> api::MachineSet {
 }
 
 #[test]
+fn a_machine_named_anew_keeps_when_it_is_drawn() {
+    use api::MapShow;
+    let st = Store::memory().unwrap();
+    let shows = |st: &Store| -> Vec<(String, MapShow)> {
+        let all = st.shows().unwrap();
+        all.into_iter().map(|s| (s.device, s.show)).collect()
+    };
+    let pc = |name: &str| api::machine_key(name);
+    st.set_show(&pc("10.77.7.30"), MapShow::OnProblem, 1, "owner")
+        .unwrap();
+    // Its row of the new name has a setting of its own.
+    st.set_show("fohabl", MapShow::WhenOn, 1, "owner").unwrap();
+    let abl = ["ableton-dlisten", "ableton-dsend"];
+    st.set_machine(&named(&abl, "fohabl", "10.77.7.30"), 10, "owner")
+        .unwrap();
+    assert_eq!(
+        shows(&st),
+        [
+            ("fohabl".into(), MapShow::WhenOn),
+            (pc("fohabl"), MapShow::OnProblem)
+        ]
+    );
+    // Its name taken off: drawn always again, the row's setting stays.
+    st.set_machine(&named(&abl, "", "fohabl"), 11, "owner")
+        .unwrap();
+    assert_eq!(shows(&st), [("fohabl".into(), MapShow::WhenOn)]);
+}
+
+#[test]
 fn a_machine_named_anew_keeps_its_place() {
     // A place belongs to a name. The Ableton PC, still named by its
     // address, was dragged to FOH1; then it is named.

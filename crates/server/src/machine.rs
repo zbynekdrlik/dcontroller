@@ -128,6 +128,7 @@ impl Store {
             Some(old) if old != machine => {
                 let also = others(&tx, old, req, on_map).map_err(|e| e.to_string())?;
                 let place = keep_place(&tx, old, req).map_err(|e| e.to_string())?;
+                keep_show(&tx, old, &req.machine).map_err(|e| e.to_string())?;
                 (place, also)
             }
             _ => (None, Vec::new()),
@@ -218,6 +219,18 @@ fn keep_place(
         under: part.clone(),
         gave_way,
     }))
+}
+
+/// A machine's name changes from `old` to `new`: when it is drawn (#385)
+/// goes with it; with its name taken off (`new` empty) it is drawn always.
+fn keep_show(tx: &Transaction<'_>, old: &str, new: &str) -> rusqlite::Result<()> {
+    let key = api::machine_key(old);
+    if new.is_empty() {
+        crate::mapshow::forget(tx, &key)?;
+    } else {
+        crate::mapshow::move_name(tx, &key, &api::machine_key(new))?;
+    }
+    Ok(())
 }
 
 /// The machine `part` is joined to, inside a transaction.

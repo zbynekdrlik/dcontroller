@@ -959,4 +959,6 @@ mod placed;
 mod program;
 pub mod rows;
 #[cfg(test)]
+mod shown;
+#[cfg(test)]
 mod tests;

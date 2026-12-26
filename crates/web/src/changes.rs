@@ -6,6 +6,8 @@
 
 use dcontroller_api::{ChangeEntry, chan};
 
+use crate::map::Sel;
+
 /// One connection not receiving, from its first channel's stop to its
 /// last channel's return.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,6 +209,18 @@ pub fn device_of(e: &ChangeEntry) -> Option<&str> {
     }
 }
 
+/// The box on the Map a change of `name` ([`device_of`]) is about: a PC
+/// where the entry says so, a rig service by its id (`host:port`, no Dante
+/// name has a `:`), else a device.
+pub fn box_of(e: &ChangeEntry, name: &str) -> Sel {
+    let name = name.to_owned();
+    match (e.kind.as_str(), e.what.as_str()) {
+        ("place", "show") if e.rx_label == "machine" => Sel::Machine { name },
+        ("place", _) if name.contains(':') => Sel::Service { id: name },
+        _ => Sel::Device { name },
+    }
+}
+
 /// `text` around the device `name` in it (the first `@ name`, else `name`
 /// at the start, as a channel of it reads (`desk 1 · Mix L`, #176), else
 /// the last `name`): what comes before and after, so the name itself can
@@ -222,6 +236,25 @@ pub fn around<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_map_settings_link_leads_to_the_box_it_is_of() {
+        let e = |what: &str, label: &str| ChangeEntry {
+            kind: "place".into(),
+            what: what.into(),
+            rx_label: label.into(),
+            ..ChangeEntry::default()
+        };
+        let to = |e: &ChangeEntry, name: &str| box_of(e, name).hash();
+        assert_eq!(to(&e("show", "machine"), "dev2"), "#map/machine/dev2");
+        assert_eq!(to(&e("show", ""), "dsg"), "#map/device/dsg");
+        for what in ["show", "machine", ""] {
+            assert_eq!(
+                to(&e(what, ""), "10.77.9.12:9898"),
+                "#map/service/10.77.9.12%3A9898"
+            );
+        }
+    }
+
     #[test]
     fn a_changes_device_is_found_in_its_words_for_the_maps_link() {
         let e = |kind: &str, what: &str, dev: &str| ChangeEntry {
