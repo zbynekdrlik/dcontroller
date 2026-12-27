@@ -355,6 +355,24 @@ mod tests {
         assert!(!event_today(&plan, SATURDAY));
     }
 
+    /// SNV, 27.12.2026 15:46 CET: "Event: stage TV SD3 not working" in red
+    /// nearly three hours after the event's end, because it was Sunday.
+    #[test]
+    fn a_day_is_the_events_until_the_last_ones_end() {
+        let midnight = EIGHT - 8 * 3600;
+        let end = EIGHT + 5 * 3600;
+        assert!(!event_today(&sundays(), midnight - 1));
+        assert!(event_today(&sundays(), midnight) && event_today(&sundays(), end - 1));
+        assert!(!event_today(&sundays(), end));
+        // A second one in the evening: until its end, the hours between too.
+        let two = [slot(
+            "sunday",
+            &[times("08:00", "13:00", ""), times("18:00", "20:00", "")],
+        )];
+        assert!(event_today(&two, end) && event_today(&two, EIGHT + 12 * 3600 - 1));
+        assert!(!event_today(&two, EIGHT + 12 * 3600));
+    }
+
     #[test]
     fn a_request_is_a_weekday_or_a_date_to_come_with_whole_times() {
         let today = date_of("2026-12-26").unwrap();
