@@ -104,8 +104,10 @@ def test_the_decoder_gets_what_was_recorded_and_the_painters_own_id(ports, tmp_p
                            "--min-secs", "300", "--capture-fps", "30", "--strih-emit-fps", "30", "--stream-capture-fps", "30",
                            "--cam2-run-id", "4242", "--switch-schedule", f"{root}/schedule.json", "--out-dir", f"{root}/pictures",
                            "--json", f"{root}/verdict.json", "--av-expected-ms", "-46"]
-    low = [c[1][:7] for c in ports.calls if c[0] == "decode"]
-    assert len(low) == 4 and all(cmd[:6] == ["nice", "-n", "19", "ionice", "-c", "3"] for cmd in low)
+    # Before the builds of this machine (nice 10 and more), after what people do on it: at the lowest priority the stream PC's
+    # recording did not come to its end in an hour (27.12.2026, load 50 to 70).
+    run = [c[1][:4] for c in ports.calls if c[0] == "decode"]
+    assert len(run) == 4 and all(cmd[:3] == ["nice", "-n", "5"] and cmd[3] != "ionice" for cmd in run)
     [copy, _] = [c[1] for c in ports.calls if c[0].startswith("scp-")]
     assert copy[copy.index("-l") + 1] == "200000", "200 Mb/s: a recording never fills a machine's network card"
 
