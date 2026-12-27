@@ -251,7 +251,15 @@ test("the panel: a chosen line's and a chosen box's live channel meters under th
   // The source's TX beside the receiver's RX, row by row.
   await expect(tx.locator(".mlabel")).toHaveText(carried.map((r: any) => `${txNo(r.source.channel)} · ${r.source.channel}`));
   await expect(rx.locator(".mlabel")).toHaveText(carried.map((r: any) => `${r.channel} · ${r.label}`));
-  const [a, b] = [(await tx.boundingBox())!, (await rx.boundingBox())!];
+  // Both in one look: the chart above still grows while the page loads, so
+  // two questions one after the other measure two layouts (CI run
+  // 52159839303: side by side, 126 px apart in height).
+  const [a, b] = await meters.evaluate((root) =>
+    ["map-meters-tx", "map-meters-rx"].map((id) => {
+      const r = root.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width };
+    }),
+  );
   expect(b.x).toBeGreaterThan(a.x + a.width - 1);
   expect(Math.abs(a.y - b.y)).toBeLessThan(2);
   // Live: the frames' levels (dstack's device sends silence, -126 dBFS).
