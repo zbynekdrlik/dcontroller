@@ -101,6 +101,16 @@ It starts with `systemctl --user enable --now rig-alarm-watch.timer` after the i
 
 It starts with `systemctl --user enable --now rig-event-watch.timer` after the install.
 
+## The venues watch (#347)
+
+`watch/rig_venues_watch.py`, run daily at 14:30 by `rig-venues-watch.timer` on dev1: does PP run older versions than SNV? What runs at SNV goes to PP too, without a question (the owner, 27.12.2026). It reads `GET /api/services` of both venues' dcontrollers, nothing else, and tells the app's project (`[apps]` of `facts/projects.toml`) once its oldest version at the follower (`follows` in `facts/venues.toml`) has been behind the leader's newest for a day, and again every week while it stays so.
+
+- An app the follower does not have, or one of nobody, is a line in the journal; a service that is silent or says no version is left out.
+- It does not see the tuning of a PC.
+- The pace is the one of all watches; the state is `~/.local/state/rig-venues-watch/state.json`. A project without a session is told by the next day's look.
+
+It starts with `systemctl --user enable --now rig-venues-watch.timer` after the install.
+
 ## The rig test (#259 step 3)
 
 On demand, one report: everything OK under the event's load, or each problem by name (owner 18.12.2026). The owner switches the venue on and starts the test in dcontroller's page; the page calls the rig server, which runs the runner on dev1.
