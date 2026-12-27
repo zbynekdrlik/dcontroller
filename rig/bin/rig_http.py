@@ -1,5 +1,6 @@
 """dcontroller#259 -- a JSON answer of a venue's box, read by its name or dialled at its address: the runner
-(rig_test.py) and the alarm watch (watch/rig_alarm_watch.py) read the same boxes the same way."""
+(rig_test.py) and the alarm watch (watch/rig_alarm_watch.py) read the same boxes the same way. And a command to one that
+takes commands over HTTP (post_json)."""
 from __future__ import annotations
 
 import contextlib
@@ -7,6 +8,7 @@ import http.client
 import json
 import socket
 import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -43,6 +45,23 @@ def get_json(url: str, timeout: float, address: str | None = None):
         if r.status != 200:
             raise OSError(f"HTTP {r.status}")
         return json.loads(r.read(MAX_ANSWER))
+
+
+def post_json(url: str, body: dict, timeout: float, client: str):
+    """A command's JSON answer; CLIENT is who sends it (`x-client`, what vswitcher's log keeps). A refusal is an OSError
+    with the box's own words."""
+    ask = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", "x-client": client})
+    try:
+        with urllib.request.urlopen(ask, timeout=timeout) as r:
+            return json.loads(r.read(MAX_ANSWER))
+    except urllib.error.HTTPError as exc:
+        with exc:
+            said = exc.read(4096).decode("utf-8", "replace")
+        try:
+            said = json.loads(said)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            pass  # airuleset:script-ok no words of its own: its answer as it is
+        raise OSError(f"HTTP {exc.code}: {str(said).strip()[:200]}") from exc
 
 
 def event_live(read) -> tuple:

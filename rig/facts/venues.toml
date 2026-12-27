@@ -29,3 +29,17 @@ cam_login = "rig-cam-login"
 stream_login = "rig-cam-login"
 # what every camera feeds its cambox (the rig check): width x height @ pictures a second
 camera_input = "1920x1080@60"
+
+# what the release test (`rig-test --kind release`) needs of the venue; only one with a test_camera has it
+[snv.release]
+# airuleset.py secret exec, as the logins above: the strih's (its recording is copied); box_user is the account of both
+# the strih and the stream PC
+strih_login = "rig-cam-login"
+box_user = "newlevel"
+# the Dante devices on the way of the program's sound that count what they lose themselves (GET /api/losses, #340): the
+# venue mixer's PC and the FOH Ableton. No count of theirs may rise while the test records
+loss_devices = ["mbc-snv", "band-snv"]
+# picture minus sound, in ms, that this test feed reads when the production's is 0: the painter's marker comes from the test
+# camera's jack, not from a microphone (camera-box's RIG_DIRECT_AV_EXPECTED_MS, measured 25.-27.10.2026 at -38 to -52).
+# Only another wiring of the test camera changes it, never a run's result
+av_expected_ms = -46
