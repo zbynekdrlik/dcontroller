@@ -47,7 +47,6 @@ use dcontroller_api as api;
 use dcontroller_api::service as svc;
 use serde::Deserialize;
 use serde_json::Value;
-use time::Weekday;
 use tracing::{info, warn};
 
 use api::{ReadKind, ReadyState};
@@ -198,38 +197,6 @@ pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// The weekdays the config's `event_days` names (`sunday`, in lower case);
-/// `Err` for a word that is none.
-pub fn weekdays(words: &[String]) -> Result<Vec<Weekday>, String> {
-    let all = [
-        ("monday", Weekday::Monday),
-        ("tuesday", Weekday::Tuesday),
-        ("wednesday", Weekday::Wednesday),
-        ("thursday", Weekday::Thursday),
-        ("friday", Weekday::Friday),
-        ("saturday", Weekday::Saturday),
-        ("sunday", Weekday::Sunday),
-    ];
-    let day = |w: &String| {
-        all.iter()
-            .find(|(name, _)| name == w)
-            .map(|(_, d)| *d)
-            .ok_or_else(|| {
-                let names = all.map(|(name, _)| name).join(", ");
-                format!("event_days: {w:?} is no weekday ({names})")
-            })
-    };
-    words.iter().map(day).collect()
-}
-
-/// Whether the venue is to be ready at `unix` (#345): while a production
-/// runs, and the whole of each weekday of `days` by the local clock
-/// ([`api::clock::local`]). Pure.
-pub fn due(production: Option<api::Production>, days: &[Weekday], unix: i64) -> bool {
-    production == Some(api::Production::On)
-        || api::clock::local(unix).is_some_and(|t| days.contains(&t.weekday()))
 }
 
 /// Every entry judged by its read (pure, in the config's order): the rig
@@ -467,8 +434,6 @@ pub(crate) fn video_line(id: &str, v: &api::VideoReport) -> (ReadyState, String)
 #[derive(Debug, Default)]
 pub struct Event {
     pub entries: Vec<Entry>,
-    /// The weekdays of the venue's events (`event_days`).
-    days: Vec<Weekday>,
     /// Each entry's state as last said; `None` before the first answer.
     said: Mutex<Vec<Option<ReadyState>>>,
 }
@@ -476,16 +441,7 @@ pub struct Event {
 impl Event {
     pub fn new(entries: Vec<Entry>) -> Self {
         let said = Mutex::new(vec![None; entries.len()]);
-        Self {
-            entries,
-            days: Vec::new(),
-            said,
-        }
-    }
-
-    /// The set with the weekdays of the venue's events ([`weekdays`]).
-    pub fn on_days(self, days: Vec<Weekday>) -> Self {
-        Self { days, ..self }
+        Self { entries, said }
     }
 
     /// The set judged by `judged` (a call of [`judge`] on
@@ -588,18 +544,18 @@ pub fn now(s: &crate::Shared) -> Vec<api::ReadyItem> {
 }
 
 /// `GET /api/readiness`: the event set judged now (#294) and whether it is
-/// due now ([`due`], or the event plan has one today, #386); each change of an entry's state is logged once, when
-/// the set is read.
+/// due now: a production runs, or the event plan has one today that is not
+/// over (#386). Each change of an entry's state is logged once, when the set
+/// is read.
 pub async fn route(
     State(s): State<crate::Shared>,
 ) -> Result<axum::Json<api::Readiness>, StatusCode> {
     tokio::task::spawn_blocking(move || {
         let (items, _logged) = s.readiness.judged(|| now(&s));
-        let unix = crate::history::unix_now();
         api::Readiness {
             items,
-            due: due(s.alarms.production(), &s.readiness.days, unix)
-                || crate::events::today(&s, unix),
+            due: s.alarms.production() == Some(api::Production::On)
+                || crate::events::due(&s, crate::history::unix_now()),
         }
     })
     .await

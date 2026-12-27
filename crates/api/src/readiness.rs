@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Readiness {
     pub items: Vec<ReadyItem>,
-    /// The venue is to be ready now: a production runs, or today is one of
-    /// the weekdays the box's config names (`event_days`, #345). Else what
-    /// is not ok is only off for the week.
+    /// The venue is to be ready now: a production runs, or the plan has an
+    /// event today that is not over ([`crate::event_due`]). Else what is not
+    /// ok is only off for the week.
     #[serde(default)]
     pub due: bool,
 }

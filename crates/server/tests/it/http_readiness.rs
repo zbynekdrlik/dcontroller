@@ -178,23 +178,30 @@ async fn the_event_set_is_judged_by_name_in_the_configs_order_with_why() {
     );
 }
 
-/// #345: a set not ready is red on the page only when the venue is to be
-/// ready. Every weekday named: due today, whatever day the test runs on.
+/// #345, #386: a set not ready is red on the page only when the venue is to
+/// be ready: here while the plan has an event today, midnight to midnight on
+/// every day of the week, whatever day the test runs on.
 #[tokio::test]
-async fn the_set_is_due_on_a_weekday_the_config_names_with_no_production() {
-    let cfg = Config::parse(
-        "web_dir = \"d\"\nevent_days = [\"monday\", \"tuesday\", \"wednesday\", \"thursday\", \
-         \"friday\", \"saturday\", \"sunday\"]\n[[event]]\nname = \"amp\"\ndevice = \"amp\"\n",
-    )
-    .unwrap();
-    for (days, due) in [(cfg.event_days, true), (Vec::new(), false)] {
-        let days = dcontroller::readiness::weekdays(&days).unwrap();
+async fn the_set_is_due_on_the_day_of_an_event_of_the_plan_with_no_production() {
+    let cfg =
+        Config::parse("web_dir = \"d\"\n[[event]]\nname = \"amp\"\ndevice = \"amp\"\n").unwrap();
+    for planned in [true, false] {
         let shared = dcontroller::Shared {
-            readiness: Arc::new(
-                dcontroller::readiness::Event::new(cfg.event.clone()).on_days(days),
-            ),
+            readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
             ..off()
         };
+        let all_day = dcontroller_api::EventTimes {
+            from: "00:00".into(),
+            to: "00:00".into(),
+            name: String::new(),
+        };
+        for day in dcontroller_api::weekday_words().iter().filter(|_| planned) {
+            let every = dcontroller_api::EventSet {
+                slot: (*day).into(),
+                events: Some(vec![all_day.clone()]),
+            };
+            shared.history.set_events(&every, 0, "op").unwrap();
+        }
         let d = web();
         let res = app(d.path(), shared)
             .oneshot(Request::get("/api/readiness").body(Body::empty()).unwrap())
@@ -202,10 +209,18 @@ async fn the_set_is_due_on_a_weekday_the_config_names_with_no_production() {
             .unwrap();
         let body = res.into_body().collect().await.unwrap().to_bytes();
         let r: dcontroller_api::Readiness = serde_json::from_slice(&body).unwrap();
-        assert_eq!(r.due, due);
+        assert_eq!(r.due, planned);
         // Judged the same either way.
         assert_eq!(r.items[0].state, dcontroller_api::ReadyState::Off);
     }
+}
+
+/// The days are the plan's alone (#386): the key that named them is none of
+/// the config's any more.
+#[test]
+fn a_config_that_names_days_of_events_is_refused() {
+    let e = Config::parse("web_dir = \"d\"\nevent_days = [\"sunday\"]\n").unwrap_err();
+    assert!(e.to_string().contains("event_days"), "{e}");
 }
 
 #[tokio::test]
