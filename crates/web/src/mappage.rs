@@ -56,6 +56,8 @@ pub struct MapCtl {
     /// The names and the pages of the rig's addresses (#345), as
     /// `/api/addresses` last gave them; kept while a read fails.
     pub addresses: RwSignal<dcontroller_api::Addresses>,
+    /// The Dante devices that lose what they receive (#395).
+    pub losing: RwSignal<Vec<(String, dcontroller_api::losses::Recent)>>,
 }
 
 pub(crate) async fn send_place(
@@ -206,7 +208,8 @@ pub async fn fetch_links(m: MapCtl) {
     let s = read_services().await;
     let e = pages::get_json::<dcontroller_api::Readiness>("/api/readiness").await;
     let a = pages::get_json::<dcontroller_api::Addresses>("/api/addresses").await;
-    // All six set in one go, each only when it changed: the schema is
+    let lost = pages::get_json::<dcontroller_api::losses::Losses>("/api/losses").await;
+    // All seven set in one go, each only when it changed: the schema is
     // drawn again once, not once per answer (its boxes are replaced on
     // every draw).
     if m.links.with_untracked(|old| old.as_ref() != Some(&r)) {
@@ -231,6 +234,11 @@ pub async fn fetch_links(m: MapCtl) {
         && m.addresses.with_untracked(|old| *old != a)
     {
         m.addresses.set(a);
+    }
+    if let Ok(l) = lost.map(|l| crate::losing::losing(&l))
+        && m.losing.with_untracked(|old| *old != l)
+    {
+        m.losing.set(l);
     }
 }
 
@@ -365,6 +373,8 @@ pub fn MapPage() -> impl IntoView {
                     map::with_dsync(&mut g, c);
                 }
             });
+            // What a device loses of what it receives (#395).
+            m.losing.with(|l| crate::losing::with_losing(&mut g, &d, l));
             // The video network on the same map (#124 phase 1).
             m.video.with(|v| {
                 if let Some(Ok(v)) = v {
