@@ -115,7 +115,7 @@ def test_an_event_that_is_live_before_the_stream_begins_keeps_obs_off(ports, tmp
     ports.at = at
     rc, report = release(ports, tmp_path, "--youtube")
     assert rc == 2 and ports.streamed_at is None and ports.asked() == [] and left(ports) == {}
-    assert "an event is live" in lines(report, "YouTube")[0]
+    assert lines(report, "YouTube")[0].endswith("has an event live: the test's stream would go out: the broadcast did not start")
 
 
 def test_an_obs_that_connected_again_is_stopped_all_the_same(ports, tmp_path):
