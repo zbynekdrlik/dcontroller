@@ -2185,3 +2185,25 @@ fn a_dsync_that_does_not_run_on_a_pc_that_runs_is_an_alarm() {
     let l = judge(&event_set(), &r, &open);
     assert_eq!(l.get(&key), Some(&Verdict::Over("not there")));
 }
+
+/// Each app of the rig is told to a project that exists: the lip-sync
+/// measurement is camera-box's, a relay and a camera's lamps are their
+/// service's (27.12.2026: ten alarms of the lip-sync came to dcontroller,
+/// "lipsync is not linked", during a service).
+#[test]
+fn an_apps_alarm_goes_to_the_project_that_owns_it() {
+    for (app, owner) in [
+        ("lipsync", "camera-box"),
+        ("bkshading-relay", "shading"),
+        ("cambox-tally", "tally"),
+        ("dmdns", "dstack"),
+        ("bkshading", "shading"),
+        ("strih-tally", "tally"),
+        ("machine", "camera-box"),
+        ("vcapture", "vstack"),
+        ("presenter", "presenter"),
+    ] {
+        assert_eq!(project(Some(app)), owner, "{app}");
+    }
+    assert_eq!(project(None), OURS);
+}

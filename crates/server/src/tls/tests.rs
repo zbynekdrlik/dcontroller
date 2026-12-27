@@ -11,7 +11,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
-use super::cert::{BEFORE_WSTACK, SELF_SIGNED_SECS, asker, self_signed};
+use super::cert::{SELF_SIGNED_SECS, asker, self_signed};
 use super::listen::{Https, bind_and_serve_every};
 use super::test_ca::TestCa;
 use super::*;
@@ -247,30 +247,6 @@ async fn a_stored_certificate_is_shown_from_the_first_connection_on() {
 }
 
 #[tokio::test]
-async fn the_certificate_of_the_version_before_is_taken_over() {
-    let dir = tempfile::tempdir().unwrap();
-    let tls = dir.path().join("tls");
-    std::fs::create_dir(&tls).unwrap();
-    let ca = TestCa::new();
-    let end = now_secs() + 60 * DAY;
-    let (chain, key) = ca.leaf(&[NAME], now_secs() - DAY, end);
-    // The key, then the chain with the CA after the leaf, as it was written.
-    let before = format!("{key}{chain}{}", ca.pem);
-    std::fs::write(tls.join(BEFORE_WSTACK), &before).unwrap();
-    let (running, _, addrs, first) = started(dir.path()).await;
-    assert_eq!(first, Source::Issued);
-    assert_eq!(handshake(addrs[0], NAME, &ca.pem).await, Ok(end));
-    running.https.stop(Duration::from_millis(10));
-    // It stays for a step back, and is not read again: the store's counts.
-    let left = std::fs::read_to_string(tls.join(BEFORE_WSTACK)).unwrap();
-    assert_eq!(left, before);
-    std::fs::write(tls.join(BEFORE_WSTACK), "nothing").unwrap();
-    let (running, _, addrs, _) = started(dir.path()).await;
-    assert_eq!(handshake(addrs[0], NAME, &ca.pem).await, Ok(end));
-    running.https.stop(Duration::from_millis(10));
-}
-
-#[tokio::test]
 async fn the_token_is_read_from_its_file() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("no.token"), "not a token\n").unwrap();
@@ -291,12 +267,8 @@ async fn without_a_usable_certificate_the_self_signed_one_is_shown_and_why() {
         now_secs() + 90 * DAY,
     );
     let other = format!("{key}{other}");
-    // Nothing stored; one that is for another name, old and new.
-    for (file, text) in [
-        (None, ""),
-        (Some(BEFORE_WSTACK), other.as_str()),
-        (Some("certificate.sealed"), other.as_str()),
-    ] {
+    // Nothing stored; one that is for another name.
+    for (file, text) in [(None, ""), (Some("certificate.sealed"), other.as_str())] {
         let dir = tempfile::tempdir().unwrap();
         let tls = dir.path().join("tls");
         std::fs::create_dir(&tls).unwrap();

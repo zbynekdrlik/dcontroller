@@ -225,11 +225,10 @@ fn project(app: Option<&str>) -> String {
         "" => OURS,
         "vcapture" | "vdisplay" | "cambox" => "vstack",
         "intercom-hub" | "intercom-cambox" => "intercom",
-        "strih-tally" => "tally",
-        "bkshading" => "shading",
-        "dlisten" | "dsend" => "dstack",
-        "machine" => "camera-box",
-        svc::HUB_APP => "dstack",
+        "strih-tally" | "cambox-tally" => "tally",
+        "bkshading" | "bkshading-relay" => "shading",
+        "dlisten" | "dsend" | svc::HUB_APP => "dstack",
+        "machine" | "lipsync" => "camera-box",
         own => own,
     }
     .to_owned()

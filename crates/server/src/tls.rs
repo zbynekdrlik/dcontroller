@@ -309,7 +309,7 @@ pub struct Running {
 /// runtime.
 pub fn start(cfg: &Config, state: &Arc<State>, router: axum::Router) -> anyhow::Result<Running> {
     let store = Store::new(&cfg.store).token_in(&cfg.token_file);
-    let stored = cert::stored(&store, &cfg.store, &cfg.name);
+    let stored = cert::stored(&store, &cfg.name);
     let (own, until) = cert::self_signed(&cfg.name).map_err(anyhow::Error::msg)?;
     state.own(until);
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
