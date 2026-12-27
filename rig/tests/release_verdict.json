@@ -1,0 +1,261 @@
+{
+ "overall_pass": true,
+ "full_chain": {
+  "loss": {
+   "strih": {
+    "analyzed_secs": 376.3,
+    "burn_unreadable": 0,
+    "expected_count": 11289,
+    "min_secs": 300.0,
+    "missing_ids": [],
+    "present_count": 11289,
+    "span_ok": true,
+    "zero_loss": true,
+    "hold": {
+     "bound": 4,
+     "max_hold_frames": 1,
+     "within_bound": true
+    }
+   },
+   "stream": {
+    "analyzed_secs": 376.3,
+    "burn_unreadable": 0,
+    "expected_count": 11289,
+    "min_secs": 300.0,
+    "missing_ids": [],
+    "present_count": 11289,
+    "span_ok": true,
+    "zero_loss": true,
+    "hold": {
+     "bound": 4,
+     "max_hold_frames": 1,
+     "within_bound": true
+    }
+   }
+  }
+ },
+ "latency": {
+  "cam_strih_gate": {
+   "bound_p99_ms": 400.0,
+   "gates_overall_pass": true,
+   "min_ms": 76.973233,
+   "p99_ms": 79.924586,
+   "pass": true
+  }
+ },
+ "all_cambox_continuity": {
+  "overall_pass": true,
+  "per_window_undecodable_floor": 4,
+  "run_undecodable_floor": 15,
+  "run_wide_undecodable_within_floor": true,
+  "segment_singleton_copies_allowance": 1,
+  "segment_singleton_gaps_allowance": 1,
+  "total_undecodable": 0,
+  "segments": [
+   {
+    "cambox": "CAM5",
+    "start_ns": 1798294879856213163,
+    "end_ns": 1798294940219523832,
+    "frames": 1751,
+    "undecodable": 0,
+    "copies": 0,
+    "gaps": 0,
+    "pass": true
+   },
+   {
+    "cambox": "CAM2",
+    "start_ns": 1798294940219523832,
+    "end_ns": 1798295000585534033,
+    "frames": 1751,
+    "undecodable": 0,
+    "copies": 0,
+    "gaps": 0,
+    "pass": true
+   },
+   {
+    "cambox": "CAM3",
+    "start_ns": 1798295000585534033,
+    "end_ns": 1798295060954115364,
+    "frames": 1751,
+    "undecodable": 0,
+    "copies": 0,
+    "gaps": 0,
+    "pass": true
+   },
+   {
+    "cambox": "CAM5",
+    "start_ns": 1798295060954115364,
+    "end_ns": 1798295121319505895,
+    "frames": 1751,
+    "undecodable": 0,
+    "copies": 0,
+    "gaps": 0,
+    "pass": true
+   },
+   {
+    "cambox": "CAM2",
+    "start_ns": 1798295121319505895,
+    "end_ns": 1798295181688484691,
+    "frames": 1751,
+    "undecodable": 0,
+    "copies": 0,
+    "gaps": 0,
+    "pass": true
+   },
+   {
+    "cambox": "CAM3",
+    "start_ns": 1798295181688484691,
+    "end_ns": 1798295241698991503,
+    "frames": 1740,
+    "undecodable": 0,
+    "copies": 0,
+    "gaps": 0,
+    "pass": true
+   }
+  ],
+  "cadence_judder_gate": {
+   "bound_paired_fraction": 0.05,
+   "gates_overall_pass": true,
+   "multi_source_report_only": [],
+   "pass": true,
+   "worst_paired_fraction": 0.0
+  },
+  "cadence_uniformity_gate": {
+   "gates_overall_pass": true,
+   "min_uniform_fraction": 0.95,
+   "multi_source_report_only": [],
+   "pass": true,
+   "worst_derived_uniform_fraction": 1.0,
+   "worst_raw_uniform_fraction": 1.0,
+   "worst_uniform_fraction": 1.0
+  },
+  "duplication_masked_cadence": {
+   "bound_duplicate_fraction": 0.1,
+   "content_near_dup_pairs": 0,
+   "copies_observed_by_content": 0,
+   "copy_observation_rate": null,
+   "frames_no_anchor": 0,
+   "gates_overall_pass": true,
+   "masked_windows": 0,
+   "multi_source_report_only": [],
+   "pass": true,
+   "signal_promotable": false,
+   "signal_viability": "indeterminate",
+   "tick_proven_copies": 0,
+   "worst_masked_duplicate_fraction": null,
+   "worst_raw_duplicate_fraction": 0.0
+  },
+  "tear": {
+   "aux_any_operable_floor": 0.5,
+   "gates_overall_pass": true,
+   "multi_path_suspect_ceiling": 0.1,
+   "signal_operable": true,
+   "signal_promotable": false,
+   "tear_fraction_ceiling": 0.005,
+   "tear_frame_count_floor": 6,
+   "vernier_max_spread": 1,
+   "windows": [
+    {
+     "cambox": "CAM5",
+     "decodable_frames": 1751,
+     "tear_fraction": 0.0,
+     "tear_frames": 0,
+     "tear_gate_pass": true,
+     "total_frames": 1751
+    },
+    {
+     "cambox": "CAM2",
+     "decodable_frames": 1751,
+     "tear_fraction": 0.0,
+     "tear_frames": 0,
+     "tear_gate_pass": true,
+     "total_frames": 1751
+    },
+    {
+     "cambox": "CAM3",
+     "decodable_frames": 1751,
+     "tear_fraction": 0.0,
+     "tear_frames": 0,
+     "tear_gate_pass": true,
+     "total_frames": 1751
+    },
+    {
+     "cambox": "CAM5",
+     "decodable_frames": 1751,
+     "tear_fraction": 0.0,
+     "tear_frames": 0,
+     "tear_gate_pass": true,
+     "total_frames": 1751
+    },
+    {
+     "cambox": "CAM2",
+     "decodable_frames": 1751,
+     "tear_fraction": 0.0,
+     "tear_frames": 0,
+     "tear_gate_pass": true,
+     "total_frames": 1751
+    },
+    {
+     "cambox": "CAM3",
+     "decodable_frames": 1740,
+     "tear_fraction": 0.0,
+     "tear_frames": 0,
+     "tear_gate_pass": true,
+     "total_frames": 1740
+    }
+   ]
+  },
+  "cold_cut_onset": {
+   "any_genuine_cold_cut_miss": false,
+   "any_miss_possibly_segfault": false,
+   "any_onset_undecodable": false,
+   "any_receive_degraded": false,
+   "any_wakeup_missing": false,
+   "any_wakeup_over_max": false,
+   "cold_hidden_secs": 60.0,
+   "cold_transitions_found": 3,
+   "gates_overall_pass": true,
+   "onset_window_ns": 1000000000,
+   "pass": true,
+   "sustained_fps_tolerance": 3.0,
+   "target_receive_fps": 30.0,
+   "wakeup_latency_max_ns": 66666667,
+   "worst_wakeup_latency_ns": 13827405
+  }
+ },
+ "all_cambox_av_sync": {
+  "cam1": {
+   "av_offset_ms": null,
+   "gate_pass": null,
+   "verdict": "excluded",
+   "windows": 0
+  },
+  "cam2": {
+   "av_offset_ms": -54.958333333331666,
+   "gate_pass": true,
+   "verdict": "measured",
+   "windows": 1
+  },
+  "cam3": {
+   "av_offset_ms": -55.66666666668141,
+   "gate_pass": true,
+   "verdict": "measured",
+   "windows": 2
+  },
+  "cam5": {
+   "av_offset_ms": -54.270833333362134,
+   "gate_pass": true,
+   "verdict": "measured",
+   "windows": 2
+  },
+  "expected_ms": -46.0,
+  "gate_tolerance_ms": 30.0,
+  "gate_pass": true
+ },
+ "frozen_leg": {
+  "frozen": [],
+  "gates_overall_pass": true,
+  "multi_source_report_only": [],
+  "stale_replay": []
+ }
+}

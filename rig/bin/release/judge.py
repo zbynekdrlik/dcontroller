@@ -13,6 +13,10 @@ NOT_THERE = (KeyError, TypeError, IndexError, ValueError, AttributeError)
 NOT_COVERED = "not measured by this test: the video on YouTube, the colours, the pictures on the imag screens"
 
 
+def _missing(exc: Exception) -> str:
+    return "not measured" + (f" (no {exc.args[0]!r} there)" if isinstance(exc, KeyError) and exc.args else "")
+
+
 class Said:
     """The lines of one judgement."""
 
@@ -28,7 +32,7 @@ class Said:
         try:
             ok, words = of()
         except NOT_THERE as exc:
-            ok, words = False, f"not measured ({type(exc).__name__}: {exc})"
+            ok, words = False, _missing(exc)
         self.gate(ok, name, words)
 
 
@@ -42,10 +46,10 @@ def picture(verdict: dict, schedule: list) -> tuple:
     try:
         _windows(said, verdict["all_cambox_continuity"], schedule)
     except NOT_THERE as exc:
-        said.gate(False, "the windows of the cameras", f"not measured ({type(exc).__name__}: {exc})")
+        said.gate(False, "the windows of the cameras", _missing(exc))
     for cam in dict.fromkeys(w["cambox"].lower() for w in schedule):
         said.measured(f"{cam}, picture minus sound", lambda: _in_step(verdict["all_cambox_av_sync"], cam))
-    said.measured("frozen cameras", lambda: _frozen(verdict["frozen_leg"]))
+    said.measured("frozen cameras", lambda: _frozen(verdict["frozen_leg"], verdict["all_cambox_continuity"]["segments"]))
     if said.ok and verdict.get("overall_pass") is not True:
         said.gate(False, "vstack's verdict", "did not pass, and none of the gates above says why")
     return said.ok, said.lines + [NOT_COVERED]
@@ -62,8 +66,9 @@ def _held(hold: dict) -> tuple:
 
 
 def _late(gate: dict) -> tuple:
-    p99 = gate["p99_ms"]
-    return gate["pass"], f"99 % within {'nothing measured' if p99 is None else f'{p99:.0f} ms'} (limit {gate['bound_p99_ms']:.0f} ms)"
+    if gate["p99_ms"] is None:
+        return False, "not measured: no picture with both times"
+    return gate["pass"], f"99 % within {gate['p99_ms']:.0f} ms (limit {gate['bound_p99_ms']:.0f} ms)"
 
 
 def _windows(said: Said, found: dict, schedule: list) -> None:
@@ -80,8 +85,9 @@ def _windows(said: Said, found: dict, schedule: list) -> None:
         said.gate(within, f"{cam}, window {turn[cam]}",
                   f"{s['frames']} pictures, {s['undecodable']} not readable (limit {each}), {s['copies']} twice (limit {once}), "
                   f"{s['gaps']} missing (limit {gaps})")
-    said.measured("all windows, not readable", lambda: (found["run_wide_undecodable_within_floor"],
-                                                        f"{found['total_undecodable']} (limit {found['run_undecodable_floor']})"))
+    said.measured("all windows, not readable", lambda: (
+        found["run_wide_undecodable_within_floor"] is True and any(s["frames"] for s in segments),
+        f"{found['total_undecodable']} of {sum(s['frames'] for s in segments)} pictures (limit {found['run_undecodable_floor']})"))
     said.measured("all windows", lambda: (found["overall_pass"], "passed" if found["overall_pass"] else "did not pass"))
     judder, even = found["cadence_judder_gate"], found["cadence_uniformity_gate"]
     said.measured("judder", lambda: (judder["pass"], f"{judder['worst_paired_fraction']:.3f} of the pictures at worst "
@@ -93,7 +99,7 @@ def _windows(said: Said, found: dict, schedule: list) -> None:
                                                               f"(limit {twice['bound_duplicate_fraction']:g} in a masked window)"))
     tear, cold = found["tear"], found["cold_cut_onset"]
     said.measured("torn pictures", lambda: (
-        bool(tear["windows"]) and all(w["tear_gate_pass"] is True for w in tear["windows"]),
+        bool(tear["windows"]) and all(w["tear_gate_pass"] is True and w["decodable_frames"] > 0 for w in tear["windows"]),
         f"{max(w['tear_frames'] for w in tear['windows'])} in a window at worst (limit {tear['tear_fraction_ceiling']:g} of them, "
         f"from {tear['tear_frame_count_floor']} on)"))
     said.measured("first picture after a cut", lambda: (
@@ -108,7 +114,9 @@ def _in_step(av: dict, cam: str) -> tuple:
     return of["gate_pass"], f"{of['av_offset_ms']:.0f} ms (limit {av['expected_ms']:.0f} +-{av['gate_tolerance_ms']:.0f} ms)"
 
 
-def _frozen(leg: dict) -> tuple:
+def _frozen(leg: dict, segments: list) -> tuple:
+    if not any(s["frames"] for s in segments):
+        return False, "not measured: no picture was read"
     names = [str(f.get("cambox")).lower() for f in leg["frozen"]]
     return not names, ", ".join(names) or "none (limit none)"
 

@@ -19,6 +19,10 @@ TIMEOUT_S = 5
 NOT_READ = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError)
 
 
+class NotDone(ValueError):
+    """vswitcher is not as asked for: why, in plain words."""
+
+
 def plan(cameras: list) -> list:
     """The cameras in the order they are cut to: rounds over all of them, for RECORDED_MIN_S at least."""
     rounds = max(ROUNDS_MIN, math.ceil(RECORDED_MIN_S / (SEGMENT_S * len(cameras))))
@@ -54,10 +58,11 @@ class Vswitcher:
     def tell(self, what: str, body: dict) -> None:
         got = self.ports.http_post(f"{self.url}/{what}", body, TIMEOUT_S, self.client)
         if got["ok"] is not True:
-            raise ValueError(f"vswitcher refused {what}: {got}")
+            raise NotDone(f"vswitcher refused {what}: {got}")
 
     def state(self) -> dict:
-        """{"program", "preview", "crew" (None: it has no such output), "code", "recording", "file", "cameras_too"}."""
+        """{"program", "preview", "crew" (None: it has no such output), "code", "recording", "file", "missed" (pictures of
+        the program not made in time since it started)}."""
         s = self.read("state")
         on = s["recording"]
         crew = (s.get("ndi") or {}).get("crew")
@@ -87,6 +92,9 @@ class Vswitcher:
         self.sent = (to,)
 
     def record(self) -> None:
+        """Raises NotDone when it records already: that is somebody else's, and it stays."""
+        if (now := self.state())["recording"]:
+            raise NotDone(f"it records already ({now['file']})")
         self.asked_record = True
         self.tell("recording", {"active": True})
 
@@ -99,7 +107,7 @@ class Vswitcher:
         if now["recording"]:
             self.tell("recording", {"active": False})
             if self.state()["recording"]:
-                raise ValueError("it still records")
+                raise NotDone("it still records")
         self.asked_record = False
         return None
 
@@ -107,22 +115,28 @@ class Vswitcher:
         """What light() turned on, off again."""
         self.tell(*_SWITCH[what](False))
         if self.state()[what]:
-            raise ValueError(f"{WORDS[what]} is still on")
+            raise NotDone(f"{WORDS[what]} is still on")
         self.lit.remove(what)
 
     def program_back(self) -> str:
         """The program and the preview as found, in words; somebody else's stay."""
         was, now = self.found, self.state()
+
+        def stays(program: str) -> str:
+            return f"somebody cut to '{program}' meanwhile: left there, it stood on '{was['program']}' before the test"
         if not self.expects(now["program"]):
-            return f"somebody cut to '{now['program']}' meanwhile: left there, it stood on '{was['program']}' before the test"
+            return stays(now["program"])
         theirs = now["preview"] if self.preview is not None and now["preview"] not in (self.preview, was["preview"]) else None
         if now["program"] != was["program"]:
-            self.cut(was["program"])
+            try:
+                self.cut(was["program"])
+            except Moved as exc:  # since the read above
+                return stays(exc.args[0])
         if self.preview is not None:
             self.tell("preview", {"source": theirs or was["preview"]})
         after = self.state()
         if after["program"] != was["program"]:
-            raise ValueError(f"it stands on '{after['program']}'")
+            raise NotDone(f"it stands on '{after['program']}'")
         self.sent, self.preview = (), None
         return f"on '{after['program']}' (preview '{after['preview']}')" + (
             " as before the test" if theirs is None else ", the preview somebody chose meanwhile")

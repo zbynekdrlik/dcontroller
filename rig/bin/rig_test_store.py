@@ -9,7 +9,8 @@ inputs put back on their cameras, `minutes` 0) or "release" (the picture and the
 both boxes, `minutes` 0: its length follows from its cuts); a report without it, written before there were checks, is a test
 (`kind_of`). A check and a camera put-back that read the strih's OBS carry `wrong_inputs`: its inputs with
 another camera, port or sender than declared, each {input, was: {camera, port, sender}, from, to} (`from` and `to` in
-words), [] = none. A check that passed says nothing about a rig under load.
+words), [] = none. A release test that did not pass names in `evidence` where on this machine its parts, windows and
+verdict lie; the newest three stay. A check that passed says nothing about a rig under load.
 `started` / `ended` are UTC `YYYY-MM-DDTHH:MM:SSZ`; `verdict` is "pass" | "fail" | "error". While the test
 runs, `ended` and `verdict` are null and `steps` holds the steps done so far: the server writes the first
 version before it starts the runner, and the runner rewrites it after every step.
@@ -76,8 +77,9 @@ def new_id(venue: str, now: datetime) -> str:
 
 
 def load_venues(path: Path = VENUES) -> dict[str, dict]:
-    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input, test_camera, release}}; every key a non-empty
-    string, `release` what the release test needs of the venue (`_release_facts`), None where there is none, `test_camera` (`cam2`) None at a venue without one, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
+    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input, test_camera, release}}; every
+    key a non-empty string, `release` what the release test needs of the venue (`_release_facts`), None where there is none,
+    `test_camera` (`cam2`) None at a venue without one, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
     `readiness_address` None when not named (the URL is then dialled by its own host) and only with an https URL
     (the certificate proves one of our boxes answers there; every venue's box has the same name, so WHICH venue
     answers is this file's word alone)."""

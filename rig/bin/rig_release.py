@@ -24,12 +24,12 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   load totals   as the test
   vswitcher *   no count of a damaged, lost or late picture or of lost sound rose while it recorded
   Dante loss *  nor a count of lost sound of the venue's Dante devices (`loss_devices`), read from its dcontroller
-  decode        both recordings copied here, paced, and decoded at the lowest priority, one after the other; no room = error
+  decode        both recordings copied here, paced, and decoded at the lowest priority; no room = error
   picture *     vstack's gates (release/judge.py)
   sound *       the tones in the stream PC's recording: no sample lost
 
 The verdict is the test's: pass; fail = the rig; error = it could not be judged. What was decoded goes with a passed run,
-of the failed ones the newest 3 stay (release/decode.py)."""
+of the others the newest 3 stay (release/decode.py), each named in its report (`evidence`)."""
 from __future__ import annotations
 
 import contextlib
@@ -38,7 +38,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 HERE = Path(os.path.realpath(__file__)).parent
@@ -58,7 +60,7 @@ START_S = 20              # stream_obs.py's own start and end beside its deadlin
 AGAIN_S = 3               # before what the clean-up could not do is tried again
 LOSSES_WAIT_S = 45        # until the Dante devices' counts hold all of the recording
 FACTS_S, COPY_S = 300, 900      # a recording's hash read on its machine; its copy (1.3 GB at 200 Mb/s: a minute)
-DECODE_S, SOUND_S, MERGE_S = 3600, 600, 900  # one recording: 15 to 28 minutes on this busy machine (26.12.2026)
+DECODE_S, SOUND_S, MERGE_S = 3600, 600, 900  # both recordings at once: 28 minutes on this busy machine (26.12.2026)
 # what this test puts back beside rig_test's own, each part past its limit: vswitcher's four parts of at most 3, 2, 2 and 5
 # calls, three times each; the tones, the stream PC's recording and its marker, twice each
 OWN_CLEANUP_S = (3 * 12 * cuts.TIMEOUT_S + 8 * AGAIN_S + 2 * (SSH_S + rt.KILL_S) + 3 * AGAIN_S
@@ -66,7 +68,7 @@ OWN_CLEANUP_S = (3 * 12 * cuts.TIMEOUT_S + 8 * AGAIN_S + 2 * (SSH_S + rt.KILL_S)
 STOP_S = rt.STOP_S + int(OWN_CLEANUP_S)  # the unit's stop timeout (rig_test_routes.RELEASE_STOP_GRACE_S)
 # versions, painter, set-up, tones and what stands around the cuts, each past its limit
 WORK_S = 1000
-DECODING_S = (2 * (FACTS_S + COPY_S + DECODE_S + 3 * rt.KILL_S) + 2 * (SOUND_S + rt.KILL_S) + MERGE_S + rt.KILL_S)
+DECODING_S = 2 * (FACTS_S + COPY_S + SOUND_S + 3 * rt.KILL_S) + DECODE_S + MERGE_S + 2 * rt.KILL_S
 NOT_DONE = (*cuts.NOT_READ, box.NoAnswer)
 
 
@@ -135,10 +137,10 @@ class RigRelease(rt.RigTest):
         return super()._mode_faults()
 
     # -- one thing done on a machine -------------------------------------------------------------------------
-    def _run(self, cmd: list, timeout: float) -> rt.Result:
-        """CMD; a lost lease ends it, but not what the clean-up does, nor what needs no rig any more."""
+    def _run(self, cmd: list, timeout: float, end: threading.Event | None = None) -> rt.Result:
+        """CMD; a lost lease ends it, but not what the clean-up does, nor what needs no rig any more (END does)."""
         return self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), timeout,
-                              abort=self.abort if self.is_back is None else None)
+                              abort=self.abort if self.is_back is None else end)
 
     def _camera(self, script: str) -> str:
         """SCRIPT's answer on the test camera."""
@@ -192,8 +194,8 @@ class RigRelease(rt.RigTest):
         app = rig_links_check.cuts(snap["strih"])
         ok, lines = judge.versions(snap, self.boxes["cameras"], app)
         if app != vswitcher.APP:
-            self.need(rt.Step("versions", False, lines + [f"FAIL: strih: {app} cuts there, this test records and cuts with {vswitcher.APP}"]),
-                      error=True)
+            no = f"FAIL: strih: {app} cuts there, this test cuts and records with {vswitcher.APP}"
+            self.need(rt.Step("versions", False, lines + [no]), error=True)
         self._go_on(rt.Step("versions", ok, lines))
 
     def _go_on(self, step: rt.Step) -> None:
@@ -318,7 +320,7 @@ class RigRelease(rt.RigTest):
         with self._step("cuts", STRIH):
             self.files["strih"] = self.strih.file = self.strih.state()["file"]
             if not self.strih.file:
-                raise ValueError("it was asked to record and writes no file")
+                raise cuts.NotDone("it was asked to record and writes no file")
 
     def _recorded(self) -> None:
         """The recordings and the tones end, and what is judged beside the recordings is read."""
@@ -332,7 +334,7 @@ class RigRelease(rt.RigTest):
         with self._step("cuts", STRIH):
             foreign = self._again(self.strih.stop_recording)
             if foreign:
-                raise ValueError(foreign)
+                raise cuts.NotDone(foreign)
         self.window = (self.window[0], self.ports.time_ns() / 1e9)
         with self._step("cuts", self.test_camera):
             (self.dir / "tones.csv").write_text(self._tones_off(), encoding="utf-8")
@@ -453,11 +455,12 @@ class RigRelease(rt.RigTest):
         except NOT_DONE as exc:
             self.need(rt.Step("decode", False, lines + [_why(exc)]), error=True)
         self.add(rt.Step("decode", True, lines))
-        self._go_on(rt.Step("picture", *judge.picture(verdict, json.loads((self.dir / "schedule.json").read_text(encoding="utf-8")))))
+        self._go_on(rt.Step("picture", *judge.picture(verdict, cuts.windows(self.made, self.ended_ns))))
         ok, said = tones.judged(heard)
         dry = tones.ran_dry((self.dir / "tones.csv").read_text(encoding="utf-8"))
-        self._go_on(rt.Step("sound", ok, said + ([f"{self.test_camera}'s own sound card stood still {dry} times: such a gap is not the way's"]
-                                                 if dry else [])))
+        if dry:
+            said.append(f"{self.test_camera}'s own sound card stood still {dry} times: such a gap is not the way's")
+        self._go_on(rt.Step("sound", ok, said))
 
     def _decode(self, lines: list) -> tuple:
         """-> (vstack's verdict, what the judge of the tones says); LINES are filled as it goes."""
@@ -466,18 +469,19 @@ class RigRelease(rt.RigTest):
         here = self._copied(copies, lines)
         parts = {side: self.dir / f"{side}.json" for side in here}
         markers, schedule, verdict = self.dir / "markers.csv", self.dir / "schedule.json", self.dir / "verdict.json"
-        self._made("the strih's recording", decode.strih_part(program, here["strih"], parts["strih"]), DECODE_S, lines, parts["strih"])
-        self._made("the stream PC's recording", decode.stream_part(
-            program, here["stream"], parts["stream"], self.painter_id, markers, schedule), DECODE_S, lines, parts["stream"])
+        self._together([
+            lambda end: self._made("the strih's recording", decode.strih_part(program, here["strih"], parts["strih"]),
+                                   DECODE_S, lines, parts["strih"], end=end),
+            lambda end: self._made("the stream PC's recording", decode.stream_part(
+                program, here["stream"], parts["stream"], self.painter_id, markers, schedule), DECODE_S, lines, parts["stream"], end=end)])
         raw = copies / "sound.f32"
         self._made("its sound", decode.sound(here["stream"], raw), SOUND_S, lines, raw)
         heard = self._run([*decode.LOW, sys.executable, str(TONES_JUDGE), str(raw)], SOUND_S).out
         (self.dir / "sound.json").write_text(heard, encoding="utf-8")
         decode.forget(copies)
-        self._made("the verdict", decode.merge(program, parts["strih"], parts["stream"], self.painter_id, schedule, self.dir / "pictures",
-                                               verdict, cuts.RECORDED_MIN_S, self.facts["release"]["av_expected_ms"]),
-                   MERGE_S, lines, verdict, judged=True)
-        lines.append(f"kept in {self.dir} while the run is one of the newest {decode.KEEP} that did not pass")
+        self._made("the verdict", decode.merge(
+            program, parts["strih"], parts["stream"], self.painter_id, schedule, self.dir / "pictures", verdict, cuts.RECORDED_MIN_S,
+            self.facts["release"]["av_expected_ms"]), MERGE_S, lines, verdict, judged=True)
         return json.loads(verdict.read_text(encoding="utf-8")), heard
 
     def _copied(self, copies: Path, lines: list) -> dict:
@@ -489,21 +493,37 @@ class RigRelease(rt.RigTest):
             raise box.NoAnswer(full)
         here = {}
         for side, of in found.items():
+            there = f"{self.boxes[side]}:{of['path']}"
             here[side] = copies / f"{side}{Path(of['path']).suffix}"
             t0 = self.ports.monotonic()
             box.ask(self._run, box.copy(*self._recorder(side), of["path"], str(here[side]), decode.COPY_MBIT), COPY_S)
             with open(here[side], "rb") as f:
                 same = hashlib.file_digest(f, "sha256").hexdigest() == of["sha256"]
             if not same:
-                raise box.NoAnswer(f"the copy of {self.boxes[side]}:{of['path']} is not the recording: it changed, or the copy broke")
-            lines.append(f"{self.boxes[side]}:{of['path']}: {of['size'] / 1e9:.2f} GB copied in {self.ports.monotonic() - t0:.0f} s")
+                raise box.NoAnswer(f"the copy of {there} is not the recording: it changed, or the copy broke")
+            lines.append(f"{there}: {of['size'] / 1e9:.2f} GB copied in {self.ports.monotonic() - t0:.0f} s")
         return here
 
-    def _made(self, what: str, cmd: list, limit: float, lines: list, out: Path, judged: bool = False) -> None:
+    def _together(self, jobs: list) -> None:
+        """JOBS, each called with the event that ends it, at the same time: the first that fails ends the others, and so
+        does a stop."""
+        end, pool = threading.Event(), ThreadPoolExecutor(len(jobs))
+        try:
+            for done in as_completed([pool.submit(job, end) for job in jobs]):
+                done.result()
+        except BaseException:
+            end.set()
+            raise
+        finally:
+            with rt._shielded():  # their children are told to end, none is left behind
+                pool.shutdown(wait=True)
+
+    def _made(self, what: str, cmd: list, limit: float, lines: list, out: Path, judged: bool = False,
+              end: threading.Event | None = None) -> None:
         """CMD makes OUT, its words go beside it. JUDGED: a verdict that did not pass ends with 1 and is there all the same."""
         t0 = self.ports.monotonic()
         try:
-            r = self._run(cmd, limit)
+            r = self._run(cmd, limit, end)
         except subprocess.TimeoutExpired as exc:
             raise box.NoAnswer(f"{what}: not decoded in {limit:g} s") from exc
         (self.dir / f"{out.stem}.log").write_text(r.out + r.err, encoding="utf-8")
@@ -539,14 +559,17 @@ class RigRelease(rt.RigTest):
             report = super().run()
         finally:
             self.held.close()
-        if report["verdict"] == "pass":
+        if report["verdict"] == "pass" or decode.empty(self.dir):
             decode.forget(self.dir)
+        else:
+            report["evidence"] = str(self.dir)
+            self.save()
         decode.tidy(decode.root(), _runs)
         return report
 
 
 def _why(exc: BaseException) -> str:
-    return str(exc) if isinstance(exc, (box.NoAnswer, cuts.Moved)) else f"{type(exc).__name__}: {exc}"
+    return str(exc) if isinstance(exc, (box.NoAnswer, cuts.NotDone)) else f"{type(exc).__name__}: {exc}"
 
 
 def _runs(directory: Path) -> bool:

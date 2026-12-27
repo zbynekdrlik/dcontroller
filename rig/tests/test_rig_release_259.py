@@ -1,0 +1,633 @@
+"""dcontroller#259 -- the release test (rig-test --kind release, rig/bin/rig_release.py and rig/bin/release/) as its unit
+runs it, against the stand-ins of release_stands.py; the lease is the real one."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+from release_stands import (
+    CAMERA, CAMS, FILE, STEPS, STRIH, T0_NS, ReleasePorts, evidence, left, lines, release, rr)
+from test_program_audio_tones_1659 import hole, track
+from test_rig_test_259 import NO_EVENT, _bash_lease, _lease_dir, _steps, rt
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lease"))
+import rig_test_routes as rtr  # noqa: E402
+from release import cuts  # noqa: E402  (rig/bin, put on the path by release_stands)
+
+THE_RIG = STEPS[:STEPS.index("clean-up")]
+
+
+@pytest.fixture
+def ports(tmp_path, monkeypatch):
+    return ReleasePorts(tmp_path, monkeypatch)
+
+
+def _faults(report):
+    return {s["step"]: [ln for ln in s["lines"] if ln.startswith("FAIL")] for s in report["steps"] if not s["ok"]}
+
+
+def _in_the_cuts(ports, do, window=3):
+    """DO() once, while the camera of WINDOW is on program."""
+    done = []
+
+    def at(what):
+        if not done and isinstance(what, float) and sum(w == "program" for w, _ in ports.vsw.told) == window + 1:
+            done.append(1)
+            do()
+    ports.at = at
+
+
+# --- a good run ------------------------------------------------------------------------------------------
+
+def test_a_good_run_passes_and_leaves_the_rig_as_it_found_it(ports, tmp_path):
+    held = []
+
+    def at(what):
+        if "recording-verdict" in str(what) or " scp " in str(what):
+            held.append(_lease_dir().exists())
+    ports.at = at
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and report["verdict"] == "pass", report
+    assert _steps(report) == [(s, True) for s in STEPS]
+    assert report["kind"] == "release" and report["minutes"] == 0 and "evidence" not in report
+    assert left(ports) == {} and not _lease_dir().exists() and evidence() == set()
+    assert len(held) == 5 and not any(held), "copying and decoding need no rig: the lease is let go before"
+    # what was measured is what an event has: four phones, the load for all of it
+    _, start, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["E2E_LOAD_PHONES"] == "4" and start[-1] == str(8 * 60 + rt.LOAD_EXTRA_S)
+    # the load ends before the crew's picture goes, which its monitors watch
+    order = [c[0] if c[0] != "vsw" else c[1] for c in ports.calls]
+    assert order.index("load-stop") < len(order) - 1 - order[::-1].index("ndi/crew")
+
+
+def test_the_windows_have_the_names_of_the_cuts_that_were_made(ports, tmp_path):
+    when = []
+    post = ports.vsw.post
+
+    def told(what, body):
+        if what == "program":
+            when.append((body["source"], ports.time_ns()))
+        return post(what, body)
+
+    ports.vsw.post = told
+    seen = []
+    ports.at = lambda what: seen.append(json.loads(Path(what.split("--switch-schedule ")[1].split()[0]).read_text())) \
+        if "--switch-schedule" in str(what) else None
+    release(ports, tmp_path)
+    made = when[1:-1]  # the first camera comes on in the set-up, the last cut is the way back
+    assert [c for c, _ in made] == CAMS * 2
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert [(w["cambox"].lower(), w["start_ns"]) for w in seen[0]] == made
+    assert all(a["end_ns"] == b["start_ns"] for a, b in zip(seen[0], seen[0][1:]))
+    assert all(60e9 <= w["end_ns"] - w["start_ns"] < 61e9 for w in seen[0])
+
+
+def test_the_decoder_gets_what_was_recorded_and_the_painters_own_id(ports, tmp_path):
+    release(ports, tmp_path)
+    of = {(a[a.index("--extract-partial") + 1] if "--extract-partial" in a else "merge"): a for a in ports.decoded()}
+    root = f"{os.environ['RIG_RELEASE_DIR']}/pp-test-1"
+    assert of["strih"] == ["--extract-partial", "strih", "--strih", f"{root}/copies/strih.mkv", "--capture-fps", "30", "--out",
+                           f"{root}/strih.json"]
+    assert of["stream"] == ["--extract-partial", "stream", "--stream", f"{root}/copies/stream.mp4", "--capture-fps", "30",
+                            "--strih-emit-fps", "30", "--stream-capture-fps", "30", "--cam2-run-id", "4242", "--av-marker-log",
+                            f"{root}/markers.csv", "--switch-schedule", f"{root}/schedule.json", "--out", f"{root}/stream.json"]
+    assert of["merge"] == ["--merge-partials", f"strih={root}/strih.json", "--merge-partials", f"stream={root}/stream.json",
+                           "--min-secs", "300", "--capture-fps", "30", "--strih-emit-fps", "30", "--stream-capture-fps", "30",
+                           "--cam2-run-id", "4242", "--switch-schedule", f"{root}/schedule.json", "--out-dir", f"{root}/pictures",
+                           "--json", f"{root}/verdict.json", "--av-expected-ms", "-46"]
+    low = [c[1][:7] for c in ports.calls if c[0] == "decode"]
+    assert len(low) == 4 and all(cmd[:6] == ["nice", "-n", "19", "ionice", "-c", "3"] for cmd in low)
+    [copy, _] = [c[1] for c in ports.calls if c[0].startswith("scp-")]
+    assert copy[copy.index("-l") + 1] == "200000", "200 Mb/s: a recording never fills a machine's network card"
+
+
+def test_the_report_names_every_version_and_what_it_does_not_measure(ports, tmp_path):
+    _, report = release(ports, tmp_path)
+    assert "strih: dsync 1.35.29, intercom-hub 2.0.4, vswitcher 1.7.0" in lines(report, "versions")
+    assert "cam4: dsync 1.35.29, vcapture 2.4.0" in lines(report, "versions")
+    assert lines(report, "picture")[-1] == \
+        "not measured by this test: the video on YouTube, the colours, the pictures on the imag screens"
+
+
+def test_what_stood_on_already_stays_on(ports, tmp_path):
+    ports.stream(burn=True)
+    ports.vsw.state["ndi"]["crew"]["on"] = ports.vsw.state["measurementCode"] = True
+    rc, report = release(ports, tmp_path)
+    assert rc == 0, report
+    assert left(ports) == {"marker": True, "code": True, "crew": True}
+    assert not [a for a in ports.obs_now()["asked"] if a[0].startswith("Set")]
+
+
+# --- each gate fails by its name ---------------------------------------------------------------------------
+
+LOSS, CONT, AV = ("full_chain", "loss"), "all_cambox_continuity", "all_cambox_av_sync"
+
+
+@pytest.mark.parametrize("verdict, line", [
+    ([((*LOSS, "strih", "missing_ids"), [7, 8]), ((*LOSS, "strih", "zero_loss"), False)],
+     "FAIL: the strih's program at the stream PC, lost pictures: 2 in 376 s, 0 not readable (limit 0 in at least 300 s)"),
+    ([((*LOSS, "stream", "analyzed_secs"), 120), ((*LOSS, "stream", "span_ok"), False)],
+     "FAIL: the stream PC's recording, lost pictures: 0 in 120 s, 0 not readable (limit 0 in at least 300 s)"),
+    ([((*LOSS, "stream", "hold", "max_hold_frames"), 9), ((*LOSS, "stream", "hold", "within_bound"), False)],
+     "FAIL: the stream PC's recording, one picture held: 9 pictures at most (limit 4)"),
+    ([(("latency", "cam_strih_gate", "p99_ms"), 512.0), (("latency", "cam_strih_gate", "pass"), False)],
+     "FAIL: camera to strih, in the strih's recording: 99 % within 512 ms (limit 400 ms)"),
+    ([((CONT, "segments", 2, "gaps"), 2)],
+     "FAIL: cam6, window 1: 1751 pictures, 0 not readable (limit 4), 0 twice (limit 1), 2 missing (limit 1)"),
+    ([((CONT, "segments", 5, "copies"), 3)],
+     "FAIL: cam4, window 2: 1751 pictures, 0 not readable (limit 4), 3 twice (limit 1), 0 missing (limit 1)"),
+    ([((CONT, "segments", 0, "undecodable"), 5)],
+     "FAIL: cam1, window 1: 1751 pictures, 5 not readable (limit 4), 0 twice (limit 1), 0 missing (limit 1)"),
+    ([((CONT, "segments", 3, "frames"), 0)],
+     "FAIL: cam7, window 1: 0 pictures, 0 not readable (limit 4), 0 twice (limit 1), 0 missing (limit 1)"),
+    ([((CONT, "total_undecodable"), 16), ((CONT, "run_wide_undecodable_within_floor"), False)],
+     "FAIL: all windows, not readable: 16 of 14008 pictures (limit 15)"),
+    ([((CONT, "overall_pass"), False)], "FAIL: all windows: did not pass"),
+    ([((CONT, "cadence_judder_gate", "worst_paired_fraction"), 0.2), ((CONT, "cadence_judder_gate", "pass"), False)],
+     "FAIL: judder: 0.200 of the pictures at worst (limit 0.05)"),
+    ([((CONT, "cadence_uniformity_gate", "worst_uniform_fraction"), 0.5), ((CONT, "cadence_uniformity_gate", "pass"), False)],
+     "FAIL: even steps: 0.500 of the pictures at worst (at least 0.95)"),
+    ([((CONT, "duplication_masked_cadence", "worst_raw_duplicate_fraction"), 0.17), ((CONT, "duplication_masked_cadence", "pass"), False)],
+     "FAIL: doubled pictures: 0.170 at worst (limit 0.1 in a masked window)"),
+    ([((CONT, "tear", "windows", 1, "tear_frames"), 40), ((CONT, "tear", "windows", 1, "tear_gate_pass"), False)],
+     "FAIL: torn pictures: 40 in a window at worst (limit 0.005 of them, from 6 on)"),
+    ([((CONT, "cold_cut_onset", "worst_wakeup_latency_ns"), 300_000_000), ((CONT, "cold_cut_onset", "pass"), False)],
+     "FAIL: first picture after a cut: after 300 ms at worst in 3 cuts (limit 67 ms)"),
+    ([((AV, "cam6", "av_offset_ms"), -120.0), ((AV, "cam6", "gate_pass"), False)],
+     "FAIL: cam6, picture minus sound: -120 ms (limit -46 +-30 ms)"),
+    ([((AV, "cam6"), {"av_offset_ms": None, "gate_pass": False, "verdict": "unknown"})],
+     "FAIL: cam6, picture minus sound: not measured (unknown)"),
+    ([(("frozen_leg", "frozen"), [{"cambox": "CAM7"}])], "FAIL: frozen cameras: cam7"),
+    ([((*LOSS,), {})], "FAIL: the strih's program at the stream PC, lost pictures: not measured (no 'strih' there)"),
+    ([((CONT, "tear"), {})], "FAIL: torn pictures: not measured (no 'windows' there)"),
+    ([(("overall_pass",), False)], "FAIL: vstack's verdict: did not pass, and none of the gates above says why"),
+], ids=lambda v: v[6:46] if isinstance(v, str) else None)
+def test_a_picture_gate_fails_by_its_name_with_its_figure_and_its_limit(ports, tmp_path, verdict, line):
+    ports.decoder(verdict=[*verdict, (("overall_pass",), False)])
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and report["verdict"] == "fail", report
+    assert set(_faults(report)) == {"picture"} and line in _faults(report)["picture"], _faults(report)
+    assert left(ports) == {}
+
+
+def test_a_verdict_of_other_windows_than_the_cuts_never_passes(ports, tmp_path):
+    ports.decoder(verdict=[((CONT, "segments", 0, "cambox"), "CAM7")])
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and "FAIL: the windows of the cameras: 8 judged, 8 were cut, or in another order" in lines(report, "picture")
+
+
+def test_a_hole_in_the_sound_fails_it_by_its_time_on_its_channel(ports, tmp_path):
+    ports.sound = [track(6.0), track(6.0, edit=hole(3.45, 48))]
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and set(_faults(report)) == {"sound"}, report
+    [gate, where] = _faults(report)["sound"]
+    assert gate.startswith("FAIL: channel 2 of the stream PC's recording: 1 clicks, steps or gaps (limit 0), ")
+    assert "at 3.4" in where
+
+
+def test_tones_that_do_not_come_fail_the_run_and_the_picture_is_measured_all_the_same(ports, tmp_path):
+    (ports.box / "no-tones").touch()
+    ports.sound = [track(6.0, level=0.0)] * 2
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and set(_faults(report)) == {"tones", "sound"}, report
+    assert lines(report, "tones") == ["cam4: the tones are not on: no word of the painter in 10 s"]
+    assert "not measured: the 17527 Hz tone is not in the track" in _faults(report)["sound"][0]
+    assert left(ports) == {}
+
+
+@pytest.mark.parametrize("who, count, by, line", [
+    ("cam6", "damaged", 4, "FAIL: cam6 at vswitcher: 14670 pictures, 4 damaged (limit 0)"),
+    ("cam1", "tooLate", 3, "FAIL: cam1 at vswitcher: 14670 pictures, 2 too late (limit 0)"),
+    ("cam1", "received", 5, "FAIL: cam1 at vswitcher: not measured: vswitcher counted anew in between"),
+    ("sound", "gaps", 3, "FAIL: the sound at vswitcher: 14670 packets, 1 gaps (limit 0)"),
+])
+def test_a_count_of_vswitcher_that_rises_fails_by_its_name(ports, tmp_path, who, count, by, line):
+    _in_the_cuts(ports, lambda: ports.vsw.faults.update({(who, count): by}))
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and _faults(report) == {"vswitcher": [line]}, _faults(report)
+
+
+@pytest.mark.parametrize("change, line", [
+    ({("FOH-pp", "app.late"): 9}, "FAIL: foh-pp, lost sound: 7 blocks its program gave late (limit 0)"),
+    ({("mbc-pp", "rx.gaps"): 2, ("mbc-pp", "rx.lost_frames"): 96}, "FAIL: mbc-pp, lost sound: 1 gaps, 48 samples lost (limit 0)"),
+    ({("mbc-pp", "run_start_unix_ms"): 6}, "FAIL: mbc-pp, lost sound: not measured: it started again in between"),
+    ({("mbc-pp", "app"): None}, "FAIL: mbc-pp, lost sound: not measured: its program hands no counts over"),
+    ({("mbc-pp", "app.startup_missed"): 9}, "FAIL: mbc-pp, lost sound: not measured: its program started or loaded a set in between"),
+    ({("mbc-pp", "rx.packets"): 400}, "FAIL: mbc-pp, lost sound: not measured: no sound came to it for a while"),
+    ({("mbc-pp", "gone"): 1}, "FAIL: mbc-pp, lost sound: not measured: it was not read before the recording and after it"),
+    ({("mbc-pp", "age_s"): 55}, "FAIL: mbc-pp, lost sound: not measured: it was not read before the recording and after it"),
+], ids=lambda v: v[6:60] if isinstance(v, str) else None)
+def test_sound_lost_on_a_dante_device_fails_by_its_name(ports, tmp_path, change, line):
+    _in_the_cuts(ports, lambda: ports.losses.update(change))
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and _faults(report) == {"Dante loss": [line]}, report
+
+
+def test_the_losses_of_another_device_are_said_and_fail_nothing(ports, tmp_path):
+    _in_the_cuts(ports, lambda: ports.losses.update({("stage-pp", "rx.gaps"): 5}))
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and "stage-pp counted a loss too, not judged: 4 gaps" in lines(report, "Dante loss")
+
+
+def test_a_phone_that_saw_too_little_fails_the_run(tmp_path, monkeypatch):
+    ports = ReleasePorts(tmp_path, monkeypatch)
+    ports.totals = ports.totals.replace("phone=3 pictures=99999", "phone=3 pictures=99")
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and [s for s, ok in _steps(report) if not ok] == ["load totals"]
+    assert lines(report, "load totals")[0].startswith("phone 3 got 99 pictures in at least")
+
+
+def test_a_version_that_does_not_read_fails_by_its_machine(ports, tmp_path, monkeypatch):
+    monkeypatch.setattr(ports, "versions", lambda host: {} if host == CAMERA else ReleasePorts.versions(ports, host))
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and _faults(report) == {"versions": ["FAIL: cam4: not read: vcapture, dsync"]}, report
+
+
+# --- nothing is begun ---------------------------------------------------------------------------------------
+
+def test_a_venue_without_a_test_camera_has_no_release_test(tmp_path, capsys):
+    out = tmp_path / "r.json"
+    assert rt.main(["--venue", "pp", "--kind", "release", "--out", str(out), "--id", "pp-1"]) == 2
+    report = json.loads(out.read_text())
+    why = "venue pp has no test camera to paint the test picture, so it has no release test"
+    assert report["steps"] == [{"step": "refused", "ok": False, "lines": [why]}] and report["kind"] == "release"
+    assert why in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode, first", [
+    ("EVENT", "mode: EVENT"), (None, "mode: not read (no route), judged as EVENT")])
+def test_a_venue_that_is_not_in_test_is_left_alone(ports, tmp_path, mode, first):
+    ports.mode = mode
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and [s for s, _ in _steps(report)] == ["mode", "prepare", "clean-up"]
+    assert lines(report, "mode") == [first, "FAIL: the release test needs the painter's test picture, which the test camera "
+                                            "paints only in TEST: nothing is done"]
+    assert ports.vsw.told == [] and left(ports) == {} and not _lease_dir().exists() and evidence() == set()
+
+
+def test_a_stream_pc_in_use_in_test_ends_the_run_before_the_lease(tmp_path, monkeypatch):
+    ports = ReleasePorts(tmp_path, monkeypatch, event=[dict(NO_EVENT, event_live=True)])
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and lines(report, "mode") == [
+        "mode: TEST", "FAIL: restreamer on the stream PC: an event is live and the rig stands in TEST"]
+    assert "lease" not in [s for s, _ in _steps(report)] and ports.vsw.told == []
+
+
+@pytest.mark.parametrize("breaks, step, words", [
+    (lambda p: setattr(p, "room", 5 * 10**9), "prepare", "no room to decode: 5.0 GB free, 12.8 GB needed"),
+    (lambda p: setattr(p, "websocket", False), "prepare", "missing: the Python module numpy"),
+    (lambda p: (p.tmp / "probe-tools" / "recording-verdict").unlink(), "prepare", "missing: recording-verdict in the probe tools"),
+    (lambda p: setattr(p, "cutter", "obs"), "versions", "FAIL: strih: obs cuts there, this test cuts and records with vswitcher"),
+    (lambda p: (p.box / "painter").write_text("failed\n"), "painter", "cam4: the painter does not run (failed)"),
+    (lambda p: (p.box / "run_id").write_text(""), "painter", "cam4: the painter does not say its run id"),
+    (lambda p: (p.box / "silent").touch(), "painter", "cam4: the painter plays no marker: its log stood at 2002 lines for 2 s"),
+    (lambda p: p.down.add("camera"), "painter", "cam4: rc 255: ssh: connect to host 10.76.9.64 port 22: No route to host"),
+    (lambda p: p.vsw.state.update(recording={"active": True, "file": "x.mkv"}), "set-up",
+     "the strih's vswitcher records already (x.mkv): nothing is changed"),
+    (lambda p: setattr(p.vsw, "down", True), "set-up", "the strih's vswitcher: OSError: timed out"),
+    (lambda p: p.stream(filter=None), "set-up", "the stream PC's OBS: stream-obs: 'JXS PGM src' has no filter"),
+    (lambda p: p.stream(inputs=["x"]), "set-up", "the stream PC's OBS: stream-obs: OBS has no source 'JXS PGM src'"),
+], ids=lambda v: v if isinstance(v, str) and len(v) < 10 else "")
+def test_what_the_test_needs_and_does_not_find_ends_it_before_a_recording(ports, tmp_path, breaks, step, words):
+    breaks(ports)
+    was = json.dumps(ports.vsw.state)
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and [s for s, ok in _steps(report) if not ok] == [step], report
+    assert any(ln.startswith(words) for ln in lines(report, step)), lines(report, step)
+    assert json.dumps(ports.vsw.state) == was and not [a for a in ports.obs_now()["asked"] if a[0] == "StartRecord"]
+    assert not _lease_dir().exists() and evidence() == set()
+
+
+def test_a_clock_that_is_off_would_put_the_cuts_in_the_wrong_place(ports, tmp_path, monkeypatch):
+    ports.at = lambda what: None
+    ssh = ports.ssh
+
+    def late(cmd, timeout):
+        real, ports.time_ns = ports.time_ns, lambda: T0_NS - 2 * 10**9
+        try:
+            return ssh(cmd, timeout)
+        finally:
+            ports.time_ns = real
+    ports.ssh = late
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and "off this machine's (limit 0.5 s): the cuts could not be placed" in lines(report, "painter")[0]
+
+
+def test_a_camera_that_is_not_ready_ends_the_run_before_anything_is_changed(tmp_path, monkeypatch):
+    off = {"items": [{"name": "cam6", "state": "off", "why": ""}, {"name": "stage display", "state": "ok", "why": ""}]}
+    ports = ReleasePorts(tmp_path, monkeypatch, reads=[off])
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and _steps(report)[-3:] == [("readiness", False), ("cameras", False), ("clean-up", True)]
+    assert lines(report, "cameras") == ["not ready, so nothing is recorded: cam6"] and ports.vsw.told == []
+
+
+# --- it ends in the middle -----------------------------------------------------------------------------------
+
+def test_a_stop_in_the_middle_of_the_cuts_puts_everything_back(ports, tmp_path):
+    _in_the_cuts(ports, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    old = signal.signal(signal.SIGTERM, rt._on_term)
+    try:
+        rc, report = release(ports, tmp_path)
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert rc == 2 and report["verdict"] == "error"
+    assert [s for s, _ in _steps(report)] == [*THE_RIG[:-1], "stopped", "clean-up", "load totals"], report
+    back = lines(report, "clean-up")
+    assert back[:3] == ["the strih's vswitcher: the recording is stopped",
+                        f"the stream PC's OBS: the recording is stopped ({ports.stream_file})", "cam4: the tones are off"]
+    assert left(ports) == {} and not _lease_dir().exists() and ports.decoded() == []
+
+
+def test_a_lost_lease_ends_the_cuts_and_still_puts_back_what_is_this_tests(ports, tmp_path):
+    run = rr.RigRelease(ports, "pp-test-1", "pp", 0, rt.store.load_venues()["pp"], str(tmp_path / "r.json"), beat_every=0.05)
+
+    def lose():
+        _bash_lease('rig_lease_release "$@"', "pp-test-1")
+        assert run.abort.wait(20)
+    _in_the_cuts(ports, lose)
+    report = run.run()
+    assert report["verdict"] == "error" and "lease lost" in [s for s, _ in _steps(report)], report
+    assert left(ports) == {}
+    assert any(ln.startswith("FAIL: the stream PC's OBS: the scene is not put back: the lease is no longer this run's")
+               for ln in lines(report, "clean-up"))
+
+
+def test_a_program_that_somebody_cut_to_ends_the_test_and_stays(ports, tmp_path):
+    _in_the_cuts(ports, lambda: ports.vsw.cut("bible"))
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and lines(report, "cuts") == ["somebody cut the strih to 'bible': the test ends, that stays"]
+    assert left(ports) == {"program": "bible", "preview": "cam6"}
+    assert "the strih's vswitcher: somebody cut to 'bible' meanwhile: left there, it stood on 'moderatori' before the test" \
+        in lines(report, "clean-up")
+
+
+def test_a_preview_that_somebody_chose_stays(ports, tmp_path):
+    _in_the_cuts(ports, lambda: ports.vsw.state.update(preview="ableset"), window=8)
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and left(ports) == {"preview": "ableset"}
+    assert "the strih's vswitcher: on 'moderatori' (preview 'ableset'), the preview somebody chose meanwhile" in lines(report, "clean-up")
+
+
+def test_an_event_that_goes_live_ends_the_test(ports, tmp_path):
+    _in_the_cuts(ports, lambda: ports.event.__setitem__(slice(None), [dict(NO_EVENT, event_live=True)]))
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and lines(report, "cuts") == ["restreamer on the stream PC: an event went live: the test ends"]
+    assert left(ports) == {}
+
+
+@pytest.mark.parametrize("what, still, line", [
+    (lambda p: p.down.add("camera"), {"tones": True},
+     "FAIL: cam4: the tones may still sound, 1080 s at most: rc 255: ssh: connect to host 10.76.9.64 port 22: No route to host"),
+    (lambda p: setattr(p.vsw, "down", True), {"program": "cam7", "preview": "cam6", "code": True, "crew": True, "strih records": True},
+     "FAIL: the strih's vswitcher: it may still record: OSError: timed out"),
+    (lambda p: p.stream(down=True), {"stream PC records": True, "marker": True},
+     "FAIL: the stream PC's OBS: it may still record: stream-obs: OBS of venue pp could not be read: ConnectionRefusedError: "
+     "[Errno 111] Connection refused"),
+], ids=["the-test-camera", "vswitcher", "the-stream-pc"])
+def test_a_machine_that_does_not_answer_at_the_clean_up_is_named_and_the_others_are_put_back(ports, tmp_path, what, still, line):
+    def dies():
+        what(ports)
+        os.kill(os.getpid(), signal.SIGTERM)
+    _in_the_cuts(ports, dies, window=4)
+    old = signal.signal(signal.SIGTERM, rt._on_term)
+    try:
+        rc, report = release(ports, tmp_path)
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert rc == 2 and line in _faults(report)["clean-up"], report
+    assert left(ports) == still and not _lease_dir().exists()
+
+
+def test_a_recording_of_somebody_else_on_the_stream_pc_is_left_on_and_named(ports, tmp_path):
+    def another():
+        ports.recorded_at = ports.clock  # it was ended and begun again by an operator
+    _in_the_cuts(ports, another, window=6)
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and left(ports) == {"stream PC records": True}
+    assert "OBS records for" in lines(report, "cuts")[0] and "left on, check who started it" in lines(report, "cuts")[0]
+
+
+def test_a_recording_of_somebody_else_on_the_strih_is_left_on_and_named(ports, tmp_path):
+    _in_the_cuts(ports, lambda: ports.vsw.state.update(recording={"active": True, "file": "theirs.mkv"}), window=8)
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and left(ports) == {"strih records": True}
+    assert "it records theirs.mkv, not started by the release test: left on" in lines(report, "cuts")[0]
+
+
+def test_a_recording_that_the_strih_began_since_the_set_up_is_never_taken_over(ports, tmp_path):
+    ports.at = lambda what: ports.vsw.state.update(recording={"active": True, "file": "theirs.mkv"}) \
+        if "stream_obs.py record" in str(what) else None
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and left(ports) == {"strih records": True}
+    assert lines(report, "cuts") == ["the strih's vswitcher: it records already (theirs.mkv)"]
+
+
+def test_a_recording_that_writes_nothing_ends_the_test(ports, tmp_path):
+    ports.stream(grows=0)
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and lines(report, "cuts") == [
+        f"the stream PC's OBS: OBS was asked to record, its file does not grow in {rr.stream_obs.GROWS_S:g} s"]
+    assert left(ports) == {}
+
+
+# --- what is decoded --------------------------------------------------------------------------------------------
+
+def test_a_decode_without_room_says_so_after_the_rig_is_back(ports, tmp_path):
+    def full(what):
+        if "stat -c" in str(what):
+            ports.room = 10 * 10**9
+    ports.at = full
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and _steps(report)[-1] == ("decode", False)
+    assert lines(report, "decode") == ["no room to decode: 10.0 GB free, 10.2 GB needed (0.0 GB of recordings, 10 GB stay free for "
+                                       "everybody else)"]
+    assert not [c for c in ports.calls if c[0].startswith("scp-")] and left(ports) == {} and not _lease_dir().exists()
+
+
+@pytest.mark.parametrize("breaks, words", [
+    (lambda p: p.decoder(fails=["strih"]), "the strih's recording: not decoded (rc 1) / ffmpeg: moov atom not found"),
+    (lambda p: setattr(p, "broken_copy", "stream"), "the copy of stream-pp.remote.lan:"),
+    (lambda p: (p.box / "rec" / FILE).unlink(), f"the recording {{rec}}/{FILE} is not there or was not read"),
+    (lambda p: _in_the_cuts(p, lambda: p.down.add("strih")), f"rc 255: ssh: connect to host {STRIH} port 22: No route to host"),
+], ids=["decoder", "copy", "recording-gone", "machine-gone"])
+def test_a_recording_that_cannot_be_judged_is_an_error_and_never_a_pass(ports, tmp_path, breaks, words):
+    breaks(ports)
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and _steps(report)[-1] == ("decode", False), report
+    assert lines(report, "decode")[-1].startswith(words.format(rec=ports.box / "rec")), lines(report, "decode")
+    assert not any("copies" in f for f in evidence()), "no recording is kept here"
+
+
+def test_a_failed_run_keeps_its_evidence_and_only_the_newest_three_stay(ports, tmp_path):
+    root = Path(os.environ["RIG_RELEASE_DIR"])
+    for k in range(4):
+        old = root / f"pp-old-{k}"
+        (old / "copies").mkdir(parents=True)
+        (old / "verdict.json").write_text("{}")
+        os.utime(old, (1000 + k, 1000 + k))
+    running = rt.store.runner_lock(str(root / "pp-old-0"))
+    ports.decoder(verdict=[(("overall_pass",), False)])
+    with running:
+        _, report = release(ports, tmp_path)
+    assert report["evidence"] == str(root / "pp-test-1")
+    kept = evidence()
+    assert {f.split("/")[0] for f in kept} == {"pp-old-0", "pp-old-2", "pp-old-3", "pp-test-1"}, "one that runs is not counted"
+    assert {f for f in kept if f.startswith("pp-test-1/")} == {f"pp-test-1/{n}" for n in (
+        "markers.csv", "schedule.json", "tones.csv", "strih.json", "stream.json", "strih.log", "stream.log", "sound.log", "sound.json",
+        "verdict.json", "verdict.log")}
+    assert "pp-old-0/copies" in kept and "pp-old-3/copies" not in kept
+
+
+def test_a_stop_while_it_decodes_ends_both_decoders(ports, tmp_path):
+    """The rig is free by then: nothing is left of it to put back, and no decoder goes on without its run."""
+    program, marks = tmp_path / "probe-tools" / "recording-verdict", tmp_path / "marks"
+    marks.mkdir()
+    program.write_text(f"#!/bin/bash\necho $$ > {marks}/$2; exec sleep 60\n")
+    done = []
+
+    def stop(what):
+        if "recording-verdict" in str(what) and not done:
+            done.append(1)
+            subprocess.Popen([sys.executable, "-c", (
+                "import os, signal, sys, time\nfor _ in range(200):\n    time.sleep(0.1)\n"
+                f"    if len([f for f in os.listdir({str(marks)!r}) if open({str(marks)!r} + '/' + f).read()]) == 2: break\n"
+                f"os.kill({os.getpid()}, signal.SIGTERM)")])
+    ports.at = stop
+    old, t0 = signal.signal(signal.SIGTERM, rt._on_term), time.monotonic()
+    try:
+        rc, report = release(ports, tmp_path)
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert rc == 2 and _steps(report)[-1] == ("stopped", False) and time.monotonic() - t0 < 50, report
+    assert _steps(report).count(("clean-up", True)) == 1
+    for f in marks.iterdir():
+        assert not Path(f"/proc/{f.read_text().strip()}").exists(), f"the decoder of {f.name} still runs"
+
+
+# --- the parts alone --------------------------------------------------------------------------------------------------
+
+class _Answers(BaseHTTPRequestHandler):
+    got = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.got.append((self.path, self.headers["x-client"], self.headers["Content-Type"], body))
+        status, answer = body.pop("answer")
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(answer.encode())
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_command_over_http_says_who_sent_it_and_a_refusal_comes_in_the_boxs_words():
+    server = HTTPServer(("127.0.0.1", 0), _Answers)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    ports, url = rt.Ports(), f"http://127.0.0.1:{server.server_port}/api/v1/program"
+    try:
+        assert ports.http_post(url, {"source": "cam2", "answer": [200, '{"ok": true}']}, 5, "a test") == {"ok": True}
+        assert _Answers.got == [("/api/v1/program", "a test", "application/json", {"source": "cam2"})]
+        for answer, words in (('{"ok": false, "error": {"message": "no source cam9"}}', "HTTP 404: no source cam9"),
+                              ("not found", "HTTP 404: not found"), ("[]", r"HTTP 404: \[\]")):
+            with pytest.raises(OSError, match=words):
+                ports.http_post(url, {"answer": [404, answer]}, 5, "a test")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_every_camera_is_cut_to_twice_at_least_and_for_300_s():
+    assert cuts.plan(["cam2", "cam3", "cam5"]) == ["cam2", "cam3", "cam5"] * 2
+    assert len(cuts.plan(["cam2"])) == 5 and len(cuts.plan(["cam1", "cam2"])) == 6
+    with pytest.raises(ValueError, match="no times that grow"):
+        cuts.windows([("cam1", 5), ("cam2", 5)], 9)
+    with pytest.raises(ValueError, match="no times that grow"):
+        cuts.windows([], 9)
+
+
+def _at_the_command(ports, vs, what):
+    """A stop that lands while the command WHAT is on its way: vswitcher did it, nobody knows here."""
+    post = ports.vsw.post
+
+    def told(path, body):
+        got = post(path, body)
+        if (path, body.get("source")) == what:
+            ports.vsw.post = post
+            raise rt.Stopped()
+        return got
+    ports.vsw.post = told
+
+
+@pytest.mark.parametrize("what, run", [
+    (("program", "cam6"), lambda vs: vs.cut("cam6")), (("measurement-code", None), lambda vs: vs.light("code")),
+    (("ndi/crew", None), lambda vs: vs.light("crew")), (("recording", None), lambda vs: vs.record()),
+], ids=["cut", "code", "crew", "recording"])
+def test_a_stop_while_a_command_is_on_its_way_is_put_back_too(ports, what, run):
+    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "dcontroller rig-test pp-test-1")
+    vs.found = vs.state()
+    vs.cut("cam1")
+    _at_the_command(ports, vs, what)
+    with pytest.raises(rt.Stopped):
+        run(vs)
+    assert left(ports) != {}
+    if vs.asked_record:
+        assert vs.stop_recording() is None
+    for lit in list(vs.lit):
+        vs.put_back(lit)
+    assert vs.program_back() == "on 'moderatori' (preview 'bible') as before the test"
+    assert left(ports) == {}
+
+
+def test_a_cut_of_somebody_right_before_ours_at_the_way_back_stays(ports):
+    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "dcontroller rig-test pp-test-1")
+    vs.found = vs.state()
+    vs.cut("cam1")
+    reads = []
+
+    def at(what):
+        reads.append(what)
+        if len(reads) == 2:  # between its first read and its own cut's
+            ports.vsw.cut("bible")
+    ports.at = at
+    assert vs.program_back() == "somebody cut to 'bible' meanwhile: left there, it stood on 'moderatori' before the test"
+    assert ports.vsw.state["program"] == "bible"
+
+
+def test_a_set_up_that_cut_to_nothing_new_leaves_the_preview_alone(ports):
+    ports.vsw.state.update(program="cam1")
+    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "dcontroller rig-test pp-test-1")
+    vs.found = vs.state()
+    vs.cut("cam1")
+    ports.vsw.told.clear()
+    assert vs.program_back() == "on 'cam1' (preview 'bible') as before the test" and ports.vsw.told == []
+
+
+# --- the unit -----------------------------------------------------------------------------------------------------
+
+def test_the_units_limits_hold_the_longest_run_and_its_way_back():
+    cmd = rtr.runner_command("snv-1", "snv", "release", 0, "/r/snv-1.json", {})
+    assert f"--property=RuntimeMaxSec={rtr.RELEASE_MAX_S}" in cmd and rtr.RELEASE_MAX_S >= rr.MAX_S
+    assert f"--property=TimeoutStopSec={rtr.RELEASE_STOP_GRACE_S}" in cmd and rtr.RELEASE_STOP_GRACE_S >= rr.STOP_S
+    assert cmd[-8:] == [str(rtr.RELEASE / "bin" / "rig-test"), "--venue", "snv", "--kind", "release", "--id", "snv-1", "--out",
+                        "/r/snv-1.json"][-8:] and "--minutes" not in cmd
+    assert rr.recorded_s(3) == 360 and rr.recorded_s(2) == 360 and rr.recorded_s(1) == 300, "300 s at least, two rounds at least"
+    assert rr.hold_s(3) >= rr.recorded_s(3) + rt.HOLD_EXTRA_S + rr.OWN_CLEANUP_S
+
+
+def test_the_lease_says_what_it_is_for_and_how_long(ports, tmp_path):
+    seen = []
+    _in_the_cuts(ports, lambda: seen.extend(json.loads(f.read_text()) for f in (_lease_dir() / "holders").glob("*.json")))
+    release(ports, tmp_path)
+    [h] = seen
+    assert h["job"] == "rig-release pp" and h["reason"] == "dcontroller release test of pp: 8 min recorded (#259)"
+    assert h["declared_hold_s"] == rr.hold_s(4) and h["resources"] == ["pp-cams", "strih-pp", "stream-pp", "resolume-pp"]

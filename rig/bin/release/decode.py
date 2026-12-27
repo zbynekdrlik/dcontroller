@@ -4,7 +4,7 @@ recording-verdict, never on a machine of the rig, and what is kept of it. The ri
 Each run has its directory `$RIG_RELEASE_DIR/<id>/` (default ~/.cache/rig/release), locked like a report while it runs:
 the marker log, the windows, the two partials, the verdict, pictures of what is wrong and the decoder's own words. The
 copies of the recordings lie in `copies/` of it and go as soon as they are decoded; the rest goes with a passed run, and
-of the failed ones the newest KEEP stay. Nothing of this test is put on a machine but what the event load and the tones
+of the others the newest KEEP stay. Nothing of this test is put on a machine but what the event load and the tones
 take away again themselves; the recordings stay where the two machines keep theirs."""
 from __future__ import annotations
 
@@ -96,6 +96,13 @@ def forget(path: Path) -> None:
         pass  # airuleset:script-ok there was none
     except OSError as exc:
         print(f"rig-release: {path} stays: {exc}", file=sys.stderr)
+
+
+def empty(path: Path) -> bool:
+    try:
+        return not any(path.iterdir())
+    except OSError:
+        return True  # none was made
 
 
 def tidy(of_runs: Path, locked) -> None:
