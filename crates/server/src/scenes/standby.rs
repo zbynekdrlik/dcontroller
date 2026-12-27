@@ -416,7 +416,7 @@ impl Scenes {
 
 /// The time a way back is named with, as the page writes it.
 pub(super) fn label(unix: i64) -> String {
-    crate::alarms::judge::local(unix).map_or_else(
+    api::clock::local(unix).map_or_else(
         || unix.to_string(),
         |t| {
             let (h, m, s) = t.to_hms();

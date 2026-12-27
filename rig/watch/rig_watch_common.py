@@ -127,7 +127,7 @@ def run(args: list, timeout_s: int, text: str = "") -> tuple:
 
 def send(to: str, text: str, over: bool = False) -> str:
     """"" once a live session of TO took TEXT, else why none did (TOO_OFTEN, KEPT: it was not asked). TEXT with nothing
-    but what is OVER leaves the last try to something that starts."""
+    but what is OVER, or of the plan of events (#386), leaves the last try to something that starts."""
     if not take_try(to, keep=1 if over else 0):
         return KEPT if over else TOO_OFTEN
     return run(["-I", path_of("RIG_PEER_CHANNEL", "devel", "airuleset", "peer_channel.py"), "send",

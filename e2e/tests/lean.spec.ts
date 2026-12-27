@@ -37,7 +37,7 @@ test("the menu: every-day pages on top, the rest under a closed Advanced, each p
   await page.goto("/#map");
   await expect(page.getByTestId("map")).toBeVisible({ timeout: 30_000 });
   await page.getByTestId("menu-button").click();
-  for (const slug of ["map", "routing", "meters", "switches", "scenes"]) {
+  for (const slug of ["map", "routing", "meters", "switches", "scenes", "events"]) {
     await expect(page.getByTestId(`tab-${slug}`), slug).toBeVisible();
   }
   // Closed on an every-day page: its pages are behind its head.

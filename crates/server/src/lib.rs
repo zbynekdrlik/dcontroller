@@ -11,6 +11,7 @@ pub mod clocks;
 pub mod dante;
 pub mod dstackver;
 pub mod dsync;
+pub mod events;
 pub mod far;
 pub mod flows;
 pub mod history;
@@ -1313,6 +1314,8 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/readiness", get(readiness::route))
         .route("/api/addresses", get(addresses::route))
         .route("/api/alarms", get(alarms::route))
+        // The plan of the venue's events (#386).
+        .route("/api/events", get(events::read).post(events::set))
         .route("/api/rigtest", get(rigtest::now_route))
         .route("/api/rigtest/start", post(rigtest::start_route))
         .route("/api/switches", get(switches::api::report_route))

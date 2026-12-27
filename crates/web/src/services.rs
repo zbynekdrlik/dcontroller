@@ -73,6 +73,30 @@ pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Opt
         .filter(|&i| i != from)
 }
 
+/// The kind of a leg that takes another service's web page (#385).
+pub const WEB: &str = "web";
+
+/// The box behind the host a web page is taken from (#385: vswitcher takes
+/// presenter's pages by their address, `to` is the host it names): the
+/// service listed at it, else the box whose page the rig knows there
+/// (`Graph.sites`), a service before a device: a program's page is said on
+/// both. Never the leg's own service.
+fn web_target(g: &Graph, from: usize, to: &str) -> Option<usize> {
+    let behind = || {
+        g.sites
+            .iter()
+            .filter(|(host, _)| host.eq_ignore_ascii_case(to))
+            .map(|(_, on)| on)
+    };
+    map::service_node_of(g, to)
+        .or_else(|| map::service_node_of(g, &format!("{to}:80")))
+        .or_else(|| behind().find_map(|on| map::service_node_of(g, on)))
+        .or_else(|| {
+            behind().find_map(|on| map::node_of(g, on).or_else(|| map::video_node_of(g, on)))
+        })
+        .filter(|&i| i != from)
+}
+
 /// A leg's state, on the Map and in its service's panel alike: its own
 /// health as the service says it; a tally lamp on a weak WiFi (#265,
 /// [`Lamp::weak`]; `lamps` is its service's [`Service::lamps`], none while
@@ -145,7 +169,9 @@ pub fn now(s: &Service) -> (State, &'static str, String) {
 /// of its kind: the kind leads its hover (#206, owner 7.12.2026). A weak
 /// lamp's words are also its label (#265). A leg not in use (`Link::off`,
 /// #345: a camera of the other venue in the hub's list) makes no box of its
-/// own; to a box the Map has it is a grey line, "off" in its panel.
+/// own; to a box the Map has it is a grey line, "off" in its panel. A web
+/// page's ([`WEB`]) goes to the box behind its host ([`web_target`]) or
+/// nowhere.
 fn with_legs(
     g: &mut Graph,
     services: &[Service],
@@ -180,10 +206,17 @@ fn with_legs(
             }
             Drawn::Own => {}
         }
-        let to = leg_target(g, services, from, &l.to);
+        let web = l.kind.eq_ignore_ascii_case(WEB);
+        let to = if web {
+            web_target(g, from, &l.to)
+        } else {
+            leg_target(g, services, from, &l.to)
+        };
         let (to, own) = match to.or_else(|| output(g, services, s, &l)) {
             Some(i) => (i, false),
-            None if l.off => continue,
+            // The internet has more hosts than the rig: one it does not
+            // know is no box.
+            None if l.off || web => continue,
             None => (own_box(g, from, &l), true),
         };
         if own && state >= State::Warn {
@@ -1358,6 +1391,94 @@ mod tests {
                 .hash()
             )
         );
+    }
+
+    #[test]
+    fn a_web_page_comes_from_the_service_behind_its_host_and_an_unknown_host_is_no_box() {
+        // As SNV's strih names them (#385): by the service's own name, by
+        // its published name, with a port, a page of a PC, and two hosts the
+        // rig does not know, one of them in trouble.
+        let web = |to: &str, health: &str| {
+            serde_json::json!({"id": format!("web/{to}"), "to": to, "kind": "web",
+                "direction": "up", "health": health, "detail": "Bible"})
+        };
+        let hosts = [
+            ("presenter-snv.lan", "ok"),
+            ("PRSNV.example.org", "warn"),
+            ("songs-snv.lan:8940", "ok"),
+            ("ableset.example.org", "ok"),
+            ("presenter.lan", "bad"),
+            ("songs-snv.lan", "ok"),
+            ("intercom.example.org", "ok"),
+        ];
+        let links = hosts.map(|(to, health)| web(to, health));
+        let services = [
+            hub(serde_json::json!(links)),
+            svc("presenter-snv.lan:80", "ok"),
+            svc("10.0.9.26:8940", "ok"),
+        ];
+        let page = |on: &str, url: &str, local: &str| dcontroller_api::Page {
+            on: on.into(),
+            url: url.into(),
+            local: vec![local.into()],
+            ..dcontroller_api::Page::default()
+        };
+        let (mut g, d) = graph();
+        g.sites = map::address::sites(&dcontroller_api::Addresses {
+            pages: vec![
+                // Its Dante device has the page too: the line is the service's.
+                page(
+                    "stage-io",
+                    "https://prsnv.example.org/",
+                    "http://presenter-snv.lan/",
+                ),
+                page(
+                    "presenter-snv.lan:80",
+                    "https://prsnv.example.org/",
+                    "http://presenter-snv.lan/",
+                ),
+                page("10.0.9.26:8940", "", "http://songs-snv.lan:8940/"),
+                page(
+                    "cambox2",
+                    "https://ableset.example.org/",
+                    "http://10.0.7.30/",
+                ),
+                page(
+                    "10.0.7.21:8790",
+                    "https://intercom.example.org/",
+                    "http://10.0.7.21:8790/",
+                ),
+            ],
+            ..Default::default()
+        });
+        let boxes = g.nodes.len() + services.len();
+        with_services(&mut g, &services, &d, None);
+        assert_eq!(g.nodes.len(), boxes, "no box for a host of the internet");
+        let lines: Vec<(String, &str, State)> = (g.edges.iter())
+            .filter_map(|e| match &e.sel {
+                Sel::Leg { id, .. } => Some((id.clone(), g.nodes[e.to].name.as_str(), e.state)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (
+                    "web/presenter-snv.lan".into(),
+                    "presenter-snv.lan:80",
+                    State::Ok
+                ),
+                (
+                    "web/PRSNV.example.org".into(),
+                    "presenter-snv.lan:80",
+                    State::Warn
+                ),
+                ("web/songs-snv.lan:8940".into(), "10.0.9.26:8940", State::Ok),
+                ("web/ableset.example.org".into(), "cambox2", State::Ok),
+            ]
+        );
+        let e = g.edges.iter().find(|e| e.leg.is_some()).unwrap();
+        assert_eq!(e.leg.as_ref().unwrap().arrows, (true, false));
     }
 
     #[test]

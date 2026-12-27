@@ -169,6 +169,8 @@ const MIGRATIONS: &[&str] = &[
     // 26: which devices of one box were listed side by side, `a` < `b` in
     // lower case, and over how many passes (#337, `known::beside`).
     crate::known::beside::SCHEMA,
+    // 27: the plan of the venue's events (#386, `events.rs`).
+    crate::events::SCHEMA,
 ];
 
 /// How far back the record of use is counted unless asked otherwise.
@@ -2217,8 +2219,8 @@ mod bridge_tests {
                     .unwrap(),
             )
         };
-        assert_eq!(at, 26);
-        assert_eq!(pages, before + 4, "a page for each new table and index");
+        assert_eq!(at, 27);
+        assert_eq!(pages, before + 5, "a page for each new table and index");
         let a = api::Alarm {
             key: "k".into(),
             words: "w".into(),

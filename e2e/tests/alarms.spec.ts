@@ -20,7 +20,7 @@ const CAPTURE = `capture:${VIDEO.cam}`;
 const CAPTURED = `${VIDEO.cam} capture: `;
 const LINE = `event:${EVENT.line}`;
 const CLOCK = `clock-service:${DSYNC.up}`;
-const PAGES = ["routing", "meters", "switches", "scenes", "clock", "network", "changes", "rig-test", "map-tables", "map"];
+const PAGES = ["routing", "meters", "switches", "scenes", "events", "clock", "network", "changes", "rig-test", "map-tables", "map"];
 
 const tell = (url: string, method = "POST") => fetch(`http://${url}`, { method }).then((r) => r.json());
 
@@ -32,6 +32,10 @@ test("what goes wrong during a production is an alarm on every page until it end
   });
   page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
   const alarms = async (): Promise<Alarms> => (await page.request.get("/api/alarms")).json();
+  const plan = async () => {
+    const e = await (await page.request.get("/api/events")).json();
+    return [e.stop, e.running];
+  };
   const open = async () => (await alarms()).open.map((a) => a.key).sort();
   const ended = async (key: string) => (await alarms()).ended.filter((a) => a.key === key).map((a) => a.reason);
   const lostNow = async () => {
@@ -74,6 +78,8 @@ test("what goes wrong during a production is an alarm on every page until it end
     await expect(line).toContainText(`${EVENT.missing} off: not on the Dante network`);
     await expect(page.getByTestId("dsync-alarm")).toHaveCount(0);
     await expect(line.getByTestId("alarm-open")).toHaveCount(4);
+    // Nothing in the plan of events, but a production stops the work.
+    expect(await plan()).toEqual([true, null]);
     // A production makes it due: red, by name.
     await expect(event).toHaveClass(/\bbad\b/, { timeout: 15_000 });
     await expect(event.locator(".tile-value")).toHaveText(`${EVENT.missing} off`);
@@ -114,6 +120,7 @@ test("what goes wrong during a production is an alarm on every page until it end
   expect((await ended(CAPTURE))[0]).toBe("the production ended");
   expect(await ended(`event:${EVENT.missing}`)).toEqual(["the production ended"]);
   expect((await alarms()).production).toBe("off");
+  expect(await plan()).toEqual([false, null]);
   await expect(line).toHaveCount(0, { timeout: 15_000 });
   expect(await lostNow()).toBeGreaterThan(1);
   for (const a of (await alarms()).ended) expect(a.end!, a.key).toBeGreaterThanOrEqual(a.start);

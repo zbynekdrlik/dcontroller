@@ -19,6 +19,7 @@ mod tests {
         ("changes.rs", include_str!("changes.rs")),
         ("clock.rs", include_str!("clock.rs")),
         ("devlist.rs", include_str!("devlist.rs")),
+        ("events.rs", include_str!("events.rs")),
         ("far.rs", include_str!("far.rs")),
         ("flows.rs", include_str!("flows.rs")),
         ("hist.rs", include_str!("hist.rs")),

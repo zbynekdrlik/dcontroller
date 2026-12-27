@@ -8,4 +8,5 @@ description = "dcontroller's JSON API types, shared by the server and the web ap
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+time = { version = "0.3", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

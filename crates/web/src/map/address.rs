@@ -15,6 +15,20 @@ use super::machines::rows::lead_of;
 use super::views::{machine_of, rows_of};
 use super::{Graph, NodeKind};
 
+/// What stands behind each host the rig's pages are at (#385): the host as
+/// a page's address says it, with its port when the address does, and the
+/// page's box.
+pub fn sites(a: &Addresses) -> Vec<(String, String)> {
+    let host = |url: &str| {
+        let bare = url.split_once("://").map_or(url, |(_, r)| r);
+        bare.split('/').next().unwrap_or(bare).to_ascii_lowercase()
+    };
+    a.pages
+        .iter()
+        .flat_map(|p| p.ways().map(|w| (host(w), p.on.clone())))
+        .collect()
+}
+
 /// `g` with each box's address and pages.
 pub fn with(g: &mut Graph, d: &Devices, a: &Addresses) {
     let page = |on: &str| -> Vec<Page> {

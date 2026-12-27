@@ -82,6 +82,25 @@ It starts with `systemctl --user enable --now rig-lease-watch.timer` after the i
 
 It starts with `systemctl --user enable --now rig-alarm-watch.timer` after the install, and only after the old relay is off (`systemctl --user disable --now dcontroller-mdns-relay.timer`): its cursor is taken over once.
 
+## The event watch (#386)
+
+`watch/rig_event_watch.py`, run every minute by `rig-event-watch.timer` on dev1, reads every venue's plan of events (`GET /api/events` of its dcontroller, GET only) and tells every project of `facts/projects.toml` once (`watch/rig_event_watch_decision.py`, pure):
+
+| What | When |
+|---|---|
+| a day of the next 14 whose times are others than the projects know, by an entry of its own or by its weekly plan | once it has stood 2 minutes |
+| the stop: from when to when all development and every new version stop | 12 hours before the day's first event (a change told so late, or up to 4 hours before, says it itself) |
+| the event is over | once `stop`, true in the event, has been false for 2 minutes: a production that takes longer keeps it back |
+
+- Told by the plan as the projects know it, which the state keeps: a click taken back, another name, and a day of the weekly plan that only comes nearer are told to nobody; a venue that is silent when a stop is due has it told all the same; one silent for 2 hours after an event has no end told.
+- A production outside any event (a trial) is no event: nobody is told of its end. Two venues whose events end together are one message; the end says when the other venue's event or a production still runs.
+- A project that starts to work on the rig goes into `facts/projects.toml`.
+- One look sends one project one message, whatever it has to say. One without a session is asked again after 10 minutes, one that may have taken it (a hung session) after an hour; what is new meanwhile does not wait. What a project did not take in its time is a line in the journal ("not taken by").
+- The pace is the one of all watches (`~/.local/state/rig-watch/pace.json`), its last try is left to an alarm that starts. The state is `~/.local/state/rig-event-watch/state.json`, written before the first send and after each one taken. A lost state tells the stop that is due and the days with other times than their weekday's once more.
+- A venue whose dcontroller has no plan (an older version, HTTP 404) or does not answer is a line in the journal, no error; another HTTP error is one.
+
+It starts with `systemctl --user enable --now rig-event-watch.timer` after the install.
+
 ## The rig test (#259 step 3)
 
 On demand, one report: everything OK under the event's load, or each problem by name (owner 18.12.2026). The owner switches the venue on and starts the test in dcontroller's page; the page calls the rig server, which runs the runner on dev1.

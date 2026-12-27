@@ -1,0 +1,23 @@
+# The projects whose sessions install on the rig, change its network or run its tests (dcontroller#386): each is told of
+# the venues' events by rig/watch/rig_event_watch.py. The names are airuleset's of the peer channel. A project that
+# starts to work on the rig goes in here.
+rig = [
+    "camera-box",
+    "dasio",
+    "dcontroller",
+    "dstack",
+    "fohmixer",
+    "iemmixer",
+    "intercom",
+    "mikrotik-nlm",
+    "obs",
+    "presenter",
+    "restreamer",
+    "shading",
+    "smixer",
+    "songplayer",
+    "tally",
+    "vstack",
+    "vswitcher",
+    "wall-songs",
+]

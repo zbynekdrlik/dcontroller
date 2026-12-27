@@ -77,38 +77,9 @@ pub struct Reads {
     pub dante_at: std::collections::HashMap<String, String>,
 }
 
-/// A unix time as Bratislava's clock shows it (its date and time; the
-/// offset stays UTC's): CET, and CEST from the last Sunday of March to the
-/// last Sunday of October, 01:00 UTC.
-pub fn local(unix: i64) -> Option<time::OffsetDateTime> {
-    let t = time::OffsetDateTime::from_unix_timestamp(unix).ok()?;
-    let last_sunday = |month| {
-        let first = time::Date::from_calendar_date(t.year(), month, 1).ok()?;
-        let next = first.replace_month(month.next()).ok()?;
-        let next = if month == time::Month::December {
-            next.replace_year(t.year() + 1).ok()?
-        } else {
-            next
-        };
-        let mut d = next.previous_day()?;
-        while d.weekday() != time::Weekday::Sunday {
-            d = d.previous_day()?;
-        }
-        Some(d.with_hms(1, 0, 0).ok()?.assume_utc().unix_timestamp())
-    };
-    let summer = match (
-        last_sunday(time::Month::March),
-        last_sunday(time::Month::October),
-    ) {
-        (Some(from), Some(to)) => unix >= from && unix < to,
-        _ => false,
-    };
-    t.checked_add(time::Duration::hours(if summer { 2 } else { 1 }))
-}
-
-/// A unix time by [`local`], `HH:MM`.
+/// A unix time by Bratislava's clock ([`api::clock::local`]), `HH:MM`.
 pub fn local_hhmm(unix: i64) -> String {
-    local(unix).map_or_else(String::new, |t| {
+    api::clock::local(unix).map_or_else(String::new, |t| {
         format!("{:02}:{:02}", t.hour(), t.minute())
     })
 }
