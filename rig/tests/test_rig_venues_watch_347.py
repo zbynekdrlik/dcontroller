@@ -141,10 +141,40 @@ def test_the_one_that_was_older_is_silent_and_the_others_are_not(rig):
     assert "vstack" in dict(rig.look(t + DAY))
 
 
+def test_a_service_that_is_always_silent_keeps_no_other_ones_time(rig):
+    """A camera that is off for good beside those that were brought up."""
+    t = 1_800_000_000
+    off = service("vcapture", "2.0.4", "cam9", error="No route to host")
+    pp = lambda version: [service("vcapture", version, "cam1"), off]  # noqa: E731
+    rig.at.update(snv=[service("vcapture", "2.4.2")], pp=pp("2.4.1"))
+    assert [len(rig.look(t + n * DAY)) for n in range(3)] == [0, 1, 0]
+    rig.at["pp"] = pp("2.4.2")
+    assert rig.look(t + 3 * DAY) == []
+    rig.at["snv"] = [service("vcapture", "2.5.0")]
+    assert [len(rig.look(t + n * DAY)) for n in (4, 5)] == [0, 1], "a new release may be on its way there for a day"
+
+
+@pytest.mark.parametrize("snv", [
+    [service("vcapture", "2.5.0-dev.1", "cam2")],                                                        # a trial there
+    [service("vcapture", "2.4.2", "cam2", error="No route to host"), service("vcapture", "2.0.4", "cam3")],  # the newest one is off
+])
+def test_one_look_at_which_the_leader_shows_no_newer_release_forgets_nothing(rig, snv):
+    t = 1_800_000_000
+    rig.at["pp"] = [service("vcapture", "2.0.4")]
+    assert [len(rig.look(t + n * DAY)) for n in range(2)] == [0, 1]
+    rig.at["snv"] = snv
+    assert rig.look(t + 2 * DAY) == []
+    rig.at["snv"] = SNV
+    assert [len(rig.look(t + n * DAY)) for n in range(3, 9)] == [0] * 5 + [1], "a week after the first"
+
+
 @pytest.mark.parametrize("snv, pp, said", [
     ("1.3.0-dev.1", "1.2.0", None),              # SNV tries it: nobody has released it
     ("2.5.0", "2.5.0-rc1", "2.5.0-rc1 on a, at SNV 2.5.0"),
     ("2.5.0", "2.5.0-rc1+g3b0fea3", "2.5.0-rc1 on a, at SNV 2.5.0"),
+    ("2.5.0-RC1", "2.4.0", None),
+    ("2.5.0b2", "2.4.0", None),
+    ("2.5.0-test.1", "2.4.0", None),
     ("0.7.0", "0.7.0.dev85", "0.7.0.dev85 on a, at SNV 0.7.0"),
     ("2.4.0", "2.4", None),
     ("1.4.0", "1.4.0-3-gabc1234", None),         # git describe: three commits after it

@@ -185,6 +185,25 @@ def test_a_stream_that_comes_late_is_ended_too(monkeypatch, tmp_path):
     assert not obs.on()
 
 
+@pytest.mark.parametrize("slow", [22, 29])
+def test_a_stop_right_after_obs_was_asked_waits_as_long_for_the_stream(monkeypatch, tmp_path, slow):
+    """The runner is stopped in the middle of `send`; OBS gives up a connect after 30 s."""
+    obs, state = LateObs(monkeypatch, slow), tmp_path / "sent"
+    state.touch()
+    obs.ask("StartStream")
+    obs.now += 1
+    assert stream_obs.quiet(obs, state, 1.0)[0] == "the stream is ended"
+
+
+def test_a_stream_that_began_anew_is_said(monkeypatch, tmp_path):
+    obs, state = LateObs(monkeypatch, slow=1), tmp_path / "sent"
+    stream_obs.send(obs, state)
+    obs.began = obs.now + 300
+    obs.now += 312
+    said, _ = stream_obs.quiet(obs, state, 313.0, no_event=True)
+    assert said == "the stream is ended, which began anew 12 s before"
+
+
 @pytest.mark.parametrize("slow, within", [(None, stream_obs.SENDS_S + 1), (1, 1)])
 def test_a_stream_that_never_came_is_waited_for_and_one_that_ended_is_not(monkeypatch, tmp_path, slow, within):
     obs, state = LateObs(monkeypatch, slow), tmp_path / "sent"
