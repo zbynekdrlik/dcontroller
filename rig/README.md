@@ -199,22 +199,22 @@ It takes no minutes: every camera of the venue (`STRIH_CAMERAS`) is cut to for 6
 |---|---|
 | `mode`, `prepare`, `lease`, `readiness` | as the test; also `recording-verdict`, `ffmpeg`, numpy, the strih's login and room on this machine's disk. A camera that is not ready ends the run |
 | `versions` | every service's version on every machine as it says it itself, not against the pins: a release test may run what no pin names yet. One that does not read is a fault |
-| `painter` | the test camera's painter runs, plays its marker, says its run id; its clock is within 0.5 s of this machine's |
+| `painter` | the test camera's painter runs, plays its marker, says its run id; its clock is proved to be within 0.8 s of this machine's (vstack leaves out 1 s on each side of a cut) |
 | `set-up` | the stream PC free, its test scene on program, OBS's marker on (`bin/release/stream_obs.py`); vswitcher's code for measuring and the crew's NDI output on, the first camera on program; 45 s |
 | `load` | as the test, with 4 phones at least |
 | `tones` | the painter's two quiet tones, only for this recording (owner, 23.12.2026) |
-| `cuts` | the stream PC free again; both record; the cuts. An event that goes live or somebody else's cut on the strih ends the test (`error`) |
+| `cuts` | the stream PC free again; both record; the cuts. An event that goes live, somebody else's cut on the strih or a recording of the strih that ends ends the test (`error`) |
 | `clean-up` | below; the lease goes with it, before anything is copied |
 | `load totals` | as the test |
 | `vswitcher` | over the recording: no camera's `damaged`, `lost`, `repeated`, `dropped`, `offClock`, `tooLate` and no `lost`, `gaps`, `underruns` of the sound rose, and pictures and sound came |
 | `Dante loss` | no count of lost sound of the venue's `loss_devices` rose (its dcontroller's `GET /api/losses`, #340), none started again, sound came all the time |
 | `decode` | both recordings copied here at 200 Mb/s, their hashes checked, decoded at the lowest priority. No room (the copies + 10 GB), a copy or a decoder that fails = `error` |
-| `picture` | vstack's gates, each with its figure and limit: pictures lost and one picture held (0; 4) of the strih's program at the stream PC and of the stream PC's recording, camera to strih (99 % within 400 ms), each window (4 not readable, 1 twice, 1 missing) and all of them (15 not readable), judder, even steps, doubled and torn pictures, the first picture after a cut (67 ms), each camera's picture minus sound (`av_expected_ms` +-30 ms), frozen cameras. The windows are the cuts that were made, by their times |
-| `sound` | the tones in both channels of the stream PC's recording: no click, step or gap (`bin/release/program_audio_tones.py`) |
+| `picture` | vstack's gates, each with its figure and limit: pictures lost and one picture held (0; 4) of the strih's program at the stream PC and of the stream PC's recording, the length of the strih's recording (all windows), camera to strih (99 % within 400 ms), each window (4 not readable, 1 twice, 1 missing) and all of them (15 not readable), judder, even steps, doubled and torn pictures, the first picture after a cut (67 ms), each camera's picture minus sound (`av_expected_ms` +-30 ms), frozen cameras. The windows are the cuts that were made, by their times |
+| `sound` | the tones in both channels of the stream PC's recording: as long as the test recorded, no click, step or gap (`bin/release/program_audio_tones.py`) |
 
 A fault of `readiness`, `versions`, `tones` or a judgement fails the run and the rest is still measured. What is not there is "not measured", a `FAIL`, never a pass. **Not covered yet**: the video on YouTube (step 3), the colours, the pictures on the imag screens and what the CG and imag boxes record.
 
-**The way back** runs on every end (done, a stop, a lost lease, a step that failed), each part even when another fails, one that does not answer tried again: the two recordings, the tones, OBS's marker, the code for measuring, the test's own parts (OBS checked, the scene, the load), the crew's NDI output, the strih's program and preview, the lease. What was on before the test stays on. A part that is not back is a `FAIL` line that names the machine and what may still be on. Somebody else's is left and said: another recording is known by its file (the strih) or its age (the stream PC), another cut by the program.
+**The way back** runs on every end (done, a stop, a lost lease, a step that failed), each part even when another fails, one that does not answer tried again: the code for measuring and OBS's marker, the two recordings, the tones, the test's own parts (OBS checked, the scene, the load), the crew's NDI output, the strih's program and preview, the lease. The code, the marker and the tones go off also when they were on before (a test that was killed left them); the crew's output stays when it was on. A part that is not back is a `FAIL` line that names the machine and what may still be on. Somebody else's is left and said: another recording is known by its file (the strih) or its age (the stream PC), another cut by the program.
 
 **What stays**: the two recordings where the machines keep theirs, named in the report. Here the copies go as soon as they are decoded; the windows, the marker log, vstack's partials and verdict lie in `$RIG_RELEASE_DIR/<id>/` (default `~/.cache/rig/release`, the report's `evidence`), gone with a passed run; of the others the newest 3 stay.
 
