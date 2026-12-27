@@ -57,7 +57,7 @@ pub struct MapCtl {
     /// `/api/addresses` last gave them; kept while a read fails.
     pub addresses: RwSignal<dcontroller_api::Addresses>,
     /// The Dante devices that lose what they receive (#395).
-    pub losing: RwSignal<Vec<(String, dcontroller_api::losses::Recent)>>,
+    pub losing: RwSignal<Vec<crate::losing::Losing>>,
 }
 
 pub(crate) async fn send_place(

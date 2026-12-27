@@ -144,7 +144,7 @@ test("a dense view says only its trouble at rest; pointing at a box labels its l
   await measured(page);
   await dense(page, k);
   const badLabel = label(page, BAD.from, BAD.to);
-  await expect(badLabel.locator("text")).toHaveText(/^\d[\d ]* late$/);
+  await expect(badLabel.locator("text")).toHaveText("2.2k late");
 
   // The labels: which groups of lines they speak for (#345), and how many
   // lie over another.
@@ -219,7 +219,7 @@ test("on a laptop every text of the Map is whole and big enough to read", async 
   // The one line in trouble, in words, with its way to it.
   const said = problem(page, `${BAD.from} → ${BAD.to}`);
   await expect(said).toHaveClass(/\bbad\b/);
-  await expect(said.locator(".tile-value")).toHaveText(/^\d[\d ]* late$/);
+  await expect(said.locator(".tile-value")).toHaveText("2.2k late");
   await expect(said).toHaveAttribute("href", `#map/link/${BAD.from}/${BAD.to}`);
   expect(msgs).toEqual([]);
 });

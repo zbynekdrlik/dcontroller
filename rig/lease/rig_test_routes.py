@@ -3,7 +3,7 @@
 page starts a venue's rig test and reads its reports through these (design: #259 comment "Design: the on-demand
 rig test"):
 
-  POST /rig-test/start  {venue, minutes}, {venue, kind: "check"}, {venue, kind: "release"} or
+  POST /rig-test/start  {venue, minutes}, {venue, kind: "check"}, {venue, kind: "release"[, youtube: true]} or
                         {venue, kind: "cameras", inputs}  with `Authorization: Bearer <token>`
        202 {id}       the runner (bin/rig-test of the server's own release) runs as the transient user unit
                       `rig-test-<id>` (`systemd-run --user --collect`); its report is `<report dir>/<id>.json`
@@ -11,6 +11,7 @@ rig test"):
                       default), "check", "cameras" and "release", a test's minutes not a whole 1..30, another kind with
                       minutes: a rig server from before the checks reads a start with minutes as a test, so they never
                       carry them (a release test's length follows from its cuts); "release" at a venue that has none;
+                      `youtube` (it goes to YouTube's test stream too) no true or false, or with another kind than "release";
                       "cameras" without `inputs`, the `wrong_inputs` of a report as the operator confirmed them
        401 {error}    no or a wrong bearer token, or no usable token file (every start is refused then)
        409 {error}    a run of that venue, whatever its kind, goes on; a release test that has put the rig back and only
@@ -72,14 +73,15 @@ LEFT = {"test": "the event load may still run, the stream PC's OBS may still str
 HOLDER_WORDS = ("repo", "run_id", "job", "reason", "acquired_at", "expected_release_at")
 SYSTEMCTL_TIMEOUT_S = 10
 CHECK_MAX_S = 600  # a check's reads, a camera put-back's steps, each at their limit
-# a release test: the rig's part, then both recordings copied, decoded and judged on dev1, each step past its own limit:
+# a release test: the rig's part, then both recordings copied, decoded and judged on dev1, and YouTube's video waited for
+# and judged, each step past its own limit:
 # rig_release.MAX_S (test_rig_release_259 checks it)
-RELEASE_MAX_S = 5 * 3600
+RELEASE_MAX_S = 7 * 3600
 RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
 # the unit's stop timeout: the runner's clean-up after a stop (the running child's interruption, the load's stop,
 # OBS's check, the lease), each part past its own limit: rig_test.STOP_S (test_rig_test_obs_259 checks it)
 STOP_GRACE_S = 840
-RELEASE_STOP_GRACE_S = 1800  # the same for a release test, which puts more back: rig_release.STOP_S
+RELEASE_STOP_GRACE_S = 2100  # the same for a release test, which puts more back: rig_release.STOP_S
 
 
 def default_token_file() -> str:
@@ -92,7 +94,7 @@ def unit_name(run_id: str) -> str:
 
 
 def runner_command(run_id: str, venue: str, kind: str, minutes: int, out: str, env: dict,
-                   inputs: list | None = None) -> list:
+                   inputs: list | None = None, youtube: bool = False) -> list:
     """The systemd-run line of one test: the runner of THIS release (realpath, never through `current`), the
     lease dir and the report dir the server uses passed on (a transient unit gets the user manager's
     environment, not the server's)."""
@@ -104,7 +106,7 @@ def runner_command(run_id: str, venue: str, kind: str, minutes: int, out: str, e
     cmd += [f"--setenv={k}={v}" for k, v in sorted(env.items()) if v]
     return cmd + ["--", sys.executable, str(RELEASE / "bin" / "rig-test"), "--venue", venue,
                   *(["--minutes", str(minutes)] if kind == "test" else ["--kind", kind]),
-                  *(["--inputs", json.dumps(inputs)] if inputs else []), "--id", run_id, "--out", out]
+                  *(["--inputs", json.dumps(inputs)] if inputs else []), *(["--youtube"] if youtube else []), "--id", run_id, "--out", out]
 
 
 def spawn(cmd: list) -> None:
@@ -244,8 +246,11 @@ class Routes:
             inputs = store.asked_inputs(body.get("inputs")) if kind == "cameras" else None
             if kind == "cameras" and inputs is None:
                 return rlw.Reply(400, {"error": "inputs must list the inputs to put back"})
+            youtube = body.get("youtube", False)
+            if not isinstance(youtube, bool) or (youtube and kind != "release"):
+                return rlw.Reply(400, {"error": "youtube must be true or false, and only a release test has it"})
             with self.lock:
-                return self._start(venue, kind, minutes, inputs)
+                return self._start(venue, kind, minutes, inputs, youtube)
         except rlw.Reply as reply:
             if reply.payload.get("error") == "bad_json":
                 return rlw.Reply(400, {"error": "the body is no JSON object"})
@@ -279,7 +284,7 @@ class Routes:
                                            f"{MINUTES.stop - 1}"})
         return venue, kind, minutes
 
-    def _start(self, venue: str, kind: str, minutes: int, inputs: list | None) -> rlw.Reply:
+    def _start(self, venue: str, kind: str, minutes: int, inputs: list | None, youtube: bool = False) -> rlw.Reply:
         try:
             store.ensure_dir(self.report_dir)
         except store.StoreError as exc:
@@ -292,14 +297,14 @@ class Routes:
         now = self.now()
         run_id = store.new_id(venue, now)
         report = {"id": run_id, "venue": venue, "kind": kind, "minutes": minutes, "started": store.utc(now),
-                  "ended": None, "verdict": None, "steps": []}
+                  "ended": None, "verdict": None, "steps": [], **({"youtube": True} if youtube else {})}
         try:
             path = store.write_report(self.report_dir, report)
         except store.StoreError as exc:
             return rlw.Reply(503, {"error": str(exc)})
         env = {"RIG_LEASE_DIR": self.lease_dir, "RIG_TEST_DIR": self.report_dir}
         try:
-            self.spawn(runner_command(run_id, venue, kind, minutes, path, env, inputs))
+            self.spawn(runner_command(run_id, venue, kind, minutes, path, env, inputs, youtube))
         except OSError as exc:
             report.update(ended=store.utc(self.now()), verdict="error",
                           steps=[{"step": "start", "ok": False, "lines": [f"the runner could not start: {exc}"]}])

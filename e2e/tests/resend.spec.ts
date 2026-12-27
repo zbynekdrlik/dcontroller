@@ -213,12 +213,16 @@ test("a resend link is on by itself, recovers what the network lost, shows what 
     await expect(box.getByTestId("map-node-resend")).toHaveText("resend: no answer", { timeout: 30_000 });
     await expect(box.getByTestId("map-node-resend")).toHaveClass(/\bwarn\b/);
     await expect(box.locator(":scope > title")).toContainText(`lost packets are not asked again from ${SOURCE}`);
-    // #395: what never came is on the receiver's box, red by its own count
-    // (`/api/losses`, `recent`), and first in the strip's words.
-    const lost = async () => ((await json("/api/losses")).nodes as any[]).find((n) => n.device === RESEND)?.recent;
-    expect((await lost()).gaps).toBeGreaterThan(100);
-    await expect(box.getByTestId("map-node-losing")).toHaveText(/^\d[\d\s]* dropouts in [1-5] min$/, { timeout: 30_000 });
-    await expect(box.getByTestId("map-node-losing")).toHaveClass(/\bbad\b/);
+    // #395: the receiver counts what never came, by its transmitter (dstack
+    // 1.4.0). The line is red by its own words already, so the count is in
+    // its hover and the box says nothing twice.
+    const lost = async () => ((await json("/api/losses")).nodes as any[]).find((n) => n.device === RESEND);
+    const from = async () => (((await lost())?.flows ?? []) as any[]).find((f) => f.from === SOURCE)?.recent?.gaps ?? 0;
+    expect((await lost()).recent.gaps).toBeGreaterThan(100);
+    expect(await from()).toBeGreaterThan(100);
+    const edge = page.locator(`[data-testid="map-edge"][data-from="${SOURCE}"][data-to="${RESEND}"]`);
+    await expect(edge.locator("title")).toContainText(/\dk? dropouts in [1-5] min/, { timeout: 30_000 });
+    await expect(box.getByTestId("map-node-losing")).toHaveCount(0);
     tc("qdisc", "del", "dev", "lo", "root");
     shaped = false;
     // The lease is back, and the word goes.
@@ -229,6 +233,18 @@ test("a resend link is on by itself, recovers what the network lost, shows what 
     await page.goto(`/${LINE}`);
     await expect(button).toHaveText("Resend: on", { timeout: 30_000 });
     await press("off");
+    // #395: with nobody asking again, the packets that never come are the
+    // line's own trouble: red, how many, once its counts of the resend are
+    // out of the way.
+    await page.route("**/api/links", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const l of body.resend) if (l.to === RESEND) [l.missing, l.recovered] = [[0, 0, 0, 0], [0, 0, 0, 0]];
+      await route.fulfill({ response, json: body });
+    });
+    await expect(label).toContainText(/\dk? dropouts in [1-5] min/, { timeout: 30_000 });
+    await expect(edge).toHaveAttribute("data-state", "bad");
+    await page.unroute("**/api/links");
 
     // #217: the source renamed over its ARC (as Dante Controller does). The
     // server knows it across the rename by its MAC on its ARC port, its

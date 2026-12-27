@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::mappage::{MapCtl, fetch_links};
+use dcontroller_api::losses::short;
 use dcontroller_api::resend::{ResendDevice, ResendLine, ResendReply, ResendSeries, ResendSwitch};
 use dcontroller_api::{History, Links};
 
@@ -90,6 +91,9 @@ pub fn with_hover(n: &map::Node, base: String) -> String {
     }
 }
 
+/// What a resend link did not recover, on the line: its last word there.
+pub const MISSING: &str = "missing";
+
 /// Recovered and still missing in the Map's window `span`.
 pub fn in_window(l: &ResendLine, span: map::Span) -> (u64, u64) {
     let k = window_of(span);
@@ -165,7 +169,7 @@ pub fn on_line(l: Option<&ResendLine>, span: map::Span) -> Option<OnLine> {
     words.extend(state);
     Some(OnLine {
         label: (l.on && (rec > 0 || !l.automatic)).then(|| format!("\u{21bb} {}", map::num(rec))),
-        missing: (miss > 0).then(|| format!("{} missing", map::num(miss))),
+        missing: (miss > 0).then(|| format!("{} {MISSING}", short(miss))),
         trouble: miss > 0 || not_working(l),
         title: format!(
             " · resend {} · recovered {}, still missing {} in the last {}",
@@ -218,7 +222,7 @@ pub fn dress(
         };
     }
     let lost = [
-        coloured.then(|| format!("{} late", map::num(late))),
+        coloured.then(|| format!("{} late", short(late))),
         rs.and_then(|r| r.missing.clone()),
     ]
     .into_iter()

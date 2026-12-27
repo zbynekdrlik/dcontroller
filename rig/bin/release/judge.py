@@ -10,7 +10,8 @@ from __future__ import annotations
 # strih's own recording for the time from the camera to the strih
 SIDES = (("strih", "the strih's program at the stream PC"), ("stream", "the stream PC's recording"))
 NOT_THERE = (KeyError, TypeError, IndexError, ValueError, AttributeError)
-NOT_COVERED = "not measured by this test: the video on YouTube, the colours, the pictures on the imag screens"
+NOT_COVERED = "not measured by this test: the colours, the pictures on the imag screens"
+NO_YOUTUBE = "not measured by this run: the video on YouTube"
 
 
 def _missing(exc: Exception) -> str:

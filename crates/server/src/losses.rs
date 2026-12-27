@@ -9,6 +9,7 @@
 //! an ask without an id is answered by any of them.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddrV4;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use dcontroller_api::{State, losses as api};
 use dstack::discover::Device;
-use dstack::info::{LossFigures, client};
+use dstack::info::{FlowLosses, LossFigures, client};
 use dstack::network_floor::Version;
 use tracing::{info, warn};
 
@@ -39,6 +40,16 @@ const STALE_S: u64 = 60;
 /// The first dstack that answers.
 const FIRST: Version = Version::new(0, 6, 332);
 
+/// The first dstack that says it per RX flow (dstack #710).
+const FLOWS: Version = Version::new(1, 4, 0);
+
+/// One device's answers of one round: its counts, and by flow when it
+/// knows that request and answered it.
+struct Answer {
+    figures: LossFigures,
+    flows: Option<FlowLosses>,
+}
+
 /// How to ask `d`: its id, from a device that knows the request.
 fn id_to_ask(d: &Device) -> Option<[u8; 8]> {
     d.device_id.filter(|_| crate::resend::runs(d, FIRST))
@@ -50,6 +61,7 @@ fn id_to_ask(d: &Device) -> Option<[u8; 8]> {
 pub struct Reads {
     newest: HashMap<String, (api::LossNode, Instant)>,
     window: HashMap<String, Window>,
+    flows: HashMap<String, FlowWindows>,
 }
 
 pub type Latest = Arc<RwLock<Reads>>;
@@ -100,6 +112,100 @@ impl Window {
     }
 }
 
+/// One flow's counts at a read.
+#[derive(Debug, Clone, Copy, Default)]
+struct Counts {
+    packets: u64,
+    gaps: u64,
+    lost_frames: u64,
+}
+
+/// One RX flow, by its slot and number: from whom, and its reads of the
+/// last [`api::RECENT_S`].
+#[derive(Debug)]
+struct FlowWindow {
+    from: SocketAddrV4,
+    asked_again: u16,
+    reads: VecDeque<(Instant, Counts)>,
+}
+
+/// One device's flows of the last [`api::RECENT_S`], of one run. A flow
+/// that ended stays until its reads are older: what it lost before it was
+/// asked for again was lost (dstack #707).
+#[derive(Debug, Default)]
+struct FlowWindows {
+    run: u64,
+    /// The read before; `None`: none of this run yet.
+    last: Option<Instant>,
+    flows: HashMap<(u8, u32), FlowWindow>,
+}
+
+impl FlowWindows {
+    /// The read `l` made at `at`: by transmitter, what came and was lost in
+    /// the window. A flow begins with counts of 0, so one that is new since
+    /// the read before has lost all it counts.
+    fn add(&mut self, l: &FlowLosses, at: Instant) -> Vec<(SocketAddrV4, u16, api::Recent)> {
+        if self.run != l.run_start_unix_ms {
+            *self = FlowWindows {
+                run: l.run_start_unix_ms,
+                ..FlowWindows::default()
+            };
+        }
+        let last = self.last.replace(at);
+        for f in &l.flows {
+            let now = Counts {
+                packets: f.packets,
+                gaps: f.gaps,
+                lost_frames: f.lost_frames,
+            };
+            let w = self
+                .flows
+                .entry((f.slot, f.number))
+                .or_insert_with(|| FlowWindow {
+                    from: f.transmitter,
+                    asked_again: 0,
+                    reads: last.map(|t| (t, Counts::default())).into_iter().collect(),
+                });
+            w.asked_again = f.loss_asks;
+            w.reads.push_back((at, now));
+        }
+        let old = |t: Instant| at.saturating_duration_since(t).as_secs() > api::RECENT_S;
+        self.flows.retain(|_, w| {
+            while w.reads.front().is_some_and(|(t, _)| old(*t)) {
+                w.reads.pop_front();
+            }
+            !w.reads.is_empty()
+        });
+        let mut all: Vec<(SocketAddrV4, u16, api::Recent)> = Vec::new();
+        for w in self.flows.values() {
+            let (Some((t, a)), Some((_, b))) = (w.reads.front(), w.reads.back()) else {
+                continue;
+            };
+            let i = all.iter().position(|x| x.0 == w.from).unwrap_or_else(|| {
+                all.push((w.from, 0, api::Recent::default()));
+                all.len() - 1
+            });
+            let (_, asked, r) = &mut all[i];
+            *asked = (*asked).max(w.asked_again);
+            r.secs = r.secs.max(at.saturating_duration_since(*t).as_secs());
+            r.packets += b.packets.saturating_sub(a.packets);
+            r.gaps += b.gaps.saturating_sub(a.gaps);
+            r.lost_frames += b.lost_frames.saturating_sub(a.lost_frames);
+        }
+        all.sort_by_key(|x| x.0);
+        all
+    }
+}
+
+/// The listed device whose flow control is at `at`: by its record, else
+/// the only one at that address.
+fn at_flow_control(devices: &[Device], at: SocketAddrV4) -> Option<String> {
+    let named = devices.iter().find(|d| d.dbc == Some(at));
+    let mut there = devices.iter().filter(|d| d.arc.ip() == at.ip());
+    let only = there.next().filter(|_| there.next().is_none());
+    named.or(only).map(|d| d.name.clone())
+}
+
 /// One read as the API gives it.
 fn node(device: &str, f: &LossFigures) -> api::LossNode {
     api::LossNode {
@@ -116,6 +222,7 @@ fn node(device: &str, f: &LossFigures) -> api::LossNode {
             late_packets: f.rx.late_packets,
         },
         recent: None,
+        flows: None,
         tx: api::TxLosses {
             packets: f.tx.packets,
             restarts: f.tx.restarts,
@@ -177,13 +284,30 @@ fn run(dante: &Shared, latest: &Latest, stop: &AtomicBool) {
             stop,
             |s, d| {
                 let id = id_to_ask(d)?;
-                Some(client::loss_figures(s, *d.arc.ip(), Some(id), WAIT))
+                let figures = client::loss_figures(s, *d.arc.ip(), Some(id), WAIT);
+                // By flow only from one that has just answered: a quiet
+                // device costs one wait a round, not two.
+                Some(figures.map(|figures| {
+                    Answer {
+                        figures,
+                        flows: crate::resend::runs(d, FLOWS)
+                            .then(|| client::flow_losses(s, *d.arc.ip(), Some(id), WAIT).ok())
+                            .flatten(),
+                    }
+                }))
             },
-            |d, heard| heard_from(latest, &d.name, heard),
+            |d, heard| {
+                let listed = || {
+                    let st = dante.read().unwrap_or_else(|e| e.into_inner());
+                    st.with_latency().into_iter().map(|(d, _)| d).collect()
+                };
+                heard_from(latest, &d.name, heard, &listed);
+            },
         );
         let mut all = latest.write().unwrap_or_else(|e| e.into_inner());
         all.retain(|k, _| keys.contains(k));
         all.window.retain(|k, _| keys.contains(k));
+        all.flows.retain(|k, _| keys.contains(k));
         drop(all);
         crate::infopoll::pause(stop);
     }
@@ -195,7 +319,8 @@ fn log_change(device: &str, before: Option<&api::LossNode>, now: &api::LossNode)
     let (was, is) = (before.map_or(State::Ok, state), state(now));
     let r = now.recent.clone().unwrap_or_default();
     if is > State::Ok && was != is {
-        warn!(%device, state = is.class(), gaps = r.gaps, packets = r.packets, secs = r.secs,
+        let from = now.losing_from().join(", ");
+        warn!(%device, state = is.class(), gaps = r.gaps, packets = r.packets, secs = r.secs, %from,
             "losses: device loses what it receives");
     } else if was > State::Ok && is == State::Ok {
         info!(%device, "losses: device loses nothing any more");
@@ -203,18 +328,38 @@ fn log_change(device: &str, before: Option<&api::LossNode>, now: &api::LossNode)
 }
 
 /// Keeps and logs what one ask of `device` came to.
-fn heard_from(latest: &Latest, device: &str, heard: Heard<LossFigures>) {
+fn heard_from(
+    latest: &Latest,
+    device: &str,
+    heard: Heard<Answer>,
+    listed: &dyn Fn() -> Vec<Device>,
+) {
     match heard {
         Heard::Reply {
-            value: f, first, ..
+            value: Answer { figures: f, flows },
+            first,
+            ..
         } => {
             if first {
                 info!(%device, app = f.app.is_some(), "losses: device answers its loss figures");
             }
             let (key, at) = (device.to_ascii_lowercase(), Instant::now());
             let mut n = node(device, &f);
+            // Before the lock below: never two at once.
+            let devices = flows.as_ref().map(|_| listed()).unwrap_or_default();
             let mut all = latest.write().unwrap_or_else(|e| e.into_inner());
             n.recent = all.window.entry(key.clone()).or_default().add(&n, at);
+            n.flows = flows.map(|l| {
+                let by = all.flows.entry(key.clone()).or_default().add(&l, at);
+                by.into_iter()
+                    .map(|(from, asked_again, recent)| api::FromRecent {
+                        from: at_flow_control(&devices, from),
+                        address: from.to_string(),
+                        recent,
+                        asked_again,
+                    })
+                    .collect()
+            });
             log_change(device, all.get(&key).map(|o| &o.0), &n);
             all.insert(key, (n, at));
         }
@@ -229,7 +374,7 @@ fn heard_from(latest: &Latest, device: &str, heard: Heard<LossFigures>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dstack::info::{AppLosses, loss_figures};
+    use dstack::info::{AppLosses, FlowLoss, FlowState, loss_figures};
 
     /// Every field its own value, so a swapped one shows.
     fn figures() -> LossFigures {
@@ -342,14 +487,17 @@ mod tests {
             let mut value = figures();
             value.rx.packets = packets;
             Heard::Reply {
-                value,
+                value: Answer {
+                    figures: value,
+                    flows: None,
+                },
                 first: false,
                 asked: Instant::now(),
             }
         };
-        heard_from(&latest, "mbc-snv", reply(100));
-        heard_from(&latest, "MBC-snv", reply(200));
-        heard_from(&latest, "mbc-snv", Heard::Quiet);
+        heard_from(&latest, "mbc-snv", reply(100), &Vec::new);
+        heard_from(&latest, "MBC-snv", reply(200), &Vec::new);
+        heard_from(&latest, "mbc-snv", Heard::Quiet, &Vec::new);
         let nodes = snapshot(&latest, Instant::now()).nodes;
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].rx.packets, 200);
@@ -369,10 +517,14 @@ mod tests {
                 &latest,
                 "iem-snv",
                 Heard::Reply {
-                    value,
+                    value: Answer {
+                        figures: value,
+                        flows: None,
+                    },
                     first: false,
                     asked: Instant::now(),
                 },
+                &Vec::new,
             );
             let all = serde_json::to_value(snapshot(&latest, Instant::now())).unwrap();
             all["nodes"][0]["recent"].clone()
@@ -386,5 +538,112 @@ mod tests {
         // Started again: what it lost before is no loss of this run.
         assert!(read(2, 100, 0).is_null());
         assert_eq!(read(2, 200, 0)["gaps"], 0);
+    }
+
+    /// One flow of a read: slot, number, transmitter's last octet and port,
+    /// packets, gaps.
+    fn flow(slot: u8, number: u32, from: (u8, u16), packets: u64, gaps: u64) -> FlowLoss {
+        FlowLoss {
+            slot,
+            state: FlowState::Unicast,
+            loss_asks: 0,
+            transmitter: SocketAddrV4::new([10, 77, 7, from.0].into(), from.1),
+            number,
+            began_s: 0,
+            packets,
+            gaps,
+            lost_frames: 4 * gaps,
+            fpp: 4,
+        }
+    }
+
+    fn flows(run: u64, flows: Vec<FlowLoss>) -> FlowLosses {
+        FlowLosses {
+            sequence: 1,
+            run_start_unix_ms: run,
+            read_unix_ms: 0,
+            flows,
+        }
+    }
+
+    /// SNV, 27.12.2026: one of two flows of the stage rack to `iem-snv` lost
+    /// 15 %; nothing but a capture said whose flow it was.
+    #[test]
+    fn what_was_lost_is_said_by_transmitter_across_a_new_request_of_the_flow() {
+        const RACK: (u8, u16) = (16, 4455);
+        const BAND: (u8, u16) = (30, 4456);
+        let mut w = FlowWindows::default();
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let gaps = |r: &[(SocketAddrV4, u16, api::Recent)]| -> Vec<(u8, u64, u64)> {
+            r.iter()
+                .map(|(a, _, r)| (a.ip().octets()[3], r.gaps, r.secs))
+                .collect()
+        };
+        // The first read of a run: nobody knows when its counts came.
+        let first = vec![
+            flow(1, 1, RACK, 1000, 0),
+            flow(2, 2, RACK, 1000, 700),
+            flow(3, 3, BAND, 1000, 0),
+        ];
+        assert_eq!(
+            gaps(&w.add(&flows(1, first), at(0))),
+            [(16, 0, 0), (30, 0, 0)]
+        );
+        let second = vec![
+            flow(1, 1, RACK, 9000, 0),
+            flow(2, 2, RACK, 9000, 1900),
+            flow(3, 3, BAND, 9000, 0),
+        ];
+        assert_eq!(
+            gaps(&w.add(&flows(1, second), at(5))),
+            [(16, 1200, 5), (30, 0, 5)]
+        );
+        // Slot 2 asked for again (a new number, counts from 0): what it lost
+        // before stays, what the new one lost is added.
+        let mut again = flow(2, 9, RACK, 500, 3);
+        again.loss_asks = 1;
+        let third = vec![
+            flow(1, 1, RACK, 17_000, 0),
+            again,
+            flow(3, 3, BAND, 17_000, 0),
+        ];
+        let r = w.add(&flows(1, third), at(10));
+        assert_eq!(gaps(&r), [(16, 1203, 10), (30, 0, 10)]);
+        assert_eq!(r[0].1, 1, "asked for again once");
+        // Five minutes later the lossy flow is out of the window.
+        let late = vec![flow(1, 1, RACK, 90_000, 0), flow(2, 9, RACK, 80_000, 3)];
+        assert_eq!(
+            gaps(&w.add(&flows(1, late), at(306))),
+            [(16, 0, 296), (30, 0, 296)]
+        );
+        // The device started again: a new count.
+        let new = vec![flow(1, 1, RACK, 10, 5)];
+        assert_eq!(gaps(&w.add(&flows(2, new), at(311))), [(16, 0, 0)]);
+    }
+
+    /// Several devices share one PC's address: the flow control's port tells
+    /// them apart; hardware may publish no flow control record.
+    #[test]
+    fn a_transmitter_is_named_by_its_flow_control() {
+        let dev = |name: &str, last: u8, arc: u16, dbc: Option<u16>| Device {
+            name: name.into(),
+            arc: SocketAddrV4::new([10, 77, 7, last].into(), arc),
+            dbc: dbc.map(|p| SocketAddrV4::new([10, 77, 7, last].into(), p)),
+            cmc: None,
+            device_id: None,
+            txt: Default::default(),
+        };
+        let all = [
+            dev("mbc-snv", 32, 4441, Some(4456)),
+            dev("smixer-snv", 32, 4443, Some(4458)),
+            dev("stage-rack-snv", 16, 4440, None),
+        ];
+        let at = |last: u8, port| SocketAddrV4::new([10, 77, 7, last].into(), port);
+        let named = |a| at_flow_control(&all, a);
+        assert_eq!(named(at(32, 4458)).as_deref(), Some("smixer-snv"));
+        assert_eq!(named(at(16, 4455)).as_deref(), Some("stage-rack-snv"));
+        assert_eq!(named(at(32, 4999)), None, "one of two: nobody knows which");
+        assert_eq!(named(at(99, 4455)), None);
     }
 }
