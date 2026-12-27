@@ -41,11 +41,32 @@ pub struct LossNode {
     /// before the second read of this run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recent: Option<Recent>,
+    /// The same by transmitter (dstack #710); `None` from a device before
+    /// dstack 1.4.0, which does not say it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flows: Option<Vec<FromRecent>>,
     pub tx: TxLosses,
     /// `None`: no engine of the stack touches a channel.
     pub engine: Option<EngineLosses>,
     /// `None`: the app hands no counts over.
     pub app: Option<AppLosses>,
+}
+
+impl LossNode {
+    /// The transmitters whose flows lose, worst first, by name or address;
+    /// empty when the device does not say it, or none loses enough.
+    pub fn losing_from(&self) -> Vec<&str> {
+        let mut all: Vec<&FromRecent> = self
+            .flows
+            .iter()
+            .flatten()
+            .filter(|f| f.recent.state() >= crate::State::Warn)
+            .collect();
+        all.sort_by_key(|f| std::cmp::Reverse(f.recent.gaps));
+        all.iter()
+            .map(|f| f.from.as_deref().unwrap_or(&f.address))
+            .collect()
+    }
 }
 
 /// What a device received and lost in the last [`RECENT_S`] of its reads
@@ -60,6 +81,21 @@ pub struct Recent {
     /// As [`RxLosses::gaps`].
     pub gaps: u64,
     pub lost_frames: u64,
+}
+
+/// What the flows of one transmitter to the device brought and lost in the
+/// last [`RECENT_S`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FromRecent {
+    /// The transmitter's name; `None`: no listed device has its address.
+    pub from: Option<String>,
+    /// Its flow control, `ip:port`.
+    pub address: String,
+    pub recent: Recent,
+    /// How often the device ended a flow of it and asked for it again
+    /// because it kept losing, since the device's start (dstack #707).
+    pub asked_again: u16,
 }
 
 /// The window of [`Recent`], seconds: the Map's shortest.

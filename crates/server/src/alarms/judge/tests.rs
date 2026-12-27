@@ -231,6 +231,25 @@ fn a_device_that_loses_what_it_receives_is_an_alarm_while_it_does() {
         w.words,
         "iem-snv loses what it receives: 1104000 dropouts in 5 min"
     );
+    // dstack 1.4.0 says whose flow it is (dstack #710).
+    let mut n = receiver("iem-snv", 1_104_000, 0);
+    let from = |name: &str, gaps| api::losses::FromRecent {
+        from: Some(name.into()),
+        recent: api::losses::Recent {
+            gaps,
+            ..n.recent.clone().unwrap()
+        },
+        ..api::losses::FromRecent::default()
+    };
+    let flows = vec![from("band-snv", 0), from("stage-rack-snv", 1_104_000)];
+    n.flows = Some(flows);
+    let Some(Verdict::Wrong(w)) = with(n) else {
+        panic!("no alarm");
+    };
+    assert_eq!(
+        w.words,
+        "iem-snv loses what comes from stage-rack-snv: 1104000 dropouts in 5 min"
+    );
     // What it lost before (the production has just begun), a gap now and
     // then, and amber: no alarm.
     for (gaps, ago) in [(1_104_000, 31), (5, 0), (14, 0), (0, 0)] {

@@ -33,7 +33,7 @@ pub(super) fn receives(r: &Reads, look: &mut Look) {
             n.rx.last_lost_unix_ms
                 .is_some_and(|at| n.read_unix_ms.saturating_sub(at) <= NOW_MS);
         let v = if now && recent.state() == State::Bad {
-            Verdict::Wrong(wrong(words(&n.device, recent), OURS, LOST))
+            Verdict::Wrong(wrong(words(n, recent), OURS, LOST))
         } else {
             Verdict::Over("")
         };
@@ -41,10 +41,15 @@ pub(super) fn receives(r: &Reads, look: &mut Look) {
     }
 }
 
-fn words(device: &str, r: &losses::Recent) -> String {
+/// With the transmitters whose flows lose, when the device says them.
+fn words(n: &losses::LossNode, r: &losses::Recent) -> String {
     let min = r.secs.div_ceil(60).max(1);
+    let what = match n.losing_from().join(", ") {
+        from if from.is_empty() => "what it receives".to_owned(),
+        from => format!("what comes from {from}"),
+    };
     format!(
-        "{device} loses what it receives: {} dropouts in {min} min",
-        r.gaps
+        "{} loses {what}: {} dropouts in {min} min",
+        n.device, r.gaps
     )
 }
