@@ -5,19 +5,14 @@
 //! second and the page can be reached by whoever skips the warning.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::ErrorKind;
-use std::path::Path;
 use std::sync::Arc;
 
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use wstack_https::{Certificate, Kept, Store};
+use wstack_https::{Kept, Store};
 
 /// How long the self-signed certificate is valid: a year.
 pub const SELF_SIGNED_SECS: i64 = 365 * 24 * 60 * 60;
-/// Where the versions before #376 kept the key and the chain, in the store's
-/// folder.
-pub const BEFORE_WSTACK: &str = "tls.pem";
 
 /// A self-signed certificate for `name`, valid from a day ago for a year,
 /// and its end (Unix seconds). It is never stored.
@@ -70,36 +65,11 @@ pub fn asker(host: &str) -> String {
     format!("dcontroller-{:08x}", hash.finish() >> 32)
 }
 
-/// Whether `store` has a certificate for `name`. The one that a version before #376 left in
-/// `dir` is taken over first, so none is asked for again; its file stays, for
-/// a step back. What is wrong with either is logged, and wstack gets a new
-/// one then.
-pub fn stored(store: &Store, dir: &Path, name: &str) -> bool {
-    match store.certificate(name) {
-        Ok(Some(_)) => return true,
-        Ok(None) => {}
-        Err(why) => {
-            tracing::warn!(%name, %why, "TLS: the stored certificate is not usable");
-            return false;
-        }
-    }
-    let before = dir.join(BEFORE_WSTACK);
-    let pem = match std::fs::read_to_string(&before) {
-        Ok(pem) => pem,
-        Err(e) if e.kind() == ErrorKind::NotFound => return false,
-        Err(e) => {
-            tracing::warn!(file = %before.display(), error = %e, "TLS: the certificate of the version before is not taken over");
-            return false;
-        }
-    };
-    let kept = Certificate::read(pem, name).and_then(|c| store.keep_certificate(&c));
-    match &kept {
-        Ok(()) => {
-            tracing::info!(%name, file = %before.display(), "TLS: took over the certificate of the version before");
-        }
-        Err(why) => {
-            tracing::warn!(%name, file = %before.display(), %why, "TLS: the certificate of the version before is not taken over");
-        }
-    }
-    kept.is_ok()
+/// Whether `store` has a certificate for `name`. One that is not usable is
+/// logged, and wstack gets a new one then.
+pub fn stored(store: &Store, name: &str) -> bool {
+    store
+        .certificate(name)
+        .inspect_err(|why| tracing::warn!(%name, %why, "TLS: the stored certificate is not usable"))
+        .is_ok_and(|c| c.is_some())
 }
