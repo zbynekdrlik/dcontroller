@@ -2,7 +2,7 @@
 on the same PC, restreamer to an unlisted broadcast of YouTube's test stream, and the video that YouTube makes of it is
 judged against the stream PC's own recording (release/youtube/, camera-box's judge).
 
-restreamer owns the way to YouTube: its session (`/api/v1/av-gate/session`) makes the broadcast, sends, and ends it. It
+restreamer owns the way to YouTube: its session (`/api/v1/av-gate`) makes the broadcast, sends, and ends it. It
 answers only on its own PC to whoever has its token, so each request runs there and curl reads the token from its file: it
 is in no argument, no line of a report and never on this machine.
 
@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 GUARD = HERE / "youtube" / "program_audio_guard.py"
 JUDGE = HERE / "youtube" / "youtube_leg_verdict.py"
 NEEDS = HERE / "youtube" / "requirements.txt"
-API = "http://127.0.0.1:8910/api/v1/av-gate/session"
+API = "http://127.0.0.1:8910/api/v1/av-gate"
 TOKEN = '"$HOME/.config/restreamer/av-gate/api-token"'
 CURL_S, GUARD_S = 30, 20
 READY_S = 420         # until the broadcast is live
@@ -35,7 +35,7 @@ HEAD_S, TAIL_S = 3.0, 2.0  # of a window: the cut, and the end before the next o
 SHOWN = 5
 
 
-def ask_script(method: str, path: str = "", body: dict | None = None) -> str:
+def ask_script(method: str, path: str = "/session", body: dict | None = None) -> str:
     """One request to restreamer's session, run on its PC: the answer's JSON, then its code on a line of its own."""
     data = f" --data-binary {shlex.quote(json.dumps(body))}" if body is not None else ""
     return (f'T={TOKEN}; [ -r "$T" ] || {{ echo "restreamer has no token for its test sessions there" >&2; exit 3; }}; '
@@ -68,22 +68,35 @@ class Session:
     """One session of restreamer; ASK(script) runs it on its PC and gives what it prints."""
 
     def __init__(self, ask):
-        self.ask, self.id = ask, None
+        self.ask, self.id, self.who = ask, None, None
+        self.unsure = False  # one was asked for, and what came of it was not heard
         self.told = False  # to end
 
     def start(self, who: str, title: str) -> bool:
         """False = restreamer is still starting itself: to be asked again."""
+        self.who, self.unsure = who, True
         code, got = answer(self.ask(ask_script("POST", body={"requester": who, "title": title})))
+        self.unsure = code == 201  # any other code is a refusal
         if code == 503 and got.get("error") == "starting_up":
             return False
         if code != 201 or not got.get("session_id"):
             raise box.NoAnswer(f"no broadcast for this test: {refusal(code, got)}")
-        self.id = str(got["session_id"])
+        self.id, self.unsure = str(got["session_id"]), False
         return True
+
+    def find(self) -> None:
+        """The session of a request whose answer was lost, when restreamer holds one of this test."""
+        code, got = answer(self.ask(ask_script("GET", "/status")))
+        if code != 200 or "holder" not in got:
+            raise box.NoAnswer(f"whose session it holds does not read: {refusal(code, got)}")
+        holder = got["holder"] if isinstance(got["holder"], dict) else {}
+        if holder.get("requester") == self.who:
+            self.id = str(holder["session_id"])
+        self.unsure = False
 
     def reached(self, want: str) -> dict | None:
         """The session's status when it is WANT ("ready", "done"), None when it is on its way there."""
-        code, got = answer(self.ask(ask_script("GET", f"/{self.id}")))
+        code, got = answer(self.ask(ask_script("GET", f"/session/{self.id}")))
         if code != 200:
             raise box.NoAnswer(f"its session does not read: {refusal(code, got)}")
         state = got.get("state")
@@ -94,7 +107,7 @@ class Session:
         return None
 
     def stop(self) -> str:
-        code, got = answer(self.ask(ask_script("POST", f"/{self.id}/stop")))
+        code, got = answer(self.ask(ask_script("POST", f"/session/{self.id}/stop")))
         if code not in (200, 202):
             raise box.NoAnswer(f"the session was not stopped: {refusal(code, got)}")
         return "the broadcast is told to end"

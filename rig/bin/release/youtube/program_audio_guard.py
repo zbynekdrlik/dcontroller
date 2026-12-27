@@ -4,7 +4,7 @@
 Reads `http://<the venue's stream PC>:8891/program-audio.json` (`--url`, from rig/facts/venues.toml), written and
 served by mediabox's sampler itself (its scripts/program_audio_sampler.py + program_audio_http.py, `age_s` recomputed
 per request), and answers with an exit code.
-The release test calls it before the broadcast starts and every 10 s while it is live (release/youtube.py) and stops the
+The release test calls it before the broadcast starts and every 10 s while it is live (release/broadcast.py) and stops the
 broadcast on anything but 0; restreamer's own gate has a copy of the same reader.
 
   exit 0  MEASUREMENT or SILENT, and fresh (-1 s <= age_s <= --max-age), and no FOREIGN window

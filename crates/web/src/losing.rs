@@ -15,8 +15,8 @@ use crate::map::{self, Graph};
 pub struct Losing {
     pub device: String,
     pub recent: Recent,
-    /// The transmitters whose flows lose, by name.
-    pub from: Vec<(String, Recent)>,
+    /// The transmitters whose flows lose, by name; `None`: nobody knows it.
+    pub from: Vec<(Option<String>, Recent)>,
 }
 
 /// The devices that lose packets now: all the page keeps of an answer, so
@@ -34,7 +34,7 @@ pub fn losing(l: &Losses) -> Vec<Losing> {
                     .iter()
                     .flatten()
                     .filter(|f| wrong(&f.recent))
-                    .filter_map(|f| Some((f.from.clone()?, f.recent.clone())))
+                    .map(|f| (f.from.clone(), f.recent.clone()))
                     .collect(),
             })
         })
@@ -42,7 +42,7 @@ pub fn losing(l: &Losses) -> Vec<Losing> {
 }
 
 /// Each of them on the Map while it is on the network: on the lines from
-/// the transmitters it names, and on its box when no line says it.
+/// the transmitters it names, and on its box what no line says.
 pub fn with_losing(g: &mut Graph, d: &Devices, all: &[Losing]) {
     for l in all {
         let on = d
@@ -52,21 +52,29 @@ pub fn with_losing(g: &mut Graph, d: &Devices, all: &[Losing]) {
         let Some(to) = map::node_of(g, &l.device).filter(|_| on) else {
             continue;
         };
-        let mut said = false;
+        let mut rest: Vec<&Recent> = Vec::new();
         for (from, r) in &l.from {
-            let Some(from) = map::node_of(g, from) else {
-                continue;
-            };
+            let from = from.as_deref().and_then(|n| map::node_of(g, n));
             let line = |e: &&mut map::Edge| {
-                e.from == from && e.to == to && matches!(e.sel, map::Sel::Link { .. })
+                Some(e.from) == from && e.to == to && matches!(e.sel, map::Sel::Link { .. })
             };
-            if let Some(e) = g.edges.iter_mut().find(line) {
-                on_line(e, r);
-                said = true;
+            match g.edges.iter_mut().find(line) {
+                Some(e) => on_line(e, r),
+                None => rest.push(r),
             }
         }
-        if !said {
-            g.nodes[to].losing = Some((l.recent.words(), l.recent.state()));
+        let on_box = if rest.len() == l.from.len() {
+            Some(l.recent.clone())
+        } else {
+            rest.into_iter().cloned().reduce(|a, b| Recent {
+                secs: a.secs.max(b.secs),
+                packets: a.packets + b.packets,
+                gaps: a.gaps + b.gaps,
+                lost_frames: a.lost_frames + b.lost_frames,
+            })
+        };
+        if let Some(r) = on_box {
+            g.nodes[to].losing = Some((r.words(), r.state()));
         }
     }
 }

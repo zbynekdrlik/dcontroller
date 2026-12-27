@@ -8,8 +8,9 @@ and again every AGAIN_S while it stays so. Which venue follows which is `follows
 whose `[apps]` in rig/facts/projects.toml.
 
 No message, a line in the journal: an app the follower does not have at all (some belong to one venue alone), an app of
-nobody. A service that does not answer or says no version that reads is left out: that it is silent is the alarms' to say.
-What is not seen here is the tuning of a PC.
+nobody. A trial build ("1.3.0-dev.1") is older than its release and never what the follower is asked to run. A service that
+does not answer or says no version that reads is left out (that it is silent is the alarms' to say), and what is known of its
+app stays: PP's cameras are off on most days. What is not seen here is the tuning of a PC.
 
 The state is written before the first send and after each one taken. Exit 1, with one ERROR line per cause, when the
 facts cannot be read, a venue does not answer or the state cannot be written.
@@ -35,31 +36,43 @@ import rig_lease_sidecar as rsc  # noqa: E402
 
 STANDS_S = 20 * 3600       # seen by two looks, a day apart
 AGAIN_S = 7 * 24 * 3600 - 3600
-VERSION = re.compile(r"v?(\d+(?:\.\d+)*)", re.ASCII)
+VERSION = re.compile(r"v?(\d+(?:\.\d+)*)([-.]?(?:alpha|beta|dev|pre|rc)[0-9A-Za-z.-]*)?", re.ASCII)
 
 
 def number(version) -> tuple | None:
-    """"2.4.2+g3b0fea3" -> (2, 4, 2); None = no version that can be compared."""
+    """"2.4.2+g3b0fea3" -> ((2, 4, 2), True, "2.4.2"), "2.5.0-rc1" -> ((2, 5), False, "2.5.0-rc1"): what is compared, whether
+    it is a release, how it is said. None = no version that can be compared."""
     m = VERSION.match(version) if isinstance(version, str) else None
-    return tuple(int(x) for x in m[1].split(".")) if m else None
+    if m is None:
+        return None
+    parts = [int(x) for x in m[1].split(".")]
+    while len(parts) > 1 and not parts[-1]:  # 2.4 is 2.4.0
+        parts.pop()
+    return tuple(parts), not m[2], m[1] + (m[2] or "")
 
 
-def versions(services: list) -> dict:
-    """{app: [(number, version, where it runs)]} of the services that say one."""
-    out = {}
+def versions(services: list) -> tuple:
+    """-> ({app: [((what is compared, a release), version, where it runs)]} of the services that say one, the apps of which
+    some service does not)"""
+    out, silent = {}, set()
     for s in services:
-        if s.get("error") or not s.get("app") or (n := number(s.get("version"))) is None:
+        if not s.get("app"):
+            continue
+        if s.get("error") or (n := number(s.get("version"))) is None:
+            silent.add(s["app"])
             continue
         where = (s.get("machine") or {}).get("name") or s.get("id")
-        out.setdefault(s["app"], []).append((n, ".".join(map(str, n)), common.plain(str(where), 40)))
-    return out
+        out.setdefault(s["app"], []).append((n[:2], n[2], common.plain(str(where), 40)))
+    return out, silent
 
 
 def behind(leader: dict, follower: dict) -> dict:
-    """{app: (the leader's newest version, "1.4.0 on cam1, cam4; 1.5.0 on cam6": the follower's older ones)}"""
+    """{app: (the leader's newest release, "1.4.0 on cam1, cam4; 1.5.0 on cam6": the follower's older ones)}"""
     out = {}
     for app, rows in leader.items():
-        newest = max(rows)
+        if not (released := [r for r in rows if r[0][1]]):
+            continue
+        newest = max(released)
         old = {}
         for n, version, where in sorted(follower.get(app, [])):
             if n < newest[0]:
@@ -103,15 +116,16 @@ def main() -> int:
     state, ok = rsc.read_json(path, "venues watch state") or {}, True
     for follower, leader in pairs:
         try:
-            there, here = (versions(rig[v].get("/api/services")) for v in (leader, follower))
+            (there, mute), (here, deaf) = (versions(rig[v].get("/api/services")) for v in (leader, follower))
         except (*alarms.NOT_READ, TypeError, AttributeError) as exc:
             common.fail(f"{follower} against {leader}: not compared: {type(exc).__name__}: {exc}")
             ok = False
             continue
         old, was = behind(there, here), state.get(follower) if isinstance(state.get(follower), dict) else {}
-        for app in sorted(set(there) - set(here)):
+        for app in sorted(set(there) - set(here) - deaf):
             print(f"{follower}: no {app} there, at {leader} {max(there[app])[1]}", flush=True)
-        seen = {app: {"since": was.get(app, {}).get("since", now), "told": was.get(app, {}).get("told", 0)} for app in old}
+        known = set(old) | {app for app in was if app in mute | deaf}
+        seen = {app: {"since": was.get(app, {}).get("since", now), "told": was.get(app, {}).get("told", 0)} for app in known}
         state[follower] = seen
         tell = {}
         for app, (new, rows) in sorted(old.items()):

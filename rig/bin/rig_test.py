@@ -971,18 +971,19 @@ class RigTest:
             [f"{OBS_NAME}: {obs_scene.are_on(on)}"] if on else []
         return busy + rig_http.event_busy(*self._event_live())
 
-    def _stream_pc_free(self, step: str) -> tuple:
-        """Before the load and again before the grade (STEP): -> (None, notes) when nobody uses the stream PC, else
+    def _stream_pc_free(self, step: str, what: str = "") -> tuple:
+        """Before the load and again before the grade (STEP, in the report's words WHAT): -> (None, notes) when nobody uses the stream PC, else
         (STEP's Step, an error, []). Its OBS reads both outputs off: the drive's own refusal comes only after its
         first reads, so a grade that dies or is stopped before it was never refused, and the read before the grade is
         what lets the clean-up stop an output. And restreamer has no event live: it sends what OBS streams to the
         event's viewers as soon as it comes. A restreamer that does not say so stops only a test whose scene carries
         the program's sound."""
-        no = f"the {step} did not start"
+        what = what or step
+        no = f"the {what} did not start"
         on, unread = self._outputs_on()
         if on is None:
-            said = f"did not answer before the {step} in {OBS_TIMEOUT_S} s" if unread == [self.NO_ANSWER] else \
-                f"could not be read before the {step} ({unread[0]})"
+            said = f"did not answer before the {what} in {OBS_TIMEOUT_S} s" if unread == [self.NO_ANSWER] else \
+                f"could not be read before the {what} ({unread[0]})"
             return Step(step, False, [f"{OBS_NAME} {said}: {no}"] + unread[1:]), []
         if on:
             return Step(step, False, [f"{OBS_NAME}: {' and '.join(on)} {'is' if len(on) == 1 else 'are'} already on: "
