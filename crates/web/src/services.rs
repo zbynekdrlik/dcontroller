@@ -1692,13 +1692,74 @@ mod tests {
         }
     }
 
+    /// PP, 27.12.2026 20:22 CET: Arena is closed between events, and both of
+    /// presenter's lines to it were red on a day with none (owner: grey, as
+    /// the stage displays; red when an event needs it).
+    #[test]
+    fn a_wall_not_connected_is_grey_until_an_event_needs_it() {
+        use dcontroller_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
+        let wall = |health: &str| {
+            let mut s = presenter();
+            s.status["walls"] = serde_json::json!({
+                "c81a": {"label": "arena songs", "health": health},
+                "4756": {"label": "arena bridge", "health": "ok"}
+            });
+            s.status["links"] = serde_json::json!([
+                {"id": "resolume-arena-songs", "to": "resolume.lan:8100", "kind": "resolume",
+                    "direction": "down", "state": "on", "health": health, "detail": "arena songs",
+                    "problems": if health == "ok" { vec![] } else { vec!["no answer"] }},
+                {"id": "resolume-arena-bridge", "to": "resolume.lan:8090", "kind": "resolume",
+                    "direction": "down", "state": "on", "health": "ok", "detail": "arena bridge"}
+            ]);
+            s
+        };
+        let set = |due| Readiness {
+            due,
+            items: vec![ReadyItem {
+                name: "LED wall songs".into(),
+                state: ReadyState::Idle,
+                why: "no answer".into(),
+                read: ReadyRead {
+                    kind: ReadKind::Service,
+                    target: "10.0.7.21:80".into(),
+                    pointer: Some("/walls/c81a/health".into()),
+                },
+            }],
+        };
+        let of = |g: &Graph, leg: &str| {
+            let e = g
+                .edges
+                .iter()
+                .find(|e| matches!(&e.sel, Sel::Leg { id, .. } if id == leg));
+            let e = e.unwrap();
+            (e.state, e.words.clone())
+        };
+        let songs = "resolume-arena-songs";
+        let (mut g, d) = graph();
+        with_services(&mut g, &[wall("bad")], &d, None);
+        crate::readiness::with_readiness(&mut g, &set(false));
+        let dark = Some("not connected".to_owned());
+        assert_eq!(of(&g, songs), (State::Unknown, dark));
+        assert!(map::testkit::wrong(&g).is_empty(), "no trouble anywhere");
+        // The event is near: the line it names, in its words, that one only.
+        let from = map::service_node_of(&g, "10.0.7.21:80").unwrap();
+        crate::readiness::with_readiness(&mut g, &set(true));
+        assert_eq!(of(&g, songs), (State::Bad, Some("no answer".into())));
+        assert_eq!(of(&g, "resolume-arena-bridge").0, State::Ok);
+        assert!(g.nodes[from].ready.is_empty(), "said once, where it is");
+        // Connected: green, as ever.
+        let (mut g, d) = graph();
+        with_services(&mut g, &[wall("ok")], &d, None);
+        assert_eq!(of(&g, songs), (State::Ok, None));
+    }
+
     /// presenter#1148: the LED wall is Arena on another PC, no service of
     /// the rig: its line ends at that PC, no row `resolume.lan:8090` here.
     #[test]
     fn a_leg_to_a_port_of_another_pc_ends_at_that_pc() {
         let (mut g, d) = graph();
         let wall = |to: &str| {
-            serde_json::json!({"id": to, "to": to, "kind": "resolume", "direction": "down",
+            serde_json::json!({"id": to, "to": to, "kind": "screen", "direction": "down",
                 "state": "on", "health": "bad", "problems": ["no answer"]})
         };
         let mut from = presenter();
