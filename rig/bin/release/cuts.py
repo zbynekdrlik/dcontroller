@@ -45,12 +45,13 @@ class Vswitcher:
 
     def __init__(self, ports, url: str, client: str):
         self.ports, self.url, self.client = ports, url, client
-        self.found = None        # {"program", "preview", "crew", "code"} before the test
+        self.found = None        # {"program", "preview", "crew", "code", "over"} before the test
         self.sent = ()           # the program before and after our last cut: one of them is on when nobody else cut
         self.moved = ()          # what our cuts may have moved into the preview; () = nothing
         self.theirs = None       # the preview somebody chose meanwhile, seen before our own cut back moved it
         self.file = None         # the recording's file, once vswitcher named it
         self.lit = []            # what this test has on: "code", "crew"
+        self.taken_off = []      # the graphics that lay over the program and are off for this test
         self.asked_record = self.asked_stop = False
 
     def read(self, what: str):
@@ -62,13 +63,15 @@ class Vswitcher:
             raise NotDone(f"vswitcher refused {what}: {got}")
 
     def state(self) -> dict:
-        """{"program", "preview", "crew" (None: it has no such output), "code", "recording", "file", "missed" (pictures of
-        the program not made in time since it started)}."""
+        """{"program", "preview", "crew" (None: it has no such output), "code", "over" (the graphics that lie over the
+        program, one that fades too), "recording", "file", "missed" (pictures of the program not made in time since it
+        started)}."""
         s = self.read("state")
         on = s["recording"]
         crew = (s.get("ndi") or {}).get("crew")
         return {"program": s["program"], "preview": s["preview"], "crew": None if crew is None else crew["on"] is True,
-                "code": s["measurementCode"] is True, "recording": on["active"] is True, "file": on.get("file"),
+                "code": s["measurementCode"] is True,
+                "over": sorted(name for name, of in (s.get("cg") or {}).items() if of["state"] != "off"), "recording": on["active"] is True, "file": on.get("file"),
                 "missed": (s.get("health") or {}).get("missed")}
 
     def expects(self, program: str) -> bool:
@@ -81,6 +84,20 @@ class Vswitcher:
             self.lit.append(what)  # before it is asked for: a stop may land in between
         if self.found[what] is not True:
             self.tell(*_SWITCH[what](True))
+
+    def clear(self) -> None:
+        """Every graphic over the program off at once: it covers the test picture."""
+        for name in self.found["over"]:
+            self.taken_off.append(name)  # before it is asked for: a stop may land in between
+            self.tell(f"cg/{name}", {"on": False, "fadeMs": 0})
+
+    def cover(self, name: str) -> None:
+        """The graphic NAME over the program again, when nobody put it there meanwhile."""
+        if name not in self.state()["over"]:
+            self.tell(f"cg/{name}", {"on": True})
+            if name not in self.state()["over"]:
+                raise NotDone(f"{graphic(name)} is still off")
+        self.taken_off.remove(name)
 
     def cut(self, to: str) -> None:
         """To the source TO. Raises Moved when the program is not what our last cut left."""
@@ -153,6 +170,10 @@ class Vswitcher:
 
 class Moved(Exception):
     """Somebody else changed the program: args[0] is where it stands."""
+
+
+def graphic(*names: str) -> str:
+    return " and ".join(f"the graphic '{name}'" for name in names)
 
 
 WORDS = {"code": "the code for measuring", "crew": "the crew's NDI output"}
