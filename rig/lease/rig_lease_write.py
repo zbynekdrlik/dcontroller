@@ -7,9 +7,11 @@ stream on 14.10.2026 23:33 was invisible to camera-box as a holder: the release 
 anonymous `outputActive=true` and died after its 30-min busy budget. This module is the logic behind
 three POST routes on scripts/rig-lease-server.py:
 
-  POST /rig-lease/acquire    {repo, run_id, run_url, job, max_hold_s, reason[, resources]}
+  POST /rig-lease/acquire    {repo, run_id, run_url, job, max_hold_s, reason[, resources][, no_copies]}
        200 {acquired: true, lease_id, holder, expected_release_at, reclaimed, resources,
-            max_hold_s, reason}
+            max_hold_s, reason[, no_copies]}
+       no_copies (dcontroller#400): true = the remoteos gateway lets no background copy through while this
+       holder has the box, repeated in the reply; absent / null / false = copies are allowed
        resources (issue 1450): the rig resources the holder touches, a list or a CSV string of the
        atoms / groups of scripts/rig-lease-resources.txt (a CSV string avoids PowerShell 5.1 turning
        a one-element array into a scalar). Absent / null = the whole rig (no `resources` in
@@ -180,6 +182,13 @@ def _hold(body: dict) -> int:
     return value
 
 
+def _no_copies(body: dict) -> bool:
+    value = body.get("no_copies")
+    if value is not None and not isinstance(value, bool):
+        raise Reply(400, {"error": "bad_field", "field": "no_copies"})
+    return value is True
+
+
 def _resources(body: dict):
     """issue 1450: the declared `resources` -> (the CSV RIG_LEASE_RESOURCES carries to the bash lib, the
     resolved atoms); ("", None) = undeclared (the whole rig). 400 on anything the table cannot resolve."""
@@ -305,7 +314,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
     run_id = _field(body, "run_id", _RUN_ID)
     run_url = _field(body, "run_url", _RUN_URL)
     job = _field(body, "job", _JOB)
-    hold, reason = _hold(body), _reason(body)
+    hold, reason, no_copies = _hold(body), _reason(body), _no_copies(body)
     resources, atoms = _resources(body)
     now = now or datetime.now(timezone.utc)
     note = f"by {repo}#{run_id} hold={hold}s"
@@ -336,6 +345,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
             "RIG_LEASE_HOLDER_DECLARED_HOLD_SECS": str(hold),
             "RIG_LEASE_HOLDER_REASON": reason,
             # always set: the server's own env must never declare for a remote holder
+            "RIG_LEASE_HOLDER_NO_COPIES": "1" if no_copies else "",
             "RIG_LEASE_RESOURCES": resources,
         },
     )
@@ -353,6 +363,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
             "resources": holder.get("resources"),
             "max_hold_s": hold,
             "reason": reason,
+            **({"no_copies": True} if no_copies else {}),
         }, note)
     if r.returncode == 1 and "RIG_LEASE_HELD_BY=" in r.stdout:
         reply = _refused(lease_dir, stale_secs, line, repo, run_id, resources)

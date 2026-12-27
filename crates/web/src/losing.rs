@@ -15,8 +15,8 @@ use crate::map::{self, Graph};
 pub struct Losing {
     pub device: String,
     pub recent: Recent,
-    /// The transmitters whose flows lose, by name.
-    pub from: Vec<(String, Recent)>,
+    /// The transmitters whose flows lose, by name; `None`: nobody knows it.
+    pub from: Vec<(Option<String>, Recent)>,
 }
 
 /// The devices that lose packets now: all the page keeps of an answer, so
@@ -34,7 +34,7 @@ pub fn losing(l: &Losses) -> Vec<Losing> {
                     .iter()
                     .flatten()
                     .filter(|f| wrong(&f.recent))
-                    .filter_map(|f| Some((f.from.clone()?, f.recent.clone())))
+                    .map(|f| (f.from.clone(), f.recent.clone()))
                     .collect(),
             })
         })
@@ -42,7 +42,7 @@ pub fn losing(l: &Losses) -> Vec<Losing> {
 }
 
 /// Each of them on the Map while it is on the network: on the lines from
-/// the transmitters it names, and on its box when no line says it.
+/// the transmitters it names, and on its box what no line says.
 pub fn with_losing(g: &mut Graph, d: &Devices, all: &[Losing]) {
     for l in all {
         let on = d
@@ -52,21 +52,29 @@ pub fn with_losing(g: &mut Graph, d: &Devices, all: &[Losing]) {
         let Some(to) = map::node_of(g, &l.device).filter(|_| on) else {
             continue;
         };
-        let mut said = false;
+        let mut rest: Vec<&Recent> = Vec::new();
         for (from, r) in &l.from {
-            let Some(from) = map::node_of(g, from) else {
-                continue;
-            };
+            let from = from.as_deref().and_then(|n| map::node_of(g, n));
             let line = |e: &&mut map::Edge| {
-                e.from == from && e.to == to && matches!(e.sel, map::Sel::Link { .. })
+                Some(e.from) == from && e.to == to && matches!(e.sel, map::Sel::Link { .. })
             };
-            if let Some(e) = g.edges.iter_mut().find(line) {
-                on_line(e, r);
-                said = true;
+            match g.edges.iter_mut().find(line) {
+                Some(e) => on_line(e, r),
+                None => rest.push(r),
             }
         }
-        if !said {
-            g.nodes[to].losing = Some((l.recent.words(), l.recent.state()));
+        let on_box = if rest.len() == l.from.len() {
+            Some(l.recent.clone())
+        } else {
+            rest.into_iter().cloned().reduce(|a, b| Recent {
+                secs: a.secs.max(b.secs),
+                packets: a.packets + b.packets,
+                gaps: a.gaps + b.gaps,
+                lost_frames: a.lost_frames + b.lost_frames,
+            })
+        };
+        if let Some(r) = on_box {
+            g.nodes[to].losing = Some((r.words(), r.state()));
         }
     }
 }
@@ -198,6 +206,44 @@ mod tests {
         let mut g = map::build(&d, None, Span::default());
         with_losing(&mut g, &d, &losing(&a));
         assert_eq!(wrong(&g), [("iem".into(), said.into(), State::Bad)]);
+    }
+
+    /// Two transmitters lose and only one has a line: the other's loss is on
+    /// the box, or it would be on no place of the Map.
+    #[test]
+    fn a_loss_without_a_line_is_on_the_box_beside_the_line_of_another() {
+        let d = rig();
+        let mut a = answer("iem", 1_104_020, 300);
+        let whole = a.nodes[0].recent.clone().unwrap();
+        let of = |name: Option<&str>, gaps| FromRecent {
+            from: name.map(Into::into),
+            address: "10.77.7.99:4455".into(),
+            recent: Recent {
+                gaps,
+                ..whole.clone()
+            },
+            asked_again: 0,
+        };
+        for other in [None, Some("gone")] {
+            let flows = vec![of(Some("rack"), 20), of(other, 1_104_000)];
+            a.nodes[0].flows = Some(flows);
+            let mut g = map::build(&d, None, Span::default());
+            with_losing(&mut g, &d, &losing(&a));
+            let mut said = wrong(&g);
+            said.sort();
+            assert_eq!(
+                said,
+                [
+                    ("iem".into(), "1104k dropouts in 5 min".into(), State::Bad),
+                    (
+                        "rack → iem".into(),
+                        "20 dropouts in 5 min".into(),
+                        State::Bad
+                    )
+                ],
+                "{other:?}"
+            );
+        }
     }
 
     /// The Map's one rule: a gap a minute is none, more is amber, three red.

@@ -362,12 +362,18 @@ def _answering(holders: list, atoms) -> list:
     return sorted((h for h in holders if h.atoms & want), key=lambda h: h.stale is True)
 
 
+def _no_copies(h: _Holder) -> dict:
+    """dcontroller#400: `no_copies: true` for a holder that lets no background copy through (the remoteos
+    gateway reads it); no key = copies are allowed."""
+    return {"no_copies": True} if isinstance(h.record, dict) and h.record.get("no_copies") is True else {}
+
+
 def _entry(h: Optional[_Holder]) -> dict:
     if h is None:
         return _free_entry()
     return {"held": True, "via": h.via, "holder": _six(h.record), "declared": h.declared,
             "heartbeat_age_s": h.heartbeat_age_s, "stale": h.stale,
-            "expected_release_at": h.expected_release_at, "ttl_s": h.ttl_s}
+            "expected_release_at": h.expected_release_at, "ttl_s": h.ttl_s, **_no_copies(h)}
 
 
 def _v1_of(h: _Holder, now: datetime) -> dict:
@@ -387,6 +393,7 @@ def _public(h: _Holder) -> dict:
     out.update({"resources": h.declared, "via": h.via, "heartbeat_age_s": h.heartbeat_age_s, "stale": h.stale,
                 "ttl_s": h.ttl_s})
     out.update(holder_keys({"held": True, "ttl_s": h.ttl_s}, record))
+    out.update(_no_copies(h))
     return out
 
 

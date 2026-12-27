@@ -6,6 +6,9 @@
 [pp]
 # the venue's group of rig/lease/rig-lease-resources.txt: pp-cams, strih-pp, stream-pp, resolume-pp
 lease = "pp"
+# the venue whose versions this one gets too (the owner, 27.12.2026, #347): watch/rig_venues_watch.py tells a project whose
+# service is older here
+follows = "snv"
 # GET /api/readiness of PP's dcontroller (#294): the box's own TLS on PP's LAN (#247). Every venue's box has the same
 # name, which dev1 resolves to SNV's box, so the runner dials the address below and checks the certificate for the name
 readiness_url = "https://dcontroller.newlevel.media/api/readiness"

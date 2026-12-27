@@ -45,6 +45,7 @@ elif grep -q "^on," "$l"; then printf 'underrun,2,48,\\noff,3,0,\\n' >> "$l"; fi
     "curl": '''read -r head; [ "$head" = 'header = "Authorization: Bearer s3cr3t-token"' ] || { echo "no token" >&2; exit 9; }
 case "$*" in *s3cr3t*) echo "the token is in the arguments" >&2; exit 9;; esac
 echo "$*" >> "$BOX/asked"; n=$(wc -l < "$BOX/asked"); line=$(sed -n "${n}p" "$BOX/session"); [ -n "$line" ] || line=$(tail -n 1 "$BOX/session")
+[ "$line" != lost ] || exit 28
 echo "${line#* }"; echo "${line%% *}"''',
 }
 SESSION = ('201 {"session_id": "s-1", "broadcast_id": "b-1"}', '200 {"state": "starting"}', '200 {"state": "ready"}', '202 {}',
@@ -256,7 +257,7 @@ class ReleasePorts(FakePorts):
     def asked(self):
         """What restreamer was asked: [(method, path of the session)]."""
         path = self.box / "asked"
-        return [(ln.split("-X ")[1].split()[0], ln.split("/av-gate/session")[1]) for ln in path.read_text().splitlines()] if path.exists() else []
+        return [(ln.split("-X ")[1].split()[0], ln.split("/av-gate")[1].removeprefix("/session")) for ln in path.read_text().splitlines()] if path.exists() else []
 
     def decoder(self, fails=(), verdict=()):
         self.plan.write_text(json.dumps({"fails": list(fails), "verdict": [list(v) for v in verdict]}))

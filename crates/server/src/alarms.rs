@@ -310,7 +310,6 @@ impl Judge {
                     .cloned()
                     .or_else(|| self.failing.clone());
                 let losses = self.kept(losses);
-                let standby = self.kept(s.scenes.went_back(&s.history));
                 let reads = judge::Reads {
                     ran: up,
                     services,
@@ -328,7 +327,6 @@ impl Judge {
                     production_service: crate::services::address(&self.cfg.production.service).ok(),
                     production_silent: watch.silent(up),
                     history,
-                    standby,
                     unix,
                     restarts,
                     starting,

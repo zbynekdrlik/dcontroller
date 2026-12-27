@@ -21,3 +21,26 @@ rig = [
     "vswitcher",
     "wall-songs",
 ]
+
+# Whose each app of the venues' dcontrollers (`GET /api/services`, `app`) is: who is told that a venue runs an older
+# version of it than the venue it follows (rig/watch/rig_venues_watch.py, dcontroller#347).
+[apps]
+bkshading = "shading"
+bkshading-relay = "shading"
+cambox-tally = "tally"
+dlisten = "dstack"
+dmdns = "dstack"
+intercom-cambox = "intercom"
+intercom-hub = "intercom"
+lipsync = "camera-box"
+machine = "camera-box"
+obs = "obs"
+presenter = "presenter"
+restreamer = "restreamer"
+smixer = "smixer"
+songplayer = "songplayer"
+strih-tally = "tally"
+vcapture = "vstack"
+vdisplay = "vstack"
+vswitcher = "vswitcher"
+wall-songs = "wall-songs"

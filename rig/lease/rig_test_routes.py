@@ -69,7 +69,8 @@ UNIT_PREFIX = "rig-test-"
 LEFT = {"test": "the event load may still run, the stream PC's OBS may still stream and record and show the test scene",
         "cameras": "which camera each strih input is on is not known",
         "release": "the event load may still run, the strih and the stream PC may still record, with the test's codes over the "
-                   "picture, and neither may stand where it stood before"}
+                   "picture, neither may stand where it stood before, and after a test with YouTube the stream PC's OBS may "
+                   "still stream to YouTube with the broadcast open"}
 HOLDER_WORDS = ("repo", "run_id", "job", "reason", "acquired_at", "expected_release_at")
 SYSTEMCTL_TIMEOUT_S = 10
 CHECK_MAX_S = 600  # a check's reads, a camera put-back's steps, each at their limit
@@ -81,7 +82,7 @@ RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
 # the unit's stop timeout: the runner's clean-up after a stop (the running child's interruption, the load's stop,
 # OBS's check, the lease), each part past its own limit: rig_test.STOP_S (test_rig_test_obs_259 checks it)
 STOP_GRACE_S = 840
-RELEASE_STOP_GRACE_S = 2100  # the same for a release test, which puts more back: rig_release.STOP_S
+RELEASE_STOP_GRACE_S = 2400  # the same for a release test, which puts more back: rig_release.STOP_S
 
 
 def default_token_file() -> str:

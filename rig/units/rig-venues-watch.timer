@@ -1,0 +1,10 @@
+[Unit]
+Description=dcontroller rig venues watch, daily after the morning's event and before an evening's (dcontroller#347)
+Documentation=https://github.com/zbynekdrlik/dcontroller
+
+[Timer]
+OnCalendar=*-*-* 14:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

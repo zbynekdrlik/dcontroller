@@ -319,6 +319,7 @@ def test_a_release_test_runs_by_its_kind_and_a_dead_one_says_what_it_may_have_le
         s.systemd.running.clear()
         [run] = s.listing()["runs"]
         assert "the strih and the stream PC may still record" in run["steps"][-1]["lines"][1]
+        assert "OBS may still stream to YouTube" in run["steps"][-1]["lines"][1]
 
 
 def test_a_release_test_that_only_decodes_leaves_the_venue_to_every_other_run(tmp_path):

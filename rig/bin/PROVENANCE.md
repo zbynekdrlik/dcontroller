@@ -48,7 +48,7 @@ Source: `zbynekdrlik/camera-box`, commit `d66b4f8789fdbc9dd79a11e44d14a490365ee1
 | `rig/tests/youtube/test_youtube_leg_{ticks,verdict,runs,known_position,av_1080p,proc_signal}_1404.py`, `test_youtube_vod_fetch_retry_1404.py`, `test_youtube_vod_partial_video_1593.py`, `youtube_leg_fakes_1404.py`, `fixtures/` | `tests/python/`, `tests/fixtures/` | `e97731bde511`, `70fd8b32766f`, `4e186c6f0a4a`, `b9d7964c60fc`, `c9f0595de597`, `2b5d1e1fee65`, `6aa46ea63fc2`, `d211ca916583`, `fbffc7e7a252` | the paths. They run in a job of their own (`rig.yml`, `pytest-youtube`): OpenCV asks for a newer numpy than dev1's |
 | `rig/tests/test_program_audio_guard_1404.py` | `tests/python/` the same name | `53db479ae61f` | the paths; the test of the default address and the one through the sampler's own server (`program_audio_http.py`, mediabox's) are not here |
 
-`youtube_leg_e2e.py`, `youtube_leg_host.py`, `youtube_leg_obs.py`, `av_gate_session.py` and `lib/youtube-leg.sh` are not imported: `rig/bin/release/youtube.py` has their work, on this runner's lease, clean-up and copies. Nor the capture of restreamer's input (`youtube_leg_tap.py`, report only).
+`youtube_leg_e2e.py`, `youtube_leg_host.py`, `youtube_leg_obs.py`, `av_gate_session.py` and `lib/youtube-leg.sh` are not imported: `rig/bin/release/broadcast.py` has their work, on this runner's lease, clean-up and copies. Nor the capture of restreamer's input (`youtube_leg_tap.py`, report only).
 
 ## Not imported
 

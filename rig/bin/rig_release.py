@@ -14,9 +14,10 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   painter       the painter runs, plays its marker, says its run id, and its clock is this machine's
   set-up        the stream PC free (as before the test's load), its test scene on; its OBS puts its marker over the program,
                 vswitcher its code for measuring, the crew's NDI output is on, the first camera is on program; 45 s
-  YouTube       with --youtube: nothing but this test's sound is in the program, restreamer's session, OBS streams, the
-                broadcast is live, and 10 minutes of it before anything is recorded. Another sound ends the test at once
   load          the event's, with 4 phones at least
+  YouTube       with --youtube: nothing but this test's sound is in the program, restreamer's session, OBS streams, the
+                broadcast is live, and 10 minutes of it before anything is recorded. Another sound ends the test at once.
+                After the load, whose start is one command of minutes: nothing would ask for the sound meanwhile
   tones *       two quiet tones under the marker, only while the test records (owner, 23.12.2026)
   cuts          the stream PC free again; both record; every camera is cut to for 60 s, in 2 rounds or
                 more and 300 s at least. An event that goes live, or somebody else's cut, ends it
@@ -67,7 +68,8 @@ DECODE_S, SOUND_S, MERGE_S = 3600, 600, 900  # both recordings at once: 28 minut
 # what this test puts back beside rig_test's own, each part past its limit: vswitcher's four parts of at most 3, 2, 2 and 5
 # calls, three times each; the tones, the stream PC's recording and its marker, twice each
 OWN_CLEANUP_S = (3 * 12 * cuts.TIMEOUT_S + 8 * AGAIN_S + 4 * (SSH_S + rt.KILL_S) + 5 * AGAIN_S
-                 + sum(2 * (stream_obs.DEADLINE_S[do] + START_S + rt.KILL_S) for do in ("stop", "unburn", "quiet")))
+                 + sum(2 * (stream_obs.DEADLINE_S[do] + START_S + rt.KILL_S) for do in ("stop", "unburn", "quiet"))
+                 + 3 * rt.READ_TIMEOUT_S + 2 * (SSH_S + rt.KILL_S))  # is an event live; whose session restreamer holds
 STOP_S = rt.STOP_S + int(OWN_CLEANUP_S)  # the unit's stop timeout (rig_test_routes.RELEASE_STOP_GRACE_S)
 # versions, painter, set-up, tones and what stands around the cuts, each past its limit
 WORK_S = 1300
@@ -256,9 +258,9 @@ class RigRelease(rt.RigTest):
                 f", {word} {'on' if was[what] else 'off'}" for what, word in cuts.WORDS.items()) + (
                 f", over the program: {cuts.graphic(*was['over'])}, off for the test" if was["over"] else "")]))
 
-    def _free(self, step: str) -> list:
+    def _free(self, step: str, what: str = "") -> list:
         """The stream PC serves no event, else the step ends here -> what is to be said."""
-        busy, notes = self._stream_pc_free(step)
+        busy, notes = self._stream_pc_free(step, what)
         if busy is not None:
             self.need(busy, error=True)
         return notes
@@ -270,6 +272,7 @@ class RigRelease(rt.RigTest):
 
     def _on_air(self) -> None:
         """The program goes to YouTube's test stream, and has done so for a while before anything is recorded."""
+        notes = self._free("YouTube", "broadcast")
         self._alone("YouTube")
         self.session = broadcast.Session(self._restreamer)
         with self._step("YouTube", rt.RESTREAMER):
@@ -289,11 +292,7 @@ class RigRelease(rt.RigTest):
         live = self.ports.monotonic() - t0
         self._wait(broadcast.PREROLL_S, "YouTube")
         self.add(rt.Step("YouTube", True, [f"the broadcast was live after {live:.0f} s, and for {broadcast.PREROLL_S // 60} min "
-                                           "before the recording"]))
-
-    def _in_use_before_load(self) -> rt.Step | None:
-        """While its OBS streams for this test, whether an event is live is asked all the time (_still_ours)."""
-        return None if self.sent_since is not None else super()._in_use_before_load()
+                                           "before the recording"] + notes))
 
     def _session_is(self, want: str, step: str = "YouTube") -> dict | None:
         with self._step(step, rt.RESTREAMER):
@@ -312,11 +311,23 @@ class RigRelease(rt.RigTest):
     def _off_air(self) -> str:
         """The stream of this test ended -> what is said."""
         ran = self.ports.monotonic() - self.sent_since
-        found = self._stream("quiet", "--state", self.sending, "--ran", f"{ran:.1f}")
+        no_event = ["--no-event"] if self._event_live()[0] is False else []
+        found = self._stream("quiet", "--state", self.sending, "--ran", f"{ran:.1f}", *no_event)
         self.sent_since, self.sent[1] = None, found["at"]
         return found["said"]
 
+    def _restore_scene(self) -> tuple:
+        """Not while the stream PC may still send to YouTube: the scene found before carries the hall's sound. An event's
+        own stream shows what its operator wants."""
+        was = rt.obs_scene.load_state(self.scene_state)
+        if self.sent_since is not None and was is not None and self._event_live()[0] is not True:
+            return False, [f"FAIL: {rt.OBS_NAME}: the scene is not put back while it may stream to YouTube; "
+                           f"'{was['program']}' was on program before the test"]
+        return super()._restore_scene()
+
     def _session_ended(self) -> str:
+        if self.session.unsure:
+            self.session.find()
         if self.session.id is None:
             return "no broadcast was made"
         said = self.session.stop()
@@ -357,11 +368,14 @@ class RigRelease(rt.RigTest):
         of = super()._viewers()
         return dict(of, E2E_LOAD_PHONES=str(max(PHONES, int(of["E2E_LOAD_PHONES"]))))
 
-    def _load_s(self) -> int:
+    def _tones_s(self) -> int:
         return recorded_s(len(self.boxes["cameras"])) + rt.LOAD_EXTRA_S
 
+    def _load_s(self) -> int:
+        return self._tones_s() + (ON_AIR_S if self.youtube else 0)
+
     def _tones(self) -> None:
-        cam, secs, self.tones_since = self.test_camera, self._load_s(), 0
+        cam, secs, self.tones_since = self.test_camera, self._tones_s(), 0
         try:
             self.tones_since, why = tones.started(self._camera(tones.on_script(secs)))
         except box.NoAnswer as exc:
@@ -533,7 +547,7 @@ class RigRelease(rt.RigTest):
                 rt.OBS_NAME, self._stream_stopped, "it may still record", 2)))
         if self.tones_since is not None:
             first.append(("the tones", lambda: self._back(
-                cam, self._tones_stopped, f"the tones may still sound, {self._load_s()} s at most", 2)))
+                cam, self._tones_stopped, f"the tones may still sound, {self._tones_s()} s at most", 2)))
         if vs is not None and "crew" in vs.lit:
             last.append(("the crew's NDI output", lambda: self._back(
                 STRIH, lambda: self._lit_off("crew"), f"{cuts.WORDS['crew']} may still be on")))
@@ -685,9 +699,9 @@ class RigRelease(rt.RigTest):
         self._versions()
         self._painter()
         self._set_up()
+        self._loaded()
         if self.youtube:
             self._on_air()
-        self._loaded()
         self._tones()
         self._cuts()
         with rt._shielded():  # a stop waits until the rig is put back

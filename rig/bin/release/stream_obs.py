@@ -9,7 +9,9 @@ its recording and what it sends to restreamer (rig_release.py runs this as a com
     stream_obs.py stop   --venue snv --state FILE --ran SECONDS   stops the recording that began SECONDS ago; another one, or
                                                      one without FILE, is somebody else's
     stream_obs.py send   --venue snv --state FILE    streams to restreamer, on that PC alone; a stream that runs already is somebody else's
-    stream_obs.py quiet  --venue snv --state FILE --ran SECONDS   ends the stream that began SECONDS ago, as `stop` does
+    stream_obs.py quiet  --venue snv --state FILE --ran SECONDS [--no-event]   ends the stream that began SECONDS ago, as `stop`
+                                                     does, and one that comes late. With --no-event (restreamer has none live) a
+                                                     younger one too: OBS connected again, and its time began anew
 
 The marker is a number and a time in the lower right corner of each picture that OBS makes (its source's own setting
 `genlock_burn`, drawn by a filter that stands on the source all the time): vstack finds a picture lost on the way or in
@@ -35,11 +37,13 @@ import rig_links_check  # noqa: E402
 
 PROGRAM = "JXS PGM src"  # the strih's program on every stream PC, by mediabox's name (rig_links_check grades it by the same)
 FILTER = "DistroAV QR Burn (latency probe)"
-DEADLINE_S = {"burn": 20.0, "unburn": 20.0, "record": 25.0, "stop": 80.0, "send": 30.0, "quiet": 40.0}  # a recording closes its file first
+DEADLINE_S = {"burn": 20.0, "unburn": 20.0, "record": 25.0, "stop": 80.0, "send": 30.0, "quiet": 80.0}  # a recording closes its file first
 GROWS_S = 10.0
 SENDS_S = 20.0
+COMES_S = 2 * SENDS_S  # after OBS was asked, no stream comes any more: it gives up a connect after 30 s
 RESTREAMER = ("rtmp://127.0.0.1:", "rtmp://localhost:")
 READ_EVERY_S = 0.5
+CAME = "it came"  # in FILE of `send`: OBS was seen to stream
 OURS_S = 20.0  # how far the recording's own time may be from SECONDS: two starts of this command on a busy machine
 
 
@@ -134,22 +138,30 @@ def send(obs: Obs, state: Path) -> tuple:
     while time.monotonic() < until:
         now = obs.ask("GetStreamStatus")
         if now["outputActive"]:
+            state.write_text(CAME, encoding="utf-8")
             return "OBS streams to restreamer", time.time() - now["outputDuration"] / 1000
         time.sleep(READ_EVERY_S)
     raise NotDone(f"OBS was asked to stream and does not in {SENDS_S:g} s")
 
 
-def quiet(obs: Obs, state: Path, ran: float) -> tuple:
+def quiet(obs: Obs, state: Path, ran: float, no_event: bool = False) -> tuple:
     if not state.exists():
         return "OBS was not asked to stream", None
-    now = obs.ask("GetStreamStatus")
-    if not now["outputActive"]:
-        return "OBS did not stream any more", None
-    _ours("streams", now, ran)
+    came, until, anew = state.read_text(encoding="utf-8") == CAME, time.monotonic() + COMES_S - ran, ""
+    while not (now := obs.ask("GetStreamStatus"))["outputActive"]:
+        if came:
+            return "OBS did not stream any more", None
+        if time.monotonic() >= until:  # it cannot be told to stop before it is connected
+            return "OBS did not begin to stream", None
+        time.sleep(READ_EVERY_S)
+    if came and no_event and (took := now["outputDuration"] / 1000) < ran - OURS_S:
+        anew = f", which began anew {took:.0f} s before"
+    elif came:
+        _ours("streams", now, ran)
     obs.ask("StopStream")
     while obs.ask("GetStreamStatus")["outputActive"]:  # until the deadline
         time.sleep(READ_EVERY_S)
-    return "the stream is ended", time.time()
+    return "the stream is ended" + anew, time.time()
 
 
 def stop(obs: Obs, state: Path, ran: float) -> tuple:
@@ -184,6 +196,7 @@ def main(argv=None) -> int:
     p.add_argument("--venue", required=True)
     p.add_argument("--state", type=Path, required=True)
     p.add_argument("--ran", type=float)
+    p.add_argument("--no-event", action="store_true")
     a = p.parse_args(argv)
     if a.do in ("stop", "quiet") and a.ran is None:
         p.error(f"{a.do} needs --ran")
@@ -194,7 +207,7 @@ def main(argv=None) -> int:
             if a.do == "stop":
                 said, path = stop(obs, a.state, a.ran)
             elif a.do == "quiet":
-                said, at = quiet(obs, a.state, a.ran)
+                said, at = quiet(obs, a.state, a.ran, a.no_event)
             elif a.do in ("record", "send"):
                 said, at = {"record": record, "send": send}[a.do](obs, a.state)
             else:
