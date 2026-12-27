@@ -284,4 +284,37 @@ mod tests {
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].rx.packets, 200);
     }
+
+    /// SNV, 27.12.2026 17:28 to 18:25 CET: `iem-snv` lost 4 % of what it
+    /// received and nothing said it: only the counts since its start were
+    /// kept.
+    #[test]
+    fn a_device_says_what_it_lost_since_the_reads_before() {
+        let latest = Latest::default();
+        let read = |run, packets, gaps| {
+            let mut value = figures();
+            value.run_start_unix_ms = run;
+            (value.rx.packets, value.rx.gaps, value.rx.lost_frames) = (packets, gaps, 4 * gaps);
+            heard_from(
+                &latest,
+                "iem-snv",
+                Heard::Reply {
+                    value,
+                    first: false,
+                    asked: Instant::now(),
+                },
+            );
+            let all = serde_json::to_value(snapshot(&latest, Instant::now())).unwrap();
+            all["nodes"][0]["recent"].clone()
+        };
+        assert!(read(1, 1000, 7).is_null(), "one read tells no loss");
+        let r = read(1, 433_500, 18_407);
+        assert_eq!(
+            (&r["packets"], &r["gaps"], &r["lost_frames"]),
+            (&432_500.into(), &18_400.into(), &73_600.into())
+        );
+        // Started again: what it lost before is no loss of this run.
+        assert!(read(2, 100, 0).is_null());
+        assert_eq!(read(2, 200, 0)["gaps"], 0);
+    }
 }
