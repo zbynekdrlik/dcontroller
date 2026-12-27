@@ -38,15 +38,17 @@ import vswitcher  # noqa: E402
 HERE = Path(os.environ.get("RIG_MEDIABOX_SCRIPTS") or Path(__file__).resolve().parent).resolve()
 # The pins that count are camera-box main's, read live; HERE's are the fallback (dcontroller#259 step 4)
 PINS_URL = "https://raw.githubusercontent.com/zbynekdrlik/camera-box/main/scripts"
-PINS_TIMEOUT_S = 4         # for each of the six files; the first that does not read ends the live read
+PINS_TIMEOUT_S = 4         # for each of the files; the first that does not read ends the live read
 PIN_FILES = {"obs": ("obs-release.pin", r"^OBS_RELEASE_TAG=(\S+)"),
              "dsync": ("dantesync-version-gate.sh", r"DANTESYNC_VERSION_PIN:-([0-9.]+)\}"),
              "vcapture": ("capture-release.pin", r"^CAPTURE_RELEASE_TAG=(\S+)"),
              "intercom-cambox": ("cambox-intercom-release.pin", r"^INTERCOM_CAMBOX_RELEASE_TAG=(\S+)"),
              "intercom-hub": ("intercom-release.pin", r"^INTERCOM_RELEASE_TAG=(\S+)")}
-# An app that has another pin on a strih that vswitcher cuts (camera-box#1658). camera-box makes the two one again
-# later: a file that is not there means that the app's own pin counts
-VSWITCHER_PIN_FILES = {"intercom-hub": ("intercom-vswitcher-release.pin", r"^INTERCOM_RELEASE_TAG=(\S+)")}
+# An app that has another pin where this program cuts the strih: the hub beside vswitcher (camera-box#1658), the cameras
+# beside OBS (PP until vswitcher takes over, camera-box#1441). camera-box makes the two one again later: a file that is not
+# there means that the app's own pin counts
+CUTTER_PIN_FILES = {("intercom-hub", vswitcher.APP): ("intercom-vswitcher-release.pin", r"^INTERCOM_RELEASE_TAG=(\S+)"),
+                    ("vcapture", "obs"): ("capture-obs-release.pin", r"^CAPTURE_RELEASE_TAG=(\S+)")}
 CAMERA_HOST = 60           # camN is .6N on the cameras' net
 FPS = 30
 MIN_FRAMES = 0.98          # of the expected pictures over the window (two reads are never exactly the window apart)
@@ -122,17 +124,11 @@ def _sound(side, a, b, fails):
             fails.append(f"{side} sound: {d} {what}")
 
 
-def _beside_vswitcher(app):
-    """The name of APP's pin on a strih that vswitcher cuts."""
-    return f"{app} beside {vswitcher.APP}"
-
-
-def _versions(label, side, pins, want, fails):
+def _versions(label, side, pins, want, fails, cutter=None):
+    """CUTTER: the program that cuts the venue's strih; an app beside it may have a pin of its own (None: its one pin)."""
     got, stopped = side.get("versions"), side.get("stopped") or {}
     for app in want:
-        v, pin = (got or {}).get(app), pins.get(app)
-        if cuts(side) == vswitcher.APP:
-            pin = pins.get(_beside_vswitcher(app), pin)
+        v, pin = (got or {}).get(app), pins.get((app, cutter), pins.get(app))
         if app in stopped:
             fails.append(f"{label} {app}: not running ({stopped[app]})")
         elif not v:
@@ -179,13 +175,13 @@ def grade(a, b, minutes, pin, cameras, intercom_off=()):
         if cam in intercom_off and "intercom-cambox" in (y.get("stopped") or {}):
             apps.remove("intercom-cambox")
             notes.append(f"{cam} intercom-cambox: off on purpose (TEST)")
-        _versions(cam, y, pin, apps, fails)
+        _versions(cam, y, pin, apps, fails, cuts(b.get("strih")))
     _link("JXS PGM src", ta.get("JXS PGM src"), tb.get("JXS PGM src"), minutes, True, fails, notes)
     _sound("strih", sa.get("dante-input"), sb.get("dante-input"), fails)
     _sound("stream", ta.get("dante-input"), tb.get("dante-input"), fails)
     for side in ("strih", "stream"):
         want = (cuts(b.get(side)), "dsync") + (("intercom-hub",) if side == "strih" and "intercom-hub" in pin else ())
-        _versions(side, b.get(side) or {}, pin, want, fails)
+        _versions(side, b.get(side) or {}, pin, want, fails, cuts(b.get("strih")))
     return {"pass": not fails, "fails": fails, "notes": notes}
 
 
@@ -203,9 +199,9 @@ def _pins_of(text_of):
         return m.group(1)
 
     found = {app: tag(app, *of) for app, of in PIN_FILES.items()}
-    for app, of in VSWITCHER_PIN_FILES.items():
+    for (app, cutter), of in CUTTER_PIN_FILES.items():
         try:
-            found[_beside_vswitcher(app)] = tag(app, *of)
+            found[app, cutter] = tag(app, *of)
         except FileNotFoundError:
             continue
         except urllib.error.HTTPError as e:

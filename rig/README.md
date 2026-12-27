@@ -172,7 +172,7 @@ The rig test's sibling without load: `bin/rig-test --venue snv --kind check` (`R
 
 **vswitcher in the place of the strih's OBS** (#329, `bin/vswitcher.py`): a strih whose `:8780/api/status` says `app: vswitcher`, `state: on` is read from it in the test's grade and in every step of the check; `:8899` and the websocket of its OBS are not asked then. Its version has no pin: it only has to be read. A camera on another port than declared is a fault, but nothing is offered to put back, and a `cameras` run is for OBS alone. What vswitcher does not publish yet (0.10.0: the resend, the sound's packets) fails the grade as "not published" / "not read", never passes.
 
-**The pins** (`rig_links_check.pins()`, the test's grade and the check alike): camera-box `main`'s five files read live over HTTPS (4 s each), else the helper bundle's; all from one place, never a mix, and the report says which, when, and why not the live ones. A fleet that runs a release main does not pin yet reads off its pin until camera-box merges it.
+**The pins** (`rig_links_check.pins()`, the test's grade and the check alike): camera-box `main`'s files read live over HTTPS (4 s each; two of them only while an app has another version beside the program that cuts the strih, `CUTTER_PIN_FILES`: the hub beside vswitcher, the cameras beside OBS), else the helper bundle's; all from one place, never a mix, and the report says which, when, and why not the live ones. A fleet that runs a release main does not pin yet reads off its pin until camera-box merges it.
 
 ## The cameras put back (#259 step 4)
 
