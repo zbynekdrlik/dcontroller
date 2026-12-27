@@ -107,6 +107,28 @@ impl Recent {
     pub fn state(&self) -> crate::State {
         crate::capture_state(self.gaps, 0, self.secs.max(60))
     }
+
+    /// What the Map and the alarm say of it: `199k dropouts in 5 min`.
+    pub fn words(&self) -> String {
+        let min = self.secs.div_ceil(60).max(1);
+        format!("{} dropouts in {min} min", short(self.gaps))
+    }
+}
+
+/// A count as a line of the Map says it (the owner, #395): whole up to
+/// 999, then in thousands, `1.4k`, `199k`, `1104k`.
+pub fn short(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..9950 => {
+            let tenths = (n + 50) / 100;
+            match tenths % 10 {
+                0 => format!("{}k", tenths / 10),
+                t => format!("{}.{t}k", tenths / 10),
+            }
+        }
+        _ => format!("{}k", (n + 500) / 1000),
+    }
 }
 
 /// What did not reach the device, or came too late.
@@ -155,4 +177,28 @@ pub struct AppLosses {
     pub late: u64,
     /// Both of them while the app started up: no fault.
     pub startup_missed: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_count_is_said_in_thousands() {
+        let all = [
+            0, 999, 1000, 1049, 1050, 9949, 9950, 18_400, 199_400, 1_104_000,
+        ];
+        assert_eq!(
+            all.map(short),
+            [
+                "0", "999", "1k", "1k", "1.1k", "9.9k", "10k", "18k", "199k", "1104k"
+            ]
+        );
+        let r = Recent {
+            secs: 299,
+            gaps: 199_400,
+            ..Recent::default()
+        };
+        assert_eq!(r.words(), "199k dropouts in 5 min");
+    }
 }

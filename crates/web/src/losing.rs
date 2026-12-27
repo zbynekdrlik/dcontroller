@@ -41,12 +41,6 @@ pub fn losing(l: &Losses) -> Vec<Losing> {
         .collect()
 }
 
-/// What the line or the box says: `18 400 dropouts in 5 min`.
-pub fn words(r: &Recent) -> String {
-    let min = r.secs.div_ceil(60).max(1);
-    format!("{} dropouts in {min} min", map::num(r.gaps))
-}
-
 /// Each of them on the Map while it is on the network: on the lines from
 /// the transmitters it names, and on its box when no line says it.
 pub fn with_losing(g: &mut Graph, d: &Devices, all: &[Losing]) {
@@ -72,7 +66,7 @@ pub fn with_losing(g: &mut Graph, d: &Devices, all: &[Losing]) {
             }
         }
         if !said {
-            g.nodes[to].losing = Some((words(&l.recent), l.recent.state()));
+            g.nodes[to].losing = Some((l.recent.words(), l.recent.state()));
         }
     }
 }
@@ -81,7 +75,7 @@ pub fn with_losing(g: &mut Graph, d: &Devices, all: &[Losing]) {
 /// says is still missing is the same loss: that line keeps its words, the
 /// count is in its hover.
 fn on_line(e: &mut map::Edge, r: &Recent) {
-    let says = words(r);
+    let says = r.words();
     e.title.push_str(&format!(" · {says}"));
     let own = e.lost.take();
     if own
@@ -146,7 +140,7 @@ mod tests {
         with_losing(&mut g, &d, &losing(&answer("IEM", 1_104_000, 300)));
         let iem = map::node_of(&g, "iem").unwrap();
         assert_eq!(map::node_state(&g, iem).0, State::Bad);
-        let said = "1 104 000 dropouts in 5 min";
+        let said = "1104k dropouts in 5 min";
         assert_eq!(wrong(&g), [("iem".into(), said.into(), State::Bad)]);
         let audio = map::only(&g, Layer::Audio);
         let svg = map::svg(&audio, &map::layout(&audio), None);
@@ -175,7 +169,7 @@ mod tests {
         a.nodes[0].flows = Some(known);
         let mut g = map::build(&d, None, Span::default());
         with_losing(&mut g, &d, &losing(&a));
-        let said = "1 104 000 dropouts in 5 min";
+        let said = "1104k dropouts in 5 min";
         assert_eq!(wrong(&g), [("rack → iem".into(), said.into(), State::Bad)]);
         let audio = map::only(&g, Layer::Audio);
         let svg = map::svg(&audio, &map::layout(&audio), None);

@@ -221,7 +221,7 @@ test("a resend link is on by itself, recovers what the network lost, shows what 
     expect((await lost()).recent.gaps).toBeGreaterThan(100);
     expect(await from()).toBeGreaterThan(100);
     const edge = page.locator(`[data-testid="map-edge"][data-from="${SOURCE}"][data-to="${RESEND}"]`);
-    await expect(edge.locator("title")).toContainText(/\d dropouts in [1-5] min/, { timeout: 30_000 });
+    await expect(edge.locator("title")).toContainText(/\dk? dropouts in [1-5] min/, { timeout: 30_000 });
     await expect(box.getByTestId("map-node-losing")).toHaveCount(0);
     tc("qdisc", "del", "dev", "lo", "root");
     shaped = false;
@@ -242,7 +242,7 @@ test("a resend link is on by itself, recovers what the network lost, shows what 
       for (const l of body.resend) if (l.to === RESEND) [l.missing, l.recovered] = [[0, 0, 0, 0], [0, 0, 0, 0]];
       await route.fulfill({ response, json: body });
     });
-    await expect(label).toContainText(/\d dropouts in [1-5] min/, { timeout: 30_000 });
+    await expect(label).toContainText(/\dk? dropouts in [1-5] min/, { timeout: 30_000 });
     await expect(edge).toHaveAttribute("data-state", "bad");
     await page.unroute("**/api/links");
 

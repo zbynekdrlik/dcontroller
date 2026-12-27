@@ -43,13 +43,9 @@ pub(super) fn receives(r: &Reads, look: &mut Look) {
 
 /// With the transmitters whose flows lose, when the device says them.
 fn words(n: &losses::LossNode, r: &losses::Recent) -> String {
-    let min = r.secs.div_ceil(60).max(1);
     let what = match n.losing_from().join(", ") {
         from if from.is_empty() => "what it receives".to_owned(),
         from => format!("what comes from {from}"),
     };
-    format!(
-        "{} loses {what}: {} dropouts in {min} min",
-        n.device, r.gaps
-    )
+    format!("{} loses {what}: {}", n.device, r.words())
 }

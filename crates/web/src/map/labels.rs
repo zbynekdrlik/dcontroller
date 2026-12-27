@@ -463,7 +463,7 @@ mod tests {
         let label = |w: f64| super::svg(e, &r(0.0, 0.0, w, HEIGHT), "bad", "#x", Say::Latency);
         let whole = super::super::label_width(e, false);
         assert!(
-            label(whole).contains(r#">1 ms<tspan class="lost"> · 5 000 late</tspan></text>"#),
+            label(whole).contains(r#">1 ms<tspan class="lost"> · 5k late</tspan></text>"#),
             "{}",
             label(whole)
         );
@@ -473,7 +473,7 @@ mod tests {
         // At rest only what is wrong, no latency.
         let rest = super::svg(e, &r(0.0, 0.0, 60.0, HEIGHT), "bad", "#x", Say::Wrong);
         assert!(
-            rest.contains(r#"><tspan class="lost">5 000 late</tspan></text>"#),
+            rest.contains(r#"><tspan class="lost">5k late</tspan></text>"#),
             "{rest}"
         );
     }

@@ -4783,7 +4783,7 @@ mod tests {
         let bad = edge(&g, "player", "bridge");
         assert_eq!(bad.state, State::Bad);
         assert_eq!(bad.label, "8.36 ms");
-        assert_eq!(bad.lost.as_deref(), Some("67 004 late"));
+        assert_eq!(bad.lost.as_deref(), Some("67k late"));
         assert!(bad.title.contains("2 channels"));
         assert_eq!(edge(&g, "player", "desk").state, State::Ok);
         // A peak at 95 % of the latency with no late packet is green: the
@@ -4828,7 +4828,7 @@ mod tests {
             wrong[0],
             (
                 "player → bridge".to_owned(),
-                "67 004 late".to_owned(),
+                "67k late".to_owned(),
                 State::Bad
             )
         );
@@ -5296,7 +5296,7 @@ mod tests {
         assert!(s.contains(r#"data-node="amp&lt;1&gt;&amp;&quot;x&quot;""#));
         assert!(!s.contains("amp<1>"));
         assert!(s.contains(r##"class="edge bad sel" data-testid="map-edge" data-edge="#map/link/player/bridge" data-from="player" data-to="bridge" data-state="bad""##));
-        assert!(s.contains(r#"<tspan class="lost"> · 67 004 late</tspan>"#));
+        assert!(s.contains(r#"<tspan class="lost"> · 67k late</tspan>"#));
         // The device the Dante clock comes from, one that lost it.
         assert!(testkit::says(&s, "clock"), "{s}");
         assert!(s.contains(r#"class="sub bad" data-testid="map-node-clock""#));
