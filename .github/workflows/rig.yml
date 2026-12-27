@@ -83,4 +83,20 @@ jobs:
         env:
           # No third-party plugin may change the run.
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
-        run: python -m pytest -p no:cacheprovider -v rig/tests
+        run: python -m pytest -p no:cacheprovider -v rig/tests --ignore=rig/tests/youtube
+
+  # The judge of YouTube's video (rig/bin/release/youtube/) runs with these beside dev1's own Python, as in the
+  # release test: OpenCV reads the test picture's codes and asks for a newer numpy than dev1 has.
+  pytest-youtube:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: python -m pip install "pytest==${PYTEST_VERSION}" -r rig/bin/release/youtube/requirements.txt
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - name: pytest rig/tests/youtube
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: python -m pytest -p no:cacheprovider -v rig/tests/youtube

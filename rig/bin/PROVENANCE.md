@@ -37,6 +37,19 @@ Source: `zbynekdrlik/camera-box`, commit `5f2ca3889c72992d8b496c6039d5415bf993cf
 
 Written anew from the same commit, each a part of a module of `rig/bin/release/`: the painter's proof and its marker log and the arguments of `recording-verdict` (`lib/av-soak.sh`), the tones' request (`lib/program-audio-tones.sh`), the marker on the stream PC's OBS (`obs_burn_filter.py`), the paced copy (`lib/rec-pull-paced.sh`), vswitcher's counters (`vswitcher_e2e_judge.py`), the counters that are lost sound (`dante_loss_figures.py`), the windows (`switch_schedule.py`: here from the cuts that were made).
 
+### The judge of the video on YouTube (imported on 27.12.2026)
+
+Source: `zbynekdrlik/camera-box`, commit `d66b4f8789fdbc9dd79a11e44d14a490365ee124` (dev, 27.12.2026). `9bd25e5c` holds the files byte for byte, the commit after it changes what is listed. restreamer's release gate runs camera-box's copy of the same judge until it reads this test's report (#259, step 4).
+
+| Here | camera-box path | Blob | Changed |
+|---|---|---|---|
+| `rig/bin/release/youtube/youtube_leg_ticks.py`, `_timeline.py`, `_audio.py`, `_verdict.py`, `_proc.py`, `_tiles.py` | `scripts/` the same names | `fbbb947ada87`, `5ca58cf58555`, `0906f0d66536`, `f9d94e0fada5`, `93614fffed2c`, `37648159cc90` | no |
+| `rig/bin/release/youtube/program_audio_guard.py` | `scripts/program_audio_guard.py` | `c647722b982c` | `--url` is asked for (was: a default from camera-box's fleet list): the venue's facts name the stream PC |
+| `rig/tests/youtube/test_youtube_leg_{ticks,verdict,runs,known_position,av_1080p,proc_signal}_1404.py`, `test_youtube_vod_fetch_retry_1404.py`, `test_youtube_vod_partial_video_1593.py`, `youtube_leg_fakes_1404.py`, `fixtures/` | `tests/python/`, `tests/fixtures/` | `e97731bde511`, `70fd8b32766f`, `4e186c6f0a4a`, `b9d7964c60fc`, `c9f0595de597`, `2b5d1e1fee65`, `6aa46ea63fc2`, `d211ca916583`, `fbffc7e7a252` | the paths. They run in a job of their own (`rig.yml`, `pytest-youtube`): OpenCV asks for a newer numpy than dev1's |
+| `rig/tests/test_program_audio_guard_1404.py` | `tests/python/` the same name | `53db479ae61f` | the paths; the test of the default address and the one through the sampler's own server (`program_audio_http.py`, mediabox's) are not here |
+
+`youtube_leg_e2e.py`, `youtube_leg_host.py`, `youtube_leg_obs.py`, `av_gate_session.py` and `lib/youtube-leg.sh` are not imported: `rig/bin/release/youtube.py` has their work, on this runner's lease, clean-up and copies. Nor the capture of restreamer's input (`youtube_leg_tap.py`, report only).
+
 ## Not imported
 
 | Test (camera-box `tests/python/`) | What it needs |

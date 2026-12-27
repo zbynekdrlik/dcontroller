@@ -25,8 +25,8 @@ from youtube_leg_fakes_1404 import FIX, FPS, ROOT, SCRIPT, payload, qr_frame, yl
 
 CLIP = 911016
 PAINTER = 123456789
-CLIP_FIX = ROOT / "tests" / "fixtures" / "measurement-clip-1404" / "clip-v1-4s.mp4"
-CLIP_TICKS = ROOT / "tests" / "fixtures" / "measurement-clip-1404" / "clip-v1-4s.ticks.tsv"
+CLIP_FIX = ROOT / "fixtures" / "measurement-clip-1404" / "clip-v1-4s.mp4"
+CLIP_TICKS = ROOT / "fixtures" / "measurement-clip-1404" / "clip-v1-4s.ticks.tsv"
 
 
 def painter_rows(first_frame, n, first_tick=100000):

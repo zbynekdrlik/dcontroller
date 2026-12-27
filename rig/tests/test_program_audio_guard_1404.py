@@ -1,5 +1,5 @@
-"""issue 1404 Task 2 -- `scripts/program_audio_guard.py`, the CLI both YouTube gates call
-(camera-box and restreamer issue 357) before and during a broadcast.
+"""issue 1404 Task 2 -- `release/youtube/program_audio_guard.py`, the CLI the YouTube gates call
+(the release test here, restreamer issue 357) before and during a broadcast.
 
 Contract: exit 0 MEASUREMENT / SILENT (fresh), 1 FOREIGN, 2 UNKNOWN / stale / unreachable /
 unreadable -- fail closed; a MEASUREMENT without a marker chain (a sampler older than the marker
@@ -7,7 +7,7 @@ requirement, ROZHODNUTÉ 6026826572) is UNKNOWN. One stdout line:
   program-audio verdict=<V> rms=<x> outside_band=<y>% age=<s> markers=<n> chain=<c>[ reason=<...>]
 
 Run as a real subprocess (real exit codes) against a real stdlib HTTP server on an ephemeral
-127.0.0.1 port, and once end-to-end through the sampler's real endpoint (program_audio_http).
+127.0.0.1 port. The sampler's own endpoint is mediabox's, and its end-to-end test with it.
 """
 from __future__ import annotations
 
@@ -19,17 +19,14 @@ import socket
 import subprocess
 import sys
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
-_ROOT = pathlib.Path(__file__).resolve().parents[2]
-_SCRIPTS = _ROOT / "scripts"
-if str(_SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS))
+_RIG = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_RIG / "lease"))
 
-import program_audio_http as pah  # noqa: E402
 import rig_serve_files as rsf  # noqa: E402
 
-GUARD = _SCRIPTS / "program_audio_guard.py"
+GUARD = _RIG / "bin" / "release" / "youtube" / "program_audio_guard.py"
 LINE = re.compile(
     r"^program-audio verdict=(MEASUREMENT|FOREIGN|SILENT|UNKNOWN) rms=(-?\d+\.\d|-) "
     r"outside_band=(\d+\.\d|-)% age=(-?\d+\.\d|-) markers=(\d+|-) chain=(\d+|-)( reason=.+)?$"
@@ -207,42 +204,11 @@ def test_unreachable_exits_2():
     assert "unreachable" in line
 
 
-def test_defaults_point_at_the_stream_box():
-    # issue 1404 ROZHODNUTE 6039368611: the sampler moved off dev1 and serves :8891 itself (stream-snv, issue 1637).
-    # issue 1584: pinned as the VALUE (its box's fleet address), not the source text, so the
-    # address can move to its fleet fact; the repo-wide literal guard is test_fleet_address_literals_1584.
-    import importlib
-    import obs_fleet_table
-    guard = importlib.import_module("program_audio_guard")
-    url = getattr(guard, "DEFAULT_URL", None) or guard.default_url()
-    assert url == f"http://{obs_fleet_table.fleet_host('stream-snv')}:8891/program-audio.json"
+def test_the_address_is_asked_for_and_a_reading_is_fresh_for_ten_seconds():
+    """The venue's facts name the stream PC (rig/facts/venues.toml), this file no box (dcontroller#259)."""
+    r = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and "--url" in r.stderr
     assert "DEFAULT_MAX_AGE_S = 10.0" in GUARD.read_text(encoding="utf-8")
-
-
-def test_end_to_end_through_the_real_sampler_endpoint(tmp_path):
-    """The guard against the sampler's own endpoint (program_audio_http, strih-snv :8891), the one
-    place the verdict is served since the dev1 lease route was retired (issue 1404, 8.10.2026)."""
-    serve = tmp_path / "serve"
-    serve.mkdir()
-    payload = json.loads(_payload("MEASUREMENT", age=0.0))
-    payload["ts_utc"] = rsf.format_ts_utc(datetime.now(timezone.utc) - timedelta(seconds=3))
-    rsf.write_bytes_atomic(str(serve / rsf.PROGRAM_AUDIO_NAME), json.dumps(payload).encode())
-    server = pah.make_server("127.0.0.1", 0, str(serve))
-    t = threading.Thread(target=server.serve_forever, daemon=True)
-    t.start()
-    try:
-        url = f"http://127.0.0.1:{server.server_address[1]}/program-audio.json"
-        rc, line, m = _guard(url)
-        assert rc == 0, line
-        assert 2.5 <= float(m.group(4)) <= 6.0  # the server's age, not the file's 0.0
-        payload["ts_utc"] = rsf.format_ts_utc(datetime.now(timezone.utc) - timedelta(seconds=30))
-        rsf.write_bytes_atomic(str(serve / rsf.PROGRAM_AUDIO_NAME), json.dumps(payload).encode())
-        rc2, _line2, _m2 = _guard(url)
-        assert rc2 == 2  # a sampler that stopped writing reads stale, never fresh
-    finally:
-        server.shutdown()
-        server.server_close()
-        t.join(timeout=5)
 
 
 # ---------------------------------------------------------------------------------------------

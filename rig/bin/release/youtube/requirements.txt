@@ -1,0 +1,3 @@
+# what the judge of YouTube's video runs with (uv run --no-project --with-requirements)
+opencv-python-headless==4.13.0.92
+numpy==2.5.5

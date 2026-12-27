@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "scripts"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "bin", "release", "youtube"))
 import youtube_leg_verdict as v  # noqa: E402
 
 VOD = "vr2JmFSu8dc"
