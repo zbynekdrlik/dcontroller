@@ -136,7 +136,8 @@ class Vsw:
     def __init__(self, ports):
         self.ports, self.told, self.down = ports, [], False
         self.state = {"program": "moderatori", "preview": "bible", "measurementCode": False, "health": {"missed": 3},
-                      "ndi": {"crew": {"name": "interkom", "on": False}}, "recording": {"active": False}}
+                      "ndi": {"crew": {"name": "interkom", "on": False}}, "recording": {"active": False},
+                      "cg": {"presenter": {"state": "off", "fadeMs": 500}, "sp-program": {"state": "off", "fadeMs": 500}}}
         self.faults = {}   # (camera or "sound", counter) -> its count from now on
 
     def get(self, what):
@@ -171,6 +172,8 @@ class Vsw:
             self.state["measurementCode"] = body["active"]
         elif what == "ndi/crew":
             self.state["ndi"]["crew"]["on"] = body["on"]
+        elif what.startswith("cg/"):
+            self.state["cg"][what.removeprefix("cg/")]["state"] = "on" if body["on"] else "off"
         elif what == "recording":
             self.state["recording"] = {"active": True, "file": FILE} if body["active"] else {"active": False}
         else:
@@ -373,6 +376,7 @@ def left(ports):
     found = {"program": (s["program"], "moderatori"), "preview": (s["preview"], "bible"), "code": (s["measurementCode"], False),
              "crew": (s["ndi"]["crew"]["on"], False), "strih records": (s["recording"]["active"], False),
              "stream PC records": (obs["recording"], False), "marker": (obs["burn"], False), "filter": (obs["filter"], True),
+             "graphics": ([k for k, c in s["cg"].items() if c["state"] != "off"], []),
              "tones": ((ports.box / "run" / "rig-pilot-tones").exists(), False)}
     for what, (now, before) in found.items():
         if now != before:
