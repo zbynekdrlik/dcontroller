@@ -908,10 +908,13 @@ class RigTest:
     def _load_s(self) -> int:
         return self.minutes * 60 + LOAD_EXTRA_S
 
+    def _in_use_before_load(self) -> Step | None:
+        return self._stream_pc_free("load")[0]
+
     def load(self) -> tuple:
         """-> (Step, error): error = an event may be live, or the load's wrapper refused (rc 2: an input or a login
         missing)."""
-        step, _ = self._stream_pc_free("load")
+        step = self._in_use_before_load()
         if step is not None:
             return step, True
         b = self.boxes
@@ -1483,6 +1486,7 @@ def main(argv=None, ports: Ports | None = None) -> int:
     p.add_argument("--kind", choices=list(store.KINDS), default="test")
     p.add_argument("--minutes", type=int, default=10, help="how long a test grades under load; no other kind has any")
     p.add_argument("--inputs", help="what `cameras` puts back: a report's wrong_inputs (JSON)")
+    p.add_argument("--youtube", action="store_true", help="a release test that goes to YouTube's test stream too")
     p.add_argument("--readiness-url")
     p.add_argument("--out", help="the report file (default <$RIG_TEST_DIR or /var/lib/rig-test>/<id>.json)")
     p.add_argument("--id", help="the run's id (the rig server names it; default: a new one)")
@@ -1500,6 +1504,8 @@ def main(argv=None, ports: Ports | None = None) -> int:
         return _refused(a, now, f"unknown venue '{a.venue}' (known: {', '.join(venues) or 'none'})")
     if a.kind == "release" and (why := store.no_release(a.venue, venues[a.venue])):
         return _refused(a, now, why)
+    if a.youtube and a.kind != "release":
+        return _refused(a, now, "only a release test goes to YouTube")
     if a.kind == "test" and a.minutes not in MINUTES:
         return _refused(a, now, f"--minutes must be {MINUTES.start}..{MINUTES.stop - 1}")
     asked = None
@@ -1522,6 +1528,8 @@ def main(argv=None, ports: Ports | None = None) -> int:
     test = run_of(a.kind)(ports, run_id, a.venue, a.minutes, venues[a.venue], out, a.readiness_url)
     if asked is not None:
         test.asked = asked
+    if a.youtube:
+        test.youtube = test.report["youtube"] = True
     with contextlib.ExitStack() as held:
         try:
             held.enter_context(store.runner_lock(out))

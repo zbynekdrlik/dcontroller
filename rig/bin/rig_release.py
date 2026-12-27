@@ -2,8 +2,8 @@
 """dcontroller#259 -- the release test of a venue (`rig-test --kind release`): the painter's test picture and its marker go
 through every camera, the strih and the stream PC, both of them record, and every picture and every sample of the sound is
 judged from the recordings. It stands on the rig test (rig_test.py: the lease, readiness, TEST or EVENT, the event's load,
-the scene on the stream PC's OBS, the clean-up, the report) and adds the parts of release/. Without YouTube (step 3 of the
-design, #259).
+the scene on the stream PC's OBS, the clean-up, the report) and adds the parts of release/. With `--youtube` it goes to
+YouTube's test stream as well, and what a viewer gets there is judged too (release/broadcast.py).
 
 Its steps, each one entry of the report; `*` = the run goes on after a fault, which fails it all the same:
   mode          as the test reads it, and TEST it has to be: only then does the test camera paint. EVENT, or not read = error
@@ -14,11 +14,13 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   painter       the painter runs, plays its marker, says its run id, and its clock is this machine's
   set-up        the stream PC free (as before the test's load), its test scene on; its OBS puts its marker over the program,
                 vswitcher its code for measuring, the crew's NDI output is on, the first camera is on program; 45 s
+  YouTube       with --youtube: nothing but this test's sound is in the program, restreamer's session, OBS streams, the
+                broadcast is live, and 10 minutes of it before anything is recorded. Another sound ends the test at once
   load          the event's, with 4 phones at least
   tones *       two quiet tones under the marker, only while the test records (owner, 23.12.2026)
   cuts          the stream PC free again; both record; every camera is cut to for 60 s, in 2 rounds or
                 more and 300 s at least. An event that goes live, or somebody else's cut, ends it
-  clean-up      always, also after a stop, a lost lease or a dead step: the code, the marker, the recordings and the tones off,
+  clean-up      always, also after a stop, a lost lease or a dead step: the stream to YouTube, the code, the marker, the recordings and the tones off,
                 the scene, the load, the crew's output, the strih's program and preview as found, the lease. A program that
                 somebody else cut to stays, and is said
   load totals   as the test
@@ -27,6 +29,7 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   decode        both recordings copied here, paced, and decoded at the lowest priority; no room = error
   picture *     vstack's gates (release/judge.py)
   sound *       the tones in the stream PC's recording: no sample lost
+  video *       with --youtube: YouTube's video against the stream PC's recording, picture by picture and its sound
 
 The verdict is the test's: pass; fail = the rig; error = it could not be judged. What was decoded goes with a passed run,
 of the others the newest 3 stay (release/decode.py), each named in its report (`evidence`)."""
@@ -49,7 +52,7 @@ import rig_links_check  # noqa: E402
 import rig_test as rt  # noqa: E402
 import rig_test_store as store  # noqa: E402
 import vswitcher  # noqa: E402
-from release import box, cuts, decode, judge, painter, stream_obs, tones  # noqa: E402
+from release import box, broadcast, cuts, decode, judge, painter, stream_obs, tones  # noqa: E402
 
 STREAM_OBS = HERE / "release" / "stream_obs.py"
 TONES_JUDGE = HERE / "release" / "program_audio_tones.py"
@@ -63,12 +66,15 @@ FACTS_S, COPY_S = 300, 900      # a recording's hash read on its machine; its co
 DECODE_S, SOUND_S, MERGE_S = 3600, 600, 900  # both recordings at once: 28 minutes on this busy machine (26.12.2026)
 # what this test puts back beside rig_test's own, each part past its limit: vswitcher's four parts of at most 3, 2, 2 and 5
 # calls, three times each; the tones, the stream PC's recording and its marker, twice each
-OWN_CLEANUP_S = (3 * 12 * cuts.TIMEOUT_S + 8 * AGAIN_S + 2 * (SSH_S + rt.KILL_S) + 3 * AGAIN_S
-                 + sum(2 * (stream_obs.DEADLINE_S[do] + START_S + rt.KILL_S) for do in ("stop", "unburn")))
+OWN_CLEANUP_S = (3 * 12 * cuts.TIMEOUT_S + 8 * AGAIN_S + 4 * (SSH_S + rt.KILL_S) + 5 * AGAIN_S
+                 + sum(2 * (stream_obs.DEADLINE_S[do] + START_S + rt.KILL_S) for do in ("stop", "unburn", "quiet")))
 STOP_S = rt.STOP_S + int(OWN_CLEANUP_S)  # the unit's stop timeout (rig_test_routes.RELEASE_STOP_GRACE_S)
 # versions, painter, set-up, tones and what stands around the cuts, each past its limit
 WORK_S = 1300
 DECODING_S = 2 * (FACTS_S + COPY_S + SOUND_S + 3 * rt.KILL_S) + DECODE_S + MERGE_S + 2 * rt.KILL_S
+# until the broadcast is live and long enough so; its video made by YouTube and judged
+ON_AIR_S = broadcast.STARTING_S + broadcast.READY_S + broadcast.PREROLL_S + 3 * (SSH_S + rt.KILL_S)
+VIDEO_S = broadcast.VIDEO_S + SSH_S + broadcast.JUDGE_S + 2 * rt.KILL_S
 NOT_DONE = (*cuts.NOT_READ, box.NoAnswer)
 
 
@@ -76,12 +82,12 @@ def recorded_s(cameras: int) -> int:
     return len(cuts.plan([None] * cameras)) * cuts.SEGMENT_S
 
 
-def hold_s(cameras: int) -> int:
+def hold_s(cameras: int, youtube: bool = False) -> int:
     """The lease's declared hold: every step's own limit after the acquire."""
-    return recorded_s(cameras) + rt.HOLD_EXTRA_S + WORK_S + int(OWN_CLEANUP_S)
+    return recorded_s(cameras) + rt.HOLD_EXTRA_S + WORK_S + int(OWN_CLEANUP_S) + (ON_AIR_S if youtube else 0)
 
 
-MAX_S = hold_s(7) + DECODING_S  # the whole run at its longest, with every camera there is
+MAX_S = hold_s(7, True) + DECODING_S + VIDEO_S  # the whole run at its longest, with every camera there is
 
 
 class RigRelease(rt.RigTest):
@@ -105,6 +111,11 @@ class RigRelease(rt.RigTest):
         self.window = (0.0, 0.0)   # the recording's start and end, by time_ns in seconds
         self.losses, self.counts = [], {}
         self.files = {}            # {"strih": the file's name, "stream": its path}
+        self.youtube = False       # asked for with --youtube
+        self.began = 0.0           # when the stream PC's recording began
+        self.session = None        # restreamer's, from the moment it is asked for until it is told to end
+        self.sending, self.sent_since = "", None  # stream_obs.py's file; when OBS was asked to stream, None = not, or ended
+        self.sent = [0.0, 0.0]     # when its stream began and ended
 
     # -- before the rig ------------------------------------------------------------------------------------
     def prepare(self) -> rt.Step:
@@ -117,6 +128,8 @@ class RigRelease(rt.RigTest):
                            (Path(rt._secret_file(login)), f"the login {login} in this account's secret store")):
             if not self.ports.is_file(str(path)):
                 wrong.append(f"missing: {what} ({path})")
+        if self.youtube and not self.ports.which("uv"):
+            wrong.append("missing: uv, which fetches YouTube's video and runs its judge")
         if not self.ports.python_has("numpy"):
             wrong.append("missing: the Python module numpy, which judges the recorded sound")
         try:
@@ -250,6 +263,66 @@ class RigRelease(rt.RigTest):
             self.need(busy, error=True)
         return notes
 
+    # -- to YouTube --------------------------------------------------------------------------------------------
+    def _restreamer(self, script: str) -> str:
+        """SCRIPT's answer on the stream PC, where restreamer's session answers."""
+        return box.ask(self._run, box.on(*self._recorder("stream"), script), SSH_S)
+
+    def _on_air(self) -> None:
+        """The program goes to YouTube's test stream, and has done so for a while before anything is recorded."""
+        self._alone("YouTube")
+        self.session = broadcast.Session(self._restreamer)
+        with self._step("YouTube", rt.RESTREAMER):
+            until = self.ports.monotonic() + broadcast.STARTING_S
+            while not self.session.start(f"dcontroller rig-test {self.id}", f"dcontroller release test {self.id}"):
+                if self.ports.monotonic() >= until:
+                    raise box.NoAnswer(f"it still starts itself after {broadcast.STARTING_S} s")
+                self._wait(broadcast.POLL_S, "YouTube")
+        self.sending, self.sent_since = os.path.join(self.work, "stream-sent"), self.ports.monotonic()
+        with self._step("YouTube", rt.OBS_NAME):
+            self.sent[0] = self._stream("send", "--state", self.sending)["at"]
+        until, t0 = self.ports.monotonic() + broadcast.READY_S, self.ports.monotonic()
+        while not self._session_is("ready"):
+            if self.ports.monotonic() >= until:
+                self.need(rt.Step("YouTube", False, [f"the broadcast is not live after {broadcast.READY_S} s"]), error=True)
+            self._wait(broadcast.POLL_S, "YouTube")
+        live = self.ports.monotonic() - t0
+        self._wait(broadcast.PREROLL_S, "YouTube")
+        self.add(rt.Step("YouTube", True, [f"the broadcast was live after {live:.0f} s, and for {broadcast.PREROLL_S // 60} min "
+                                           "before the recording"]))
+
+    def _in_use_before_load(self) -> rt.Step | None:
+        """While its OBS streams for this test, whether an event is live is asked all the time (_still_ours)."""
+        return None if self.sent_since is not None else super()._in_use_before_load()
+
+    def _session_is(self, want: str, step: str = "YouTube") -> dict | None:
+        with self._step(step, rt.RESTREAMER):
+            return self._again(lambda: self.session.reached(want))
+
+    def _alone(self, step: str) -> None:
+        """Nothing but this test's own sound is in the program that YouTube gets, or the test ends."""
+        with self._step(step, "the sound of the program"):
+            try:
+                r = self._run(broadcast.guard(sys.executable, self.boxes["stream"]), broadcast.GUARD_S)
+            except subprocess.TimeoutExpired as exc:
+                raise box.NoAnswer(f"not known in {broadcast.GUARD_S} s, and it goes to YouTube") from exc
+            if r.rc:
+                raise box.NoAnswer(f"not this test's alone, and it goes to YouTube: {' '.join((r.out or r.err).split())[-300:]}")
+
+    def _off_air(self) -> str:
+        """The stream of this test ended -> what is said."""
+        ran = self.ports.monotonic() - self.sent_since
+        found = self._stream("quiet", "--state", self.sending, "--ran", f"{ran:.1f}")
+        self.sent_since, self.sent[1] = None, found["at"]
+        return found["said"]
+
+    def _session_ended(self) -> str:
+        if self.session.id is None:
+            return "no broadcast was made"
+        said = self.session.stop()
+        self.session.told = True
+        return said
+
     def _wait(self, secs: float, step: str) -> None:
         """SECS of STEP while the rig stays this test's: a lost lease, an event live or somebody's cut on the strih end it.
         One of them that does not answer is asked again."""
@@ -265,6 +338,8 @@ class RigRelease(rt.RigTest):
     def _still_ours(self, step: str) -> None:
         if self._event_live()[0] is True:
             self.need(rt.Step(step, False, [f"{rt.RESTREAMER}: an event went live: the test ends"]), error=True)
+        if self.sent_since is not None:
+            self._alone(step)
         try:
             now = self.strih.state()
         except cuts.NOT_READ as exc:
@@ -295,7 +370,8 @@ class RigRelease(rt.RigTest):
                                                   f"{cam} plays its two tones, for {secs} s at most"]))
 
     def _cuts(self) -> None:
-        notes = self._free("cuts")
+        # its OBS streams for this test then; one that records already refuses the recording by itself
+        notes = [] if self.youtube else self._free("cuts")
         self._read_losses()
         with self._step("cuts", STRIH):
             self.counts["before"] = self._counts()
@@ -323,7 +399,7 @@ class RigRelease(rt.RigTest):
         self.window = (self.ports.time_ns() / 1e9, 0.0)
         self.asked, self.recording_since = os.path.join(self.work, "stream-recording"), self.ports.monotonic()
         with self._step("cuts", rt.OBS_NAME):
-            self._stream("record", "--state", self.asked)
+            self.began = self._stream("record", "--state", self.asked)["at"]
         with self._step("cuts", STRIH):
             self.strih.record()
         self._wait(cuts.LEAD_S, "cuts")
@@ -345,6 +421,13 @@ class RigRelease(rt.RigTest):
             if gone := self._again(self.strih.stop_recording):
                 raise cuts.NotDone(gone)
         self.window = (self.window[0], self.ports.time_ns() / 1e9)
+        if self.youtube:
+            with self._step("cuts", rt.OBS_NAME):
+                said = self._again(self._off_air, 2)
+                if self.sent[1] is None:
+                    raise box.NoAnswer(f"{said}: the stream to YouTube ended by itself")
+            with self._step("cuts", rt.RESTREAMER):
+                self._again(self._session_ended)
         with self._step("cuts", self.test_camera):
             (self.dir / "tones.csv").write_text(self._tones_off(), encoding="utf-8")
             markers = self._again(lambda: self._camera(painter.markers_script(self._secs())), 2)
@@ -430,6 +513,12 @@ class RigRelease(rt.RigTest):
         its monitors watch, and the program goes back last. Each part is made sure of by itself, so a lost lease does not
         stop them: what somebody else has done meanwhile is told by the recording's file or age and by the program."""
         first, last, vs, cam = [], [], self.strih, self.test_camera
+        if self.sent_since is not None:
+            first.append(("the stream to YouTube", lambda: self._back(
+                rt.OBS_NAME, self._off_air, "it may still stream to YouTube", 2)))
+        if self.session is not None and not self.session.told:
+            first.append(("YouTube's broadcast", lambda: self._back(
+                rt.RESTREAMER, self._session_ended, "the broadcast on YouTube may still be open", 2)))
         if vs is not None and "code" in vs.lit:
             first.append(("the code for measuring", lambda: self._back(
                 STRIH, lambda: self._lit_off("code"), f"{cuts.WORDS['code']} may still be over the program")))
@@ -468,13 +557,37 @@ class RigRelease(rt.RigTest):
             verdict, heard = self._decode(lines)
         except NOT_DONE as exc:
             self.need(rt.Step("decode", False, lines + [_why(exc)]), error=True)
-        self.add(rt.Step("decode", True, lines))
+        self.add(rt.Step("decode", True, lines + ([] if self.youtube else [judge.NO_YOUTUBE])))
         self._go_on(rt.Step("picture", *judge.picture(verdict, cuts.windows(self.made, self.ended_ns))))
         ok, said = tones.judged(heard, self._secs())
         dry = tones.ran_dry((self.dir / "tones.csv").read_text(encoding="utf-8"))
         if dry:
             said.append(f"{self.test_camera}'s own sound card stood still {dry} times: such a gap is not the way's")
         self._go_on(rt.Step("sound", ok, said))
+        if self.youtube:
+            self._viewed()
+
+    def _viewed(self) -> None:
+        """What a viewer of the broadcast gets: YouTube's video of it, against what was sent."""
+        copies, out = self.dir / "copies", self.dir / "copies" / "youtube"
+        until = self.ports.monotonic() + broadcast.VIDEO_S
+        while (done := self._session_is("done", "video")) is None:
+            if self.ports.monotonic() >= until:
+                self.need(rt.Step("video", False, [f"YouTube made no video of it in {broadcast.VIDEO_S // 60} min"]), error=True)
+            self.ports.sleep(broadcast.POLL_S)
+        lines, schedule, found = [], cuts.windows(self.made, self.ended_ns), out / "youtube-leg-verdict.json"
+        with self._step("video", "YouTube's video"):
+            video = done.get("vod_id") or done.get("broadcast_id")
+            if not video:
+                raise box.NoAnswer("restreamer does not say which one it is")
+            self._made("YouTube's video", broadcast.judge(
+                str(video), self.sent_copy, self.began, self.dir / "markers.csv", self.probe / "recording-verdict", schedule,
+                self.sent, out), broadcast.JUDGE_S, lines, found, ends=(0, 1, 2))
+            result = json.loads(found.read_text(encoding="utf-8"))
+        (self.dir / "youtube.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        decode.forget(copies)
+        ok, said = broadcast.judged(result, len(schedule))
+        self._go_on(rt.Step("video", ok, said + lines))
 
     def _decode(self, lines: list) -> tuple:
         """-> (vstack's verdict, what the judge of the tones says); LINES are filled as it goes."""
@@ -496,10 +609,15 @@ class RigRelease(rt.RigTest):
             heard = ""
             lines.append(f"its sound: not judged in {SOUND_S} s")
         (self.dir / "sound.json").write_text(heard, encoding="utf-8")
-        decode.forget(copies)
+        if self.youtube:  # YouTube's video is judged against it
+            self.sent_copy = here["stream"]
+            here["strih"].unlink()
+            raw.unlink()
+        else:
+            decode.forget(copies)
         self._made("the verdict", decode.merge(
             program, parts["strih"], parts["stream"], self.painter_id, schedule, self.dir / "pictures", verdict, cuts.RECORDED_MIN_S,
-            self.facts["release"]["av_expected_ms"]), MERGE_S, lines, verdict, judged=True)
+            self.facts["release"]["av_expected_ms"]), MERGE_S, lines, verdict, ends=(0, 1))
         return json.loads(verdict.read_text(encoding="utf-8")), heard
 
     def _copied(self, copies: Path, lines: list) -> dict:
@@ -536,16 +654,17 @@ class RigRelease(rt.RigTest):
             with rt._shielded():  # their children are told to end, none is left behind
                 pool.shutdown(wait=True)
 
-    def _made(self, what: str, cmd: list, limit: float, lines: list, out: Path, judged: bool = False,
+    def _made(self, what: str, cmd: list, limit: float, lines: list, out: Path, ends: tuple = (0,),
               end: threading.Event | None = None) -> None:
-        """CMD makes OUT, its words go beside it. JUDGED: a verdict that did not pass ends with 1 and is there all the same."""
+        """CMD makes OUT, its words go beside it. ENDS: how it may end; a verdict that did not pass ends with 1 and is there
+        all the same."""
         t0 = self.ports.monotonic()
         try:
             r = self._run(cmd, limit, end)
         except subprocess.TimeoutExpired as exc:
             raise box.NoAnswer(f"{what}: not decoded in {limit:g} s") from exc
         (self.dir / f"{out.stem}.log").write_text(r.out + r.err, encoding="utf-8")
-        if not (r.rc == 0 or (judged and r.rc == 1)) or not out.is_file():
+        if r.rc not in ends or not out.is_file():
             raise box.NoAnswer(" / ".join([f"{what}: not decoded (rc {r.rc})"] + rt._tail(r.err or r.out, 3)))
         lines.append(f"{what}: {self.ports.monotonic() - t0:.0f} s")
 
@@ -556,8 +675,9 @@ class RigRelease(rt.RigTest):
         if not mode.ok:
             raise rt.Failed(mode, error=self.test_camera is None)
         cams = self.boxes["cameras"]
-        self._take_lease(rt.Lease(self.ports, self.id, self.venue, self.facts["lease"], hold_s(len(cams)),
-                                  f"dcontroller release test of {self.venue}: {recorded_s(len(cams)) // 60} min recorded (#259)",
+        self._take_lease(rt.Lease(self.ports, self.id, self.venue, self.facts["lease"], hold_s(len(cams), self.youtube),
+                                  f"dcontroller release test of {self.venue}: {recorded_s(len(cams)) // 60} min recorded"
+                                  f"{', to YouTube too' if self.youtube else ''} (#259)",
                                   "rig-release"))
         self._ready()
         if away := self._without_load():
@@ -565,6 +685,8 @@ class RigRelease(rt.RigTest):
         self._versions()
         self._painter()
         self._set_up()
+        if self.youtube:
+            self._on_air()
         self._loaded()
         self._tones()
         self._cuts()

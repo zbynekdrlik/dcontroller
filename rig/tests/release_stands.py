@@ -41,7 +41,14 @@ BOX = {
 q="$BOX/run/rig-pilot-tones"; l="$q.csv"
 if [ -e "$q" ]; then grep -q "^on," "$l" || { [ -e "$BOX/no-tones" ] || echo "on,1,0,for $(cat "$q") s" >> "$l"; }
 elif grep -q "^on," "$l"; then printf 'underrun,2,48,\\noff,3,0,\\n' >> "$l"; fi''',
+    # restreamer's session on the stream PC: the token comes on stdin alone, `session` is what it answers, one line a request
+    "curl": '''read -r head; [ "$head" = 'header = "Authorization: Bearer s3cr3t-token"' ] || { echo "no token" >&2; exit 9; }
+case "$*" in *s3cr3t*) echo "the token is in the arguments" >&2; exit 9;; esac
+echo "$*" >> "$BOX/asked"; n=$(wc -l < "$BOX/asked"); line=$(sed -n "${n}p" "$BOX/session"); [ -n "$line" ] || line=$(tail -n 1 "$BOX/session")
+echo "${line#* }"; echo "${line%% *}"''',
 }
+SESSION = ('201 {"session_id": "s-1", "broadcast_id": "b-1"}', '200 {"state": "starting"}', '200 {"state": "ready"}', '202 {}',
+           '200 {"state": "processing"}', '200 {"state": "done", "vod_id": "-video1"}')
 
 # this machine beside a box of the venue: its clock, and the ssh that takes its time to log in and for each way
 HERE = {
@@ -85,6 +92,12 @@ def _rpc(ws, rtype, rdata=None, ignore_err=False, timeout_s=None):
     elif rtype == "GetRecordStatus":
         s["bytes"] += s["grows"] if s["recording"] else 0
         answer = {"outputActive": s["recording"], "outputBytes": s["bytes"], "outputDuration": s["duration_ms"]}
+    elif rtype == "GetStreamStatus":
+        answer = {"outputActive": s["streaming"], "outputDuration": s["stream_ms"]}
+    elif rtype == "GetStreamServiceSettings":
+        answer = {"streamServiceType": "rtmp_custom", "streamServiceSettings": {"server": s["server"], "key": "k3y"}}
+    elif rtype in ("StartStream", "StopStream"):
+        s["streaming"] = rtype == "StartStream"
     elif rtype == "StartRecord":
         s["recording"] = True
     elif rtype == "StopRecord":
@@ -206,6 +219,13 @@ class ReleasePorts(FakePorts):
         self.stream_file = self.box / "rec" / "2026-12-27 08-59-58.mp4"
         self.stream_file.write_bytes(b"stream" * 1000)
         self.stream_state = tmp / "stream-obs.json"
+        (self.box / "home" / ".config" / "restreamer" / "av-gate").mkdir(parents=True)
+        (self.box / "home" / ".config" / "restreamer" / "av-gate" / "api-token").write_text("s3cr3t-token\n")
+        self.session(*SESSION)
+        self.heard = (0, "program-audio verdict=MEASUREMENT rms=-23.3")  # what the guard of the sent sound says
+        self.watched = {"overall": "PASS", "reasons": [], "windows": None}  # the judge of YouTube's video; None = a good one each
+        self.streamed_at = None
+        self.stream(streaming=False, stream_ms=0, server="rtmp://127.0.0.1:1234/live")
         self.stream(inputs=["JXS PGM src"], filter=True, burn=False, recording=False, grows=9, bytes=0, duration_ms=0,
                     path=str(self.stream_file), down=False, asked=[])
         monkeypatch.setenv("FAKE_STREAM", str(self.stream_state))
@@ -229,6 +249,14 @@ class ReleasePorts(FakePorts):
     def stream(self, **kw):
         s = json.loads(self.stream_state.read_text()) if self.stream_state.exists() else {}
         self.stream_state.write_text(json.dumps({**s, **kw}))
+
+    def session(self, *answers):
+        (self.box / "session").write_text("".join(f"{a}\n" for a in answers))
+
+    def asked(self):
+        """What restreamer was asked: [(method, path of the session)]."""
+        path = self.box / "asked"
+        return [(ln.split("-X ")[1].split()[0], ln.split("/av-gate/session")[1]) for ln in path.read_text().splitlines()] if path.exists() else []
 
     def decoder(self, fails=(), verdict=()):
         self.plan.write_text(json.dumps({"fails": list(fails), "verdict": [list(v) for v in verdict]}))
@@ -304,10 +332,22 @@ class ReleasePorts(FakePorts):
             self.calls.append((f"obs-{do}", cmd))
             if do == "stop" and self.recorded_at is not None:
                 self.stream(duration_ms=(self.clock - self.recorded_at) * 1000)
+            if do == "quiet" and self.streamed_at is not None:
+                self.stream(stream_ms=(self.clock - self.streamed_at) * 1000)
             r = rt.Ports.run(self, cmd, env, timeout, abort)
             if do == "record" and self.obs_now()["recording"]:
                 self.recorded_at = self.clock
+            if do == "send" and self.obs_now()["streaming"]:
+                self.streamed_at = self.clock
+            if r.rc == 0 and json.loads(r.out)["at"] is not None:  # by this file's clock
+                r = rt.Result(0, json.dumps(dict(json.loads(r.out), at=self.time_ns() / 1e9)), r.err)
             return r
+        if str(rr.broadcast.GUARD) in cmd:
+            assert cmd[-2:] == ["--url", f"http://{STREAM}:8891/program-audio.json"], cmd
+            self.calls.append(("guard", cmd))
+            return rt.Result(self.heard[0], self.heard[1] + "\n", "")
+        if "uv" in cmd:
+            return self.viewer(cmd)
         if "ffmpeg" in cmd:
             assert Path(cmd[cmd.index("-i") + 1]).read_bytes().startswith(b"stream")
             write_raw(cmd[-1], self.sound)
@@ -321,6 +361,19 @@ class ReleasePorts(FakePorts):
                 return rt.Result(r.rc, json.dumps(dict(doc, channels=[dict(c, seconds=self.heard_s) for c in doc["channels"]])), r.err)
             return r
         return super().run(cmd, env, timeout, abort)
+
+    def viewer(self, cmd):
+        """The judge of YouTube's video, by its shape."""
+        self.calls.append(("viewer", cmd))
+        assert Path(cmd[cmd.index("--recording") + 1].rsplit("@", 1)[0]).read_bytes().startswith(b"stream")
+        names = [cmd[i + 1].split(":")[0] for i, c in enumerate(cmd) if c == "--windows"]
+        rows = [{"name": n, "dupskip": {"dup": 0, "skip": 0}, "audio": {"lag_jumps": 0, "low_corr": 0, "silent": 0},
+                 "av": {"delta_ms": 12.0}} for n in names]
+        out = Path(cmd[cmd.index("--out") + 1])
+        out.mkdir(parents=True, exist_ok=True)
+        result = dict(self.watched, windows=rows if self.watched["windows"] is None else self.watched["windows"])
+        (out / "youtube-leg-verdict.json").write_text(json.dumps(result))
+        return rt.Result({"PASS": 0, "FAIL": 1}.get(result["overall"], 2), "", "")
 
     def ssh(self, cmd, timeout):
         i, talks = cmd.index("sshpass"), painter.CLOCK_HERE in cmd
@@ -359,10 +412,10 @@ class ReleasePorts(FakePorts):
         return self.room
 
 
-def release(ports, tmp, **kw):
+def release(ports, tmp, *more):
     """One run as the unit starts it -> (exit code, report)."""
     out = tmp / "report.json"
-    rc = rt.main(["--venue", "pp", "--kind", "release", "--out", str(out), "--id", "pp-test-1"], ports=ports)
+    rc = rt.main(["--venue", "pp", "--kind", "release", *more, "--out", str(out), "--id", "pp-test-1"], ports=ports)
     return rc, json.loads(out.read_text())
 
 
@@ -375,7 +428,7 @@ def left(ports):
     s, obs, wrong = ports.vsw.state, ports.obs_now(), {}
     found = {"program": (s["program"], "moderatori"), "preview": (s["preview"], "bible"), "code": (s["measurementCode"], False),
              "crew": (s["ndi"]["crew"]["on"], False), "strih records": (s["recording"]["active"], False),
-             "stream PC records": (obs["recording"], False), "marker": (obs["burn"], False), "filter": (obs["filter"], True),
+             "stream PC records": (obs["recording"], False), "stream PC streams": (obs["streaming"], False), "marker": (obs["burn"], False), "filter": (obs["filter"], True),
              "graphics": ([k for k, c in s["cg"].items() if c["state"] != "off"], []),
              "tones": ((ports.box / "run" / "rig-pilot-tones").exists(), False)}
     for what, (now, before) in found.items():

@@ -116,8 +116,8 @@ def test_the_report_names_every_version_and_what_it_does_not_measure(ports, tmp_
     _, report = release(ports, tmp_path)
     assert "strih: dsync 1.35.29, intercom-hub 2.0.4, vswitcher 1.7.0" in lines(report, "versions")
     assert "cam4: dsync 1.35.29, vcapture 2.4.0" in lines(report, "versions")
-    assert lines(report, "picture")[-1] == \
-        "not measured by this test: the video on YouTube, the colours, the pictures on the imag screens"
+    assert lines(report, "picture")[-1] == "not measured by this test: the colours, the pictures on the imag screens"
+    assert lines(report, "decode")[-1] == "not measured by this run: the video on YouTube"
 
 
 def test_the_crews_output_that_was_on_stays_and_the_codes_a_dead_test_left_go(ports, tmp_path):

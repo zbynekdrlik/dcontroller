@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dcontroller#259 -- the stream PC's OBS in the release test: its marker over the program that comes from the strih, and
-its recording (rig_release.py runs this as a command of its own, as rig_test.py runs obs_outputs.py).
+its recording and what it sends to restreamer (rig_release.py runs this as a command of its own, as rig_test.py runs obs_outputs.py).
 
     stream_obs.py burn   --venue snv --state FILE    the marker on; FILE keeps what was found, written before the change
     stream_obs.py unburn --venue snv --state FILE    the marker off, also when it was on: only a test that died leaves it there;
@@ -8,12 +8,15 @@ its recording (rig_release.py runs this as a command of its own, as rig_test.py 
     stream_obs.py record --venue snv --state FILE    records, and the file grows; FILE is written right before it is asked for
     stream_obs.py stop   --venue snv --state FILE --ran SECONDS   stops the recording that began SECONDS ago; another one, or
                                                      one without FILE, is somebody else's
+    stream_obs.py send   --venue snv --state FILE    streams to restreamer, on that PC alone; a stream that runs already is somebody else's
+    stream_obs.py quiet  --venue snv --state FILE --ran SECONDS   ends the stream that began SECONDS ago, as `stop` does
 
 The marker is a number and a time in the lower right corner of each picture that OBS makes (its source's own setting
 `genlock_burn`, drawn by a filter that stands on the source all the time): vstack finds a picture lost on the way or in
 OBS by it. The scene is obs_scene.py's, OBS and its guard (`PRO` is never selected) are the helper bundle's.
 
-stdout: one JSON object {"said": words, "path": the finished recording's file or null}. Exit: 0 done, or as found
+stdout: one JSON object {"said": words, "path": the finished recording's file or null, "at": when the recording or the stream
+began, or the stream ended, in seconds of this machine's clock, or null}. Exit: 0 done, or as found
 already; 1 not done, or not known; 2 refused or OBS not read, nothing changed (why on stderr, no JSON), or usage."""
 from __future__ import annotations
 
@@ -32,8 +35,10 @@ import rig_links_check  # noqa: E402
 
 PROGRAM = "JXS PGM src"  # the strih's program on every stream PC, by mediabox's name (rig_links_check grades it by the same)
 FILTER = "DistroAV QR Burn (latency probe)"
-DEADLINE_S = {"burn": 20.0, "unburn": 20.0, "record": 25.0, "stop": 80.0}  # a recording closes its file first
+DEADLINE_S = {"burn": 20.0, "unburn": 20.0, "record": 25.0, "stop": 80.0, "send": 30.0, "quiet": 40.0}  # a recording closes its file first
 GROWS_S = 10.0
+SENDS_S = 20.0
+RESTREAMER = ("rtmp://127.0.0.1:", "rtmp://localhost:")
 READ_EVERY_S = 0.5
 OURS_S = 20.0  # how far the recording's own time may be from SECONDS: two starts of this command on a busy machine
 
@@ -95,7 +100,7 @@ def unburn(obs: Obs, state: Path) -> str:
     return "the marker is off" + (" (it was on before the test)" if _on(found) == "on" else " as before the test")
 
 
-def record(obs: Obs, state: Path) -> str:
+def record(obs: Obs, state: Path) -> tuple:
     if obs.ask("GetRecordStatus")["outputActive"]:
         raise Refused("OBS records already")
     state.touch()
@@ -107,8 +112,44 @@ def record(obs: Obs, state: Path) -> str:
         if now["outputActive"]:
             sizes.append(now["outputBytes"])
             if sizes[-1] > sizes[0]:
-                return "OBS records"
+                return "OBS records", time.time() - now["outputDuration"] / 1000
     raise NotDone(f"OBS was asked to record, its file does not grow in {GROWS_S:g} s")
+
+
+def _ours(what: str, status: dict, ran: float) -> None:
+    took = status["outputDuration"] / 1000
+    if abs(took - ran) > OURS_S:
+        raise NotDone(f"OBS {what} for {took:.0f} s, not since this test asked for it {ran:.0f} s ago: left on, check who started it")
+
+
+def send(obs: Obs, state: Path) -> tuple:
+    if obs.ask("GetStreamStatus")["outputActive"]:
+        raise Refused("OBS streams already")
+    to = str(obs.ask("GetStreamServiceSettings").get("streamServiceSettings", {}).get("server"))
+    if not to.startswith(RESTREAMER):  # the key beside it is never said
+        raise Refused("OBS does not stream to restreamer on its own PC: nothing is sent")
+    state.touch()
+    obs.ask("StartStream")
+    until = time.monotonic() + SENDS_S
+    while time.monotonic() < until:
+        now = obs.ask("GetStreamStatus")
+        if now["outputActive"]:
+            return "OBS streams to restreamer", time.time() - now["outputDuration"] / 1000
+        time.sleep(READ_EVERY_S)
+    raise NotDone(f"OBS was asked to stream and does not in {SENDS_S:g} s")
+
+
+def quiet(obs: Obs, state: Path, ran: float) -> tuple:
+    if not state.exists():
+        return "OBS was not asked to stream", None
+    now = obs.ask("GetStreamStatus")
+    if not now["outputActive"]:
+        return "OBS did not stream any more", None
+    _ours("streams", now, ran)
+    obs.ask("StopStream")
+    while obs.ask("GetStreamStatus")["outputActive"]:  # until the deadline
+        time.sleep(READ_EVERY_S)
+    return "the stream is ended", time.time()
 
 
 def stop(obs: Obs, state: Path, ran: float) -> tuple:
@@ -117,9 +158,7 @@ def stop(obs: Obs, state: Path, ran: float) -> tuple:
     now = obs.ask("GetRecordStatus")
     if not now["outputActive"]:
         return "OBS did not record any more", None
-    took = now["outputDuration"] / 1000
-    if abs(took - ran) > OURS_S:
-        raise NotDone(f"OBS records for {took:.0f} s, not since this test asked for it {ran:.0f} s ago: left on, check who started it")
+    _ours("records", now, ran)
     path = obs.ask("StopRecord").get("outputPath")
     while obs.ask("GetRecordStatus")["outputActive"]:  # until the deadline
         time.sleep(READ_EVERY_S)
@@ -134,7 +173,8 @@ def parse(text: str) -> dict | None:
         found = json.loads(text)
     except ValueError:
         return None
-    ok = isinstance(found, dict) and isinstance(found.get("said"), str) and isinstance(found.get("path", 0), (str, type(None)))
+    ok = (isinstance(found, dict) and isinstance(found.get("said"), str) and isinstance(found.get("path", 0), (str, type(None)))
+          and isinstance(found.get("at", ""), (float, int, type(None))))
     return found if ok else None
 
 
@@ -145,16 +185,20 @@ def main(argv=None) -> int:
     p.add_argument("--state", type=Path, required=True)
     p.add_argument("--ran", type=float)
     a = p.parse_args(argv)
-    if a.do == "stop" and a.ran is None:
-        p.error("stop needs --ran")
-    obs, path = None, None
+    if a.do in ("stop", "quiet") and a.ran is None:
+        p.error(f"{a.do} needs --ran")
+    obs, path, at = None, None, None
     try:
         with obs_outputs.limited(DEADLINE_S[a.do]):
             obs = Obs(rig_links_check.venue(a.venue)["stream"])
             if a.do == "stop":
                 said, path = stop(obs, a.state, a.ran)
+            elif a.do == "quiet":
+                said, at = quiet(obs, a.state, a.ran)
+            elif a.do in ("record", "send"):
+                said, at = {"record": record, "send": send}[a.do](obs, a.state)
             else:
-                said = {"burn": burn, "unburn": unburn, "record": record}[a.do](obs, a.state)
+                said = {"burn": burn, "unburn": unburn}[a.do](obs, a.state)
     except Refused as exc:
         print(f"stream-obs: {exc}", file=sys.stderr)
         return 2
@@ -163,9 +207,9 @@ def main(argv=None) -> int:
         if obs is None:
             print(f"stream-obs: OBS of venue {a.venue} could not be read: {said}", file=sys.stderr)
             return 2
-        print(json.dumps({"said": said, "path": None}))
+        print(json.dumps({"said": said, "path": None, "at": None}))
         return 1
-    print(json.dumps({"said": said, "path": path}))
+    print(json.dumps({"said": said, "path": path, "at": at}))
     return 0
 
 
