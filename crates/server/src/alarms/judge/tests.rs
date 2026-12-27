@@ -156,6 +156,7 @@ fn unstored() -> Reads {
             ..api::VideoReport::default()
         },
         losses: Some(std::collections::HashMap::new()),
+        receives: vec![receiver("stream-snv-obs", 0, 0), receiver("dsg", 4, 200)],
         list_host: Some(STRIH.into()),
         clocks: api::Clocks {
             nodes: ["dsg", "strih-snv-obs", "stream-snv-obs", "mbc-snv", "amp"]
@@ -187,6 +188,59 @@ fn unstored() -> Reads {
         .map(|(n, a)| (n.to_owned(), a.to_owned()))
         .into(),
     }
+}
+
+/// A dstack device with `gaps` in its last five minutes, the newest `ago` s
+/// before its read.
+fn receiver(device: &str, gaps: u64, ago: u64) -> api::losses::LossNode {
+    let read = 1_797_000_000_000;
+    api::losses::LossNode {
+        device: device.into(),
+        read_unix_ms: read,
+        rx: api::losses::RxLosses {
+            last_lost_unix_ms: (gaps > 0).then(|| read - ago * 1000),
+            ..api::losses::RxLosses::default()
+        },
+        recent: Some(api::losses::Recent {
+            secs: 300,
+            packets: 26_000_000,
+            gaps,
+            lost_frames: 4 * gaps,
+        }),
+        ..api::losses::LossNode::default()
+    }
+}
+
+/// SNV, 27.12.2026: 4 % of what `iem-snv` received never came for an hour,
+/// and no alarm could start.
+#[test]
+fn a_device_that_loses_what_it_receives_is_an_alarm_while_it_does() {
+    let with = |n| {
+        let mut r = well();
+        r.receives = vec![n];
+        r.dante.devices.devices.push(api::Device {
+            name: "iem-snv".into(),
+            ..api::Device::default()
+        });
+        judge(&[], &r, &[]).remove("losing:iem-snv")
+    };
+    let Some(Verdict::Wrong(w)) = with(receiver("iem-snv", 1_104_000, 0)) else {
+        panic!("no alarm");
+    };
+    assert_eq!(
+        w.words,
+        "iem-snv loses what it receives: 1104000 dropouts in 5 min"
+    );
+    // What it lost before (the production has just begun), a gap now and
+    // then, and amber: no alarm.
+    for (gaps, ago) in [(1_104_000, 31), (5, 0), (14, 0), (0, 0)] {
+        let v = with(receiver("iem-snv", gaps, ago));
+        assert!(matches!(v, Some(Verdict::Over(_))), "{gaps} {ago}");
+    }
+    // Read once since it started: nobody can tell.
+    let mut one = receiver("iem-snv", 9, 0);
+    one.recent = None;
+    assert!(with(one).is_none());
 }
 
 /// The mDNS hub (#307) of the PC `name` at `host`, its Dante address
@@ -1582,6 +1636,11 @@ fn faults() -> Vec<Fault> {
             vec!["event:mixer".into()],
         ),
         (
+            "stream's sound card loses what it receives",
+            |r| r.receives = vec![receiver("stream-snv-obs", 900, 1)],
+            vec!["losing:stream-snv-obs".into()],
+        ),
+        (
             "strih's mDNS hub dead",
             |r| {
                 let id = format!("{STRIH}:8712");
@@ -1799,6 +1858,7 @@ fn an_open_alarm_whose_thing_is_gone_is_over_and_says_so() {
         ("silent:strih-old", Some("no longer in the video node list")),
         ("capture:cam9", Some("no longer in the video node list")),
         ("clock:old-amp", Some("no longer on the network")),
+        ("losing:old-amp", Some("no longer on the network")),
         ("clock-service:10.0.0.9:8898", Some("no longer asked")),
         ("mdns-hub:10.0.0.9:8712", Some("no longer asked")),
         ("a:word of a newer version", None),

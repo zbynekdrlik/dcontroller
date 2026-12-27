@@ -318,6 +318,7 @@ impl Judge {
                     dante: listed,
                     video,
                     losses,
+                    receives: crate::losses::snapshot(&s.losses, now).nodes,
                     list_host: s.alarms.list_host.clone(),
                     clocks: api::Clocks {
                         services: dsync::snapshot(&s.dsync, now),
