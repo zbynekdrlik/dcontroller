@@ -13,7 +13,8 @@ rig test"):
                       carry them (a release test's length follows from its cuts); "release" at a venue that has none;
                       "cameras" without `inputs`, the `wrong_inputs` of a report as the operator confirmed them
        401 {error}    no or a wrong bearer token, or no usable token file (every start is refused then)
-       409 {error}    a run of that venue, whatever its kind, goes on
+       409 {error}    a run of that venue, whatever its kind, goes on; a release test that has put the rig back and only
+                      decodes is in the way of another release test alone
        503 {error}    the report dir cannot be used, or the unit could not be started
   GET /rig-test.json  {running: [{id, venue, kind, minutes, started}], runs: [report, ...],
                        leases: {venue: {holders: [holder, ...]}}}
@@ -130,6 +131,12 @@ def unit_running(name: str) -> bool:
         print(f"rig-test routes: systemctl rc {r.returncode} for {name}: read as running", file=sys.stderr)
         return True
     return r.stdout.strip() in RUNNING_STATES
+
+
+def _only_decodes(report: dict) -> bool:
+    """A release test whose clean-up is done: the rig is back and its lease let go."""
+    return store.kind_of(report) == "release" and any(
+        isinstance(s, dict) and s.get("step") == "clean-up" for s in report.get("steps") or [])
 
 
 def _holders_of(atoms: list, holders: list) -> list:
@@ -278,7 +285,8 @@ class Routes:
         except store.StoreError as exc:
             return rlw.Reply(503, {"error": str(exc)})
         for report in store.read_reports(self.report_dir):
-            if report.get("venue") == venue and self._view(report)[1]:
+            in_the_way = report.get("venue") == venue and (kind == "release" or not _only_decodes(report))
+            if in_the_way and self._view(report)[1]:
                 return rlw.Reply(409, {"error": f"{store.KINDS[store.kind_of(report)]} of {venue} runs: {report.get('id')} since "
                                                 f"{report.get('started')}"})
         now = self.now()
