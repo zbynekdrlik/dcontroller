@@ -344,22 +344,30 @@ def test_what_the_test_needs_and_does_not_find_ends_it_before_a_recording(ports,
     assert not _lease_dir().exists() and evidence() == set()
 
 
-@pytest.mark.parametrize("off, way, words", [
-    (-2.0, (0.3, 0.1), "cam4: up to 2.1 s lie between its clock and this machine's (limit 0.8 s): the cuts could not be placed"),
-    (2.0, (0.3, 0.1), "cam4: up to 2.3 s lie between its clock and this machine's (limit 0.8 s): the cuts could not be placed"),
-    (0.0, (0.3, 3.0), "cam4: up to 3.0 s lie between its clock and this machine's (limit 0.8 s): the cuts could not be placed"),
-], ids=["slow", "fast", "read-too-slowly"])
-def test_a_clock_that_is_off_would_put_the_cuts_in_the_wrong_place(ports, tmp_path, off, way, words):
-    ports.clock_off, ports.ssh_s = off, way
+@pytest.mark.parametrize("off, way, most", [(-1.0, 0.02, 1.0), (1.0, 0.02, 1.0), (0.0, 1.1, 1.1)], ids=["slow", "fast", "read-too-slowly"])
+def test_a_clock_that_is_off_would_put_the_cuts_in_the_wrong_place(ports, tmp_path, off, way, most):
+    ports.clock_off, ports.way_s = off, way
     rc, report = release(ports, tmp_path)
-    assert rc == 2 and lines(report, "painter") == [words] and ports.vsw.told == []
+    assert rc == 2 and ports.vsw.told == [] and lines(report, "painter") == [
+        f"cam4: up to {most} s lie between its clock and this machine's (limit 0.8 s): the cuts could not be placed"]
+
+
+def test_the_time_a_login_takes_is_not_the_clocks_fault(ports, tmp_path):
+    ports.login_s, ports.clock_off = 9.0, 0.3
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and lines(report, "painter")[-1] == "cam4: its clock is within 0.3 s of this machine's", report
+
+
+def test_a_clock_that_is_not_read_ends_the_test_in_the_words_of_ssh(ports, tmp_path):
+    (ports.box / "here" / "sshpass").write_text("#!/bin/bash\necho 'Connection closed by remote host' >&2; exit 255\n")
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and lines(report, "painter") == ["cam4: rc 255: Connection closed by remote host"], report
 
 
 def test_a_clock_is_known_as_closely_as_the_quickest_reads_of_it():
-    s = 10**9
-    reads = [(0, f"now_ns={2 * s}", 3 * s), (4 * s, f"now_ns={4 * s + s // 4}", 7 * s)]  # 2 s there, 1 back; 0.25 there, 2.75 back
-    assert painter.clock_within(reads[:1]) == 2.0 and painter.clock_within(reads) == 1.0
-    assert painter.clock_within([(0, "", s)]) is None
+    first, second = "0 2000000000 3000000000\n", "4000000000 4250000000 7000000000\n"  # 2 s there, 1 back; 0.25 there, 2.75 back
+    assert painter.clock_within(first) == 2.0 and painter.clock_within(first + second) == 1.0
+    assert painter.clock_within("") is None and painter.clock_within("1  2\n") is None
 
 
 def test_a_camera_that_is_not_ready_ends_the_run_before_anything_is_changed(tmp_path, monkeypatch):
@@ -682,6 +690,24 @@ def test_a_cut_of_somebody_right_before_ours_at_the_way_back_stays(ports):
     ports.at = at
     assert vs.program_back() == "somebody cut to 'bible' meanwhile: left there, it stood on 'moderatori' before the test"
     assert ports.vsw.state["program"] == "bible"
+
+
+def test_a_preview_that_somebody_chose_stays_also_when_it_is_put_back_twice(ports):
+    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "dcontroller rig-test pp-test-1")
+    vs.found = vs.state()
+    vs.cut("cam1")
+    ports.vsw.state["preview"] = "ableset"
+    post = ports.vsw.post
+
+    def refuses(what, body):
+        if what == "preview":
+            ports.vsw.post = post
+            raise OSError("HTTP 503: too late")
+        return post(what, body)
+    ports.vsw.post = refuses
+    with pytest.raises(OSError):
+        vs.program_back()
+    assert vs.program_back() == "on 'moderatori' (preview 'ableset'), the preview somebody chose meanwhile"
 
 
 def test_a_set_up_that_cut_to_nothing_new_leaves_the_preview_alone(ports):

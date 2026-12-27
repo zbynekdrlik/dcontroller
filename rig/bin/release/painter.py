@@ -15,8 +15,13 @@ HEADER = "index,frame_id,emit_ts_ns"
 A_SECOND = 2           # the painter plays a marker about every half second
 SPARE_S = 120          # the log is read that much further back than the test recorded
 CLOCK_OFF_S = 0.8      # vstack leaves out 1 s on each side of a cut: a clock further off would give a picture to the wrong camera
-CLOCK_READS = 5
-CLOCK = "echo now_ns=$(date +%s%N)"
+# Both clocks, five times over one open connection: the first read is as wide as the login, the next ones as a way there and
+# back. Lines of `<asked> <its clock> <got>`; an ssh that ends gives its own exit code
+CLOCK_THERE = "while read -r _; do date +%s%N; done"
+CLOCK_HERE = ('coproc there { exec "$@"; }; pid=$there_PID; from=${there[0]}; to=${there[1]}; trap "" PIPE; '
+              'for _ in 1 2 3 4 5; do a=$(date +%s%N); '
+              '{ echo ask >&"$to" && read -r n <&"$from"; } 2>/dev/null || { wait "$pid"; exit; }; '
+              'echo "$a $n $(date +%s%N)"; done')
 
 PROBE = (f"st=$(systemctl is-active {UNIT} 2>/dev/null || true); "
          f"rid=$(journalctl -b -u {UNIT} -o cat --no-pager -g 'frame-probe start' 2>/dev/null "
@@ -29,16 +34,13 @@ def _whole(text: str | None) -> int | None:
     return int(text) if text and re.fullmatch(r"\d+", text, re.ASCII) else None
 
 
-def clock_within(reads: list) -> float | None:
-    """READS of its clock, each (asked, CLOCK's answer, got) with the times of this machine's clock -> how many seconds may
-    lie between the two at most, None when it was not read. Each read says it only as closely as it took."""
-    behind, ahead = [], []
-    for asked, out, got in reads:
-        now = _whole(box.said(out).get("now_ns"))
-        if now is not None:
-            behind.append(now - got)
-            ahead.append(now - asked)
-    return max(abs(max(behind)), abs(min(ahead))) / 1e9 if behind else None
+def clock_within(out: str) -> float | None:
+    """CLOCK_HERE's answer -> how many seconds may lie between its clock and this machine's at most, None when it was not
+    read. Each read says it only as closely as it took, the quickest one decides."""
+    reads = [[int(x) for x in ln.split()] for ln in out.splitlines() if re.fullmatch(r"\d+ \d+ \d+", ln, re.ASCII)]
+    if not reads:
+        return None
+    return max(abs(max(there - got for _, there, got in reads)), abs(min(there - asked for asked, there, _ in reads))) / 1e9
 
 
 def proved(out: str, off: float | None) -> tuple:

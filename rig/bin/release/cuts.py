@@ -48,6 +48,7 @@ class Vswitcher:
         self.found = None        # {"program", "preview", "crew", "code"} before the test
         self.sent = ()           # the program before and after our last cut: one of them is on when nobody else cut
         self.moved = ()          # what our cuts may have moved into the preview; () = nothing
+        self.theirs = None       # the preview somebody chose meanwhile, seen before our own cut back moved it
         self.file = None         # the recording's file, once vswitcher named it
         self.lit = []            # what this test has on: "code", "crew"
         self.asked_record = self.asked_stop = False
@@ -133,20 +134,21 @@ class Vswitcher:
             return f"somebody cut to '{program}' meanwhile: left there, it stood on '{was['program']}' before the test"
         if not self.expects(now["program"]):
             return stays(now["program"])
-        theirs = now["preview"] if self.moved and now["preview"] not in (*self.moved, was["preview"]) else None
+        if self.moved and now["preview"] not in (*self.moved, was["preview"]):
+            self.theirs = now["preview"]
         if now["program"] != was["program"]:
             try:
                 self.cut(was["program"])
             except Moved as exc:  # since the read above
                 return stays(exc.args[0])
         if self.moved:
-            self.tell("preview", {"source": theirs or was["preview"]})
+            self.tell("preview", {"source": self.theirs or was["preview"]})
         after = self.state()
         if after["program"] != was["program"]:
             raise NotDone(f"it stands on '{after['program']}'")
         self.sent, self.moved = (), ()
         return f"on '{after['program']}' (preview '{after['preview']}')" + (
-            " as before the test" if theirs is None else ", the preview somebody chose meanwhile")
+            " as before the test" if self.theirs is None else ", the preview somebody chose meanwhile")
 
 
 class Moved(Exception):

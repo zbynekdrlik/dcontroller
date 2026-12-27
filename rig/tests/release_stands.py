@@ -19,6 +19,7 @@ from test_program_audio_tones_1659 import track, write_raw  # noqa: E402
 from test_rig_test_259 import STARTED, TOTALS, FakePorts, rt  # noqa: E402
 
 import rig_release as rr  # noqa: E402  (rig/bin, put on the path by test_rig_test_259)
+from release import painter  # noqa: E402
 
 VERDICT = Path(__file__).resolve().parent / "release_verdict.json"
 STRIH, STREAM, CAMERA = "strih-pp.remote.lan", "stream-pp.remote.lan", "10.76.9.64"
@@ -33,14 +34,22 @@ PHONES = "".join(f"phone={k} pictures=99999 skipped=0 longest_pause_ms=80 reconn
 BOX = {
     "systemctl": '[ "$1 $2" = "is-active cam2-painter" ] || exit 9; cat "$BOX/painter"',
     "journalctl": 'echo "2026-12-27 frame-probe start: mode=paint run_id=$(cat "$BOX/run_id") fps=60"',
-    "date": 'if [ "$1" = +%s%N ]; then cat "$BOX/now_ns"; else exec /bin/date "$@"; fi',
+    "date": 'if [ "$1" = +%s%N ]; then echo $(($(cat "$BOX/now_ns") + OFF_NS)); else exec /bin/date "$@"; fi',
     # the time goes on, and so does the painter while a script sleeps: two markers, and its word about the tones
-    "sleep": '''n=$(cat "$BOX/now_ns"); ms=$(/usr/bin/awk -v s="$1" 'BEGIN {printf "%d", s * 1000}'); echo $((n + ms * 1000000)) > "$BOX/now_ns"
+    "sleep": '''ms=$(/usr/bin/awk -v s="$1" 'BEGIN {printf "%d", s * 1000}'); "$BOX/later" $((ms * 1000000))
 [ -e "$BOX/silent" ] || printf '9,9,9\\n8,8,8\\n' >> "$BOX/run/rig-qpsk-markers.csv"
 q="$BOX/run/rig-pilot-tones"; l="$q.csv"
 if [ -e "$q" ]; then grep -q "^on," "$l" || { [ -e "$BOX/no-tones" ] || echo "on,1,0,for $(cat "$q") s" >> "$l"; }
 elif grep -q "^on," "$l"; then printf 'underrun,2,48,\\noff,3,0,\\n' >> "$l"; fi''',
 }
+
+# this machine beside a box of the venue: its clock, and the ssh that takes its time to log in and for each way
+HERE = {
+    "date": '[ "$1" = +%s%N ] || exit 9; cat "$BOX/now_ns"',
+    "sshpass": '''"$BOX/later" "$LOGIN_NS"; script=${*: -1}
+while read -r ask; do "$BOX/later" "$WAY_NS"; echo "$ask" | PATH="$BOX/bin:/usr/bin:/bin" bash -c "$script" || exit; "$BOX/later" "$WAY_NS"; done''',
+}
+LATER = 'n=$(cat "$BOX/now_ns"); echo $((n + $1)) > "$BOX/now_ns.$$"; mv "$BOX/now_ns.$$" "$BOX/now_ns"'
 
 OBS = '''"""A stand-in for mediabox's obs_phase2.py: the stream PC's OBS in $FAKE_STREAM (JSON)."""
 import json
@@ -179,11 +188,11 @@ class ReleasePorts(FakePorts):
         self.down = set()     # machines that do not answer ssh: "camera", "strih", "stream"
         self.broken_copy = None
         self.box = tmp / "box"
-        for d in ("bin", "run", "home/.config/vswitcher", "rec"):
+        for d in ("bin", "here", "run", "home/.config/vswitcher", "rec"):
             (self.box / d).mkdir(parents=True)
-        for name, text in BOX.items():
-            (self.box / "bin" / name).write_text(f"#!/bin/bash\n{text}\n")
-            (self.box / "bin" / name).chmod(0o755)
+        for path, text in [*((f"bin/{k}", v) for k, v in BOX.items()), *((f"here/{k}", v) for k, v in HERE.items()), ("later", LATER)]:
+            (self.box / path).write_text(f"#!/bin/bash\n{text}\n")
+            (self.box / path).chmod(0o755)
         (self.box / "painter").write_text("active\n")
         (self.box / "run_id").write_text("4242")
         (self.box / "run" / "rig-qpsk-markers.csv").write_text(
@@ -205,7 +214,7 @@ class ReleasePorts(FakePorts):
         program.chmod(0o755)
         (Path(os.environ["RIG_SECRETS_DIR"]) / "rig-strih-login").write_text("stand-in: only looked for\n")
         self.sound, self.heard_s = [track(6.0)] * 2, 489.0
-        self.clock_off, self.ssh_s = 0.0, (0.3, 0.1)  # the machines' clock against this one's; ssh's way there and back
+        self.clock_off, self.login_s, self.way_s = 0.0, 1.5, 0.02  # the machines' clock against this one's; ssh's times
         self.losses = {}      # (device, "rx.gaps") -> its count from now on
         self.recorded_at = None
         venues = rt.store.load_venues()
@@ -305,14 +314,15 @@ class ReleasePorts(FakePorts):
             r = rt.Ports.run(self, cmd, env, timeout, abort)
             if str(rr.TONES_JUDGE) in cmd:
                 doc = json.loads(r.out)
+                assert {c["seconds"] for c in doc["channels"]} == {6.0}, "the judge says how long the sound is"
                 return rt.Result(r.rc, json.dumps(dict(doc, channels=[dict(c, seconds=self.heard_s) for c in doc["channels"]])), r.err)
             return r
         return super().run(cmd, env, timeout, abort)
 
     def ssh(self, cmd, timeout):
-        i = cmd.index("sshpass")
+        i, talks = cmd.index("sshpass"), painter.CLOCK_HERE in cmd
         login = os.path.basename(cmd[cmd.index("--file") + 1])
-        assert cmd[i - 3:i] == ["--env", "SSHPASS", "--"], cmd
+        assert cmd[cmd.index("--env"):][:3] == ["--env", "SSHPASS", "--"] and ("-n" in cmd) != (talks or cmd[i + 2] == "scp"), cmd
         tool, copy = cmd[i + 2], cmd[i + 2] == "scp"
         account = cmd[-2].split(":")[0] if copy else cmd[-2]
         who = {f"root@{CAMERA}": "camera", f"op@{STRIH}": "strih", f"op@{STREAM}": "stream"}[account]
@@ -325,12 +335,13 @@ class ReleasePorts(FakePorts):
             if self.broken_copy == who:
                 Path(cmd[-1]).write_bytes(b"half")
             return rt.Result(0, "", "")
-        self.clock += self.ssh_s[0]
-        began = self.time_ns() + int(self.clock_off * 1e9)
+        began = self.time_ns()
         (self.box / "now_ns").write_text(f"{began}\n")
-        env = {"BOX": str(self.box), "HOME": str(self.box / "home"), "PATH": f"{self.box / 'bin'}:/usr/bin:/bin"}
-        r = rt.Ports.run(self, ["bash", "-c", cmd[-1].replace("/run/", f"{self.box}/run/")], env, 30)
-        self.clock += (int((self.box / "now_ns").read_text()) - began) / 1e9 + self.ssh_s[1]
+        times = {"OFF_NS": self.clock_off, "LOGIN_NS": self.login_s, "WAY_NS": self.way_s}
+        env = {"BOX": str(self.box), "HOME": str(self.box / "home"), "PATH": f"{self.box / ('here' if talks else 'bin')}:/usr/bin:/bin",
+               **{k: str(int(v * 1e9)) for k, v in times.items()}}
+        r = rt.Ports.run(self, cmd[cmd.index("--") + 1:] if talks else ["bash", "-c", cmd[-1].replace("/run/", f"{self.box}/run/")], env, 30)
+        self.clock += (int((self.box / "now_ns").read_text()) - began) / 1e9
         return r
 
     def sleep(self, secs):

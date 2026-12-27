@@ -144,8 +144,11 @@ class RigRelease(rt.RigTest):
 
     def _camera(self, script: str) -> str:
         """SCRIPT's answer on the test camera."""
-        login = self._login(self.facts["cam_login"], "SSHPASS")
-        return box.ask(self._run, box.on(login, f"root@{self._host(self.test_camera)}", script), SSH_S)
+        return box.ask(self._run, box.on(*self._painters_box(), script), SSH_S)
+
+    def _painters_box(self) -> tuple:
+        """-> (the login of the test camera, its account)."""
+        return self._login(self.facts["cam_login"], "SSHPASS"), f"root@{self._host(self.test_camera)}"
 
     def _recorder(self, side: str) -> tuple:
         """-> (the login of the strih or the stream PC, its account)."""
@@ -205,13 +208,11 @@ class RigRelease(rt.RigTest):
             self.unready += (step.step,)
 
     def _painter(self) -> None:
-        cam, reads, off = self.test_camera, [], None
+        cam = self.test_camera
         with self._step("painter", cam):
             out = self._camera(painter.PROBE)
-            while len(reads) < painter.CLOCK_READS and (off is None or off > painter.CLOCK_OFF_S):
-                reads.append((self.ports.time_ns(), self._camera(painter.CLOCK), self.ports.time_ns()))
-                off = painter.clock_within(reads)
-        self.painter_id, faults, facts = painter.proved(out, off)
+            clock = box.ask(self._run, box.talk(*self._painters_box(), painter.CLOCK_HERE, painter.CLOCK_THERE), SSH_S)
+        self.painter_id, faults, facts = painter.proved(out, painter.clock_within(clock))
         self.need(rt.Step("painter", not faults, [f"{cam}: {x}" for x in faults + facts]), error=True)
 
     def _set_up(self) -> None:

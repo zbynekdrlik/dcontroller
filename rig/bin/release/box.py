@@ -19,6 +19,11 @@ def on(login: list, account: str, script: str) -> list:
     return [*login, "sshpass", "-e", "ssh", "-n", *SSH, account, script]
 
 
+def talk(login: list, account: str, here: str, script: str) -> list:
+    """The command that runs the bash script HERE on this machine, with the ssh that runs SCRIPT on ACCOUNT as its "$@"."""
+    return [*login, "bash", "-c", here, "talk", "sshpass", "-e", "ssh", *SSH, account, script]
+
+
 def copy(login: list, account: str, path: str, to: str, mbit: int) -> list:
     """The command that copies PATH from ACCOUNT to TO at no more than MBIT a second: a recording never fills the
     network card of a machine of the rig."""
