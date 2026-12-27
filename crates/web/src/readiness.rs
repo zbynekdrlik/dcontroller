@@ -1,7 +1,7 @@
 //! The venue's event set on the Map (#294, owner 18.12.2026: the stage
 //! display, the shading notebook and resolume-pp were off during a rig
 //! test and nothing said so). While the venue is to be ready
-//! (`Readiness.due`: a production runs or it is the event's day, #345)
+//! (`Readiness.due`: a production runs or today's event is not over, #345)
 //! `tile-event` names in red everything that is off or not doing its job,
 //! its link the first one's box on the Map (a wired link's: the Switch
 //! ports page), and each one's own box (its service, its Dante device,

@@ -275,11 +275,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         addresses: Arc::new(dcontroller::addresses::Addresses::new(cfg.pages.clone())),
         tally_wifi: Arc::new(cfg.tally_wifi.clone()),
         late_accepted: Arc::new(cfg.late_accepted.clone()),
-        readiness: Arc::new(
-            dcontroller::readiness::Event::new(cfg.event.clone()).on_days(
-                dcontroller::readiness::weekdays(&cfg.event_days).map_err(anyhow::Error::msg)?,
-            ),
-        ),
+        readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
         rigtest: Arc::new(dcontroller::rigtest::RigTest::new(cfg.rig_test.clone())),
         alarms: Arc::new(dcontroller::alarms::Alarms::new(
             cfg.alarms.clone(),

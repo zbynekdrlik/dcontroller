@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use dcontroller_api as api;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::asked::{Asked, ONE_WRITE};
 use crate::change::{self, Changes};
@@ -41,7 +41,6 @@ mod tests;
 #[cfg(test)]
 pub use compare::preview;
 pub use compare::preview_with;
-use compare::push_once;
 pub use follow::{FollowStep, follow_step, still_target};
 
 /// How many times a switch reads its receivers back while a subscription
@@ -648,27 +647,15 @@ impl Scenes {
         })
     }
 
-    /// What a switch to `name` would change, against the live state.
+    /// What a switch to `name` would change, against the live state, for
+    /// somebody who may switch.
     pub fn preview(
         &self,
         store: &Store,
         dante: &Shared,
         name: &str,
     ) -> Result<api::ScenePreview, SceneError> {
-        let scene = store
-            .scene(name)
-            .map_err(SceneError::Store)?
-            .ok_or_else(|| SceneError::NotFound(format!("no scene named {name:?}")))?;
-        let (now, unread) = live(dante, &scene.devices);
-        let (absent, fates) = renames::read(store, &scene, &now).map_err(SceneError::Store)?;
-        let mut p = preview_with(&scene, &now, &absent, &fates);
-        for u in &unread {
-            push_once(
-                &mut p.warnings,
-                format!("{u} did not answer the read: its rows will not be sent"),
-            );
-        }
-        p.settings = self.preview_settings(&scene);
+        let p = self.compared(store, dante, name)?;
         info!(name = %p.name, rows = p.rows.len(), changes = p.changes,
             held = p.rows.iter().filter(|r| r.held).count(),
             renames = %renames::renames_words(&p.renames), warnings = ?p.warnings, "scene: preview");
@@ -710,7 +697,7 @@ impl Scenes {
             .settings
             .waiting(store, scene.as_ref(), &target)
             .map_err(SceneError::Store)?;
-        match self.preview(store, dante, &target.name) {
+        match self.compared(store, dante, &target.name) {
             Ok(p) => {
                 out.differs = drift(&p);
                 out.held = p.rows.iter().filter(|r| r.held).count();
@@ -722,7 +709,7 @@ impl Scenes {
             Err(SceneError::NotFound(_)) => out.gone = true,
             Err(e) => return Err(e),
         }
-        info!(name = %out.name, gone = out.gone, differs = out.differs.len(), "scene: last switch checked");
+        debug!(name = %out.name, gone = out.gone, differs = out.differs.len(), "scene: last switch checked");
         Ok(Some(out))
     }
 

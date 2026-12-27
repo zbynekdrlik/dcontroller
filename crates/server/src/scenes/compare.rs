@@ -4,9 +4,11 @@
 
 use dcontroller_api as api;
 
-use super::renames::Fates;
-use super::{NOTE, listed};
+use super::renames::{self, Fates};
+use super::{NOTE, SceneError, Scenes, listed, live};
 use crate::change;
+use crate::dante::Shared;
+use crate::history::Store;
 
 /// How long ago, in words.
 fn ago(s: u64) -> String {
@@ -37,6 +39,33 @@ fn absence(devices: &api::Devices, absent: &[api::Absent], name: &str) -> Option
 pub(super) fn push_once(v: &mut Vec<String>, s: String) {
     if !v.contains(&s) {
         v.push(s);
+    }
+}
+
+impl Scenes {
+    /// [`Self::preview`], said nowhere: a page asks for the last switch each
+    /// second (54 lines a minute in SNV's journal, 27.12.2026).
+    pub(super) fn compared(
+        &self,
+        store: &Store,
+        dante: &Shared,
+        name: &str,
+    ) -> Result<api::ScenePreview, SceneError> {
+        let scene = store
+            .scene(name)
+            .map_err(SceneError::Store)?
+            .ok_or_else(|| SceneError::NotFound(format!("no scene named {name:?}")))?;
+        let (now, unread) = live(dante, &scene.devices);
+        let (absent, fates) = renames::read(store, &scene, &now).map_err(SceneError::Store)?;
+        let mut p = preview_with(&scene, &now, &absent, &fates);
+        for u in &unread {
+            push_once(
+                &mut p.warnings,
+                format!("{u} did not answer the read: its rows will not be sent"),
+            );
+        }
+        p.settings = self.preview_settings(&scene);
+        Ok(p)
     }
 }
 

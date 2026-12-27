@@ -136,11 +136,11 @@ fn report(s: &Shared) -> Result<api::Events, String> {
     Ok(api::events_at(plan, history::unix_now(), production))
 }
 
-/// An event of the plan is today. A plan that does not read is said and is
-/// no event.
-pub fn today(s: &Shared, unix: i64) -> bool {
+/// An event of the plan is today and not over ([`api::event_due`]). A plan
+/// that does not read is said and is no event.
+pub fn due(s: &Shared, unix: i64) -> bool {
     match s.history.event_plan() {
-        Ok(plan) => api::event_today(&plan, unix),
+        Ok(plan) => api::event_due(&plan, unix),
         Err(e) => {
             warn!(error = %e, "event plan: not read");
             false

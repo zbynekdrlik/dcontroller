@@ -221,14 +221,13 @@ fn on(plan: &[EventSlot], day: Date) -> EventDay {
     }
 }
 
-/// An event of the plan is on Bratislava's date at `unix`, or one of the
-/// day before still runs.
-pub fn event_today(plan: &[EventSlot], unix: i64) -> bool {
-    let Some(today) = clock::local(unix).map(|t| t.date()) else {
-        return false;
-    };
-    let late = |d: Date| on(plan, d).events.iter().any(|e| e.end > unix);
-    !on(plan, today).events.is_empty() || today.previous_day().is_some_and(late)
+/// The venue is to be ready for an event of the plan at `unix`: one is on
+/// Bratislava's date then, or on the day before, and is not over.
+pub fn event_due(plan: &[EventSlot], unix: i64) -> bool {
+    let left = |d: Date| on(plan, d).events.iter().any(|e| e.end > unix);
+    clock::local(unix)
+        .map(|t| t.date())
+        .is_some_and(|today| left(today) || today.previous_day().is_some_and(left))
 }
 
 /// The plan as it stands at `now`; `production`: one runs (so an event that
@@ -347,12 +346,30 @@ mod tests {
         let at = |now: i64| events_at(plan.clone(), now, false);
         assert_eq!(at(one - 1).running.unwrap().times.name, "New Year");
         assert!(at(one).running.is_none());
-        assert!(event_today(&plan, one - 1) && !event_today(&plan, one));
-        // The cancelled Sunday is no day of an event, the moved one is, all
-        // day.
-        assert!(!event_today(&plan, EIGHT + 7 * 86_400));
-        assert!(event_today(&plan, EIGHT));
-        assert!(!event_today(&plan, SATURDAY));
+        assert!(event_due(&plan, one - 1) && !event_due(&plan, one));
+        // The cancelled Sunday is no day of an event, the moved one is, from
+        // its midnight.
+        assert!(!event_due(&plan, EIGHT + 7 * 86_400));
+        assert!(event_due(&plan, EIGHT));
+        assert!(!event_due(&plan, SATURDAY));
+    }
+
+    /// SNV, 27.12.2026 15:46 CET: "Event: stage TV SD3 not working" in red
+    /// nearly three hours after the event's end, because it was Sunday.
+    #[test]
+    fn a_day_is_the_events_until_the_last_ones_end() {
+        let midnight = EIGHT - 8 * 3600;
+        let end = EIGHT + 5 * 3600;
+        assert!(!event_due(&sundays(), midnight - 1));
+        assert!(event_due(&sundays(), midnight) && event_due(&sundays(), end - 1));
+        assert!(!event_due(&sundays(), end));
+        // A second one in the evening: until its end, the hours between too.
+        let two = [slot(
+            "sunday",
+            &[times("08:00", "13:00", ""), times("18:00", "20:00", "")],
+        )];
+        assert!(event_due(&two, end) && event_due(&two, EIGHT + 12 * 3600 - 1));
+        assert!(!event_due(&two, EIGHT + 12 * 3600));
     }
 
     #[test]
