@@ -36,7 +36,9 @@ test("what goes wrong during a production is an alarm on every page until it end
     const e = await (await page.request.get("/api/events")).json();
     return [e.stop, e.running];
   };
-  const open = async () => (await alarms()).open.map((a) => a.key).sort();
+  // The suite's test device starves on a busy runner and really loses
+  // packets (#395): its alarm is true and not what this spec makes.
+  const open = async () => (await alarms()).open.map((a) => a.key).filter((k) => !k.startsWith("losing:")).sort();
   const ended = async (key: string) => (await alarms()).ended.filter((a) => a.key === key).map((a) => a.reason);
   const lostNow = async () => {
     const v = await (await page.request.get("/api/video")).json();
@@ -47,7 +49,7 @@ test("what goes wrong during a production is an alarm on every page until it end
   await expect.poll(lostNow, { timeout: 120_000 }).toBeGreaterThan(1);
   await expect.poll(async () => (await alarms()).production, { timeout: 30_000 }).toBe("off");
   const before = await alarms();
-  expect(before.open).toEqual([]);
+  expect(await open()).toEqual([]);
   expect(before.judged_s).toBeLessThan(20);
   const read = page.waitForResponse((r) => r.url().endsWith("/api/alarms") && r.ok());
   await page.goto("/#map");
@@ -77,7 +79,7 @@ test("what goes wrong during a production is an alarm on every page until it end
     await expect(line).toContainText(`${DSYNC.up} clock: PTP not locked (mode ACQ)`);
     await expect(line).toContainText(`${EVENT.missing} off: not on the Dante network`);
     await expect(page.getByTestId("dsync-alarm")).toHaveCount(0);
-    await expect(line.getByTestId("alarm-open")).toHaveCount(4);
+    await expect(line.getByTestId("alarm-open").filter({ hasNotText: "loses what it receives" })).toHaveCount(4);
     // Nothing in the plan of events, but a production stops the work.
     expect(await plan()).toEqual([true, null]);
     // A production makes it due: red, by name.

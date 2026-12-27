@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { INTERCOM, SERVICE, problem, routed } from "../env";
+import { INTERCOM, SERVICE, problem, routed, noLosses } from "../env";
 
 // A PC's mDNS hub (#307, dstack's `dmdns`, dstack#612). The rig service's
 // double is the PC's machine service and lists the hub, which answers with
@@ -64,6 +64,7 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
     // The PC without a hub: nothing to say of the device.
     await says([own]);
     await page.setViewportSize({ width: 1600, height: 1000 });
+    await noLosses(page);
     await page.goto("/#map");
     await expect(device).toBeVisible({ timeout: 60_000 });
     await expect(device.locator("title").first()).not.toContainText("mDNS not through");
