@@ -213,6 +213,12 @@ test("a resend link is on by itself, recovers what the network lost, shows what 
     await expect(box.getByTestId("map-node-resend")).toHaveText("resend: no answer", { timeout: 30_000 });
     await expect(box.getByTestId("map-node-resend")).toHaveClass(/\bwarn\b/);
     await expect(box.locator(":scope > title")).toContainText(`lost packets are not asked again from ${SOURCE}`);
+    // #395: what never came is on the receiver's box, red by its own count
+    // (`/api/losses`, `recent`), and first in the strip's words.
+    const lost = async () => ((await json("/api/losses")).nodes as any[]).find((n) => n.device === RESEND)?.recent;
+    expect((await lost()).gaps).toBeGreaterThan(100);
+    await expect(box.getByTestId("map-node-losing")).toHaveText(/^\d[\d\s]* dropouts in [1-5] min$/, { timeout: 30_000 });
+    await expect(box.getByTestId("map-node-losing")).toHaveClass(/\bbad\b/);
     tc("qdisc", "del", "dev", "lo", "root");
     shaped = false;
     // The lease is back, and the word goes.
