@@ -200,6 +200,44 @@ mod tests {
         assert_eq!(wrong(&g), [("iem".into(), said.into(), State::Bad)]);
     }
 
+    /// Two transmitters lose and only one has a line: the other's loss is on
+    /// the box, or it would be on no place of the Map.
+    #[test]
+    fn a_loss_without_a_line_is_on_the_box_beside_the_line_of_another() {
+        let d = rig();
+        let mut a = answer("iem", 1_104_020, 300);
+        let whole = a.nodes[0].recent.clone().unwrap();
+        let of = |name: Option<&str>, gaps| FromRecent {
+            from: name.map(Into::into),
+            address: "10.77.7.99:4455".into(),
+            recent: Recent {
+                gaps,
+                ..whole.clone()
+            },
+            asked_again: 0,
+        };
+        for other in [None, Some("gone")] {
+            let flows = vec![of(Some("rack"), 20), of(other, 1_104_000)];
+            a.nodes[0].flows = Some(flows);
+            let mut g = map::build(&d, None, Span::default());
+            with_losing(&mut g, &d, &losing(&a));
+            let mut said = wrong(&g);
+            said.sort();
+            assert_eq!(
+                said,
+                [
+                    ("iem".into(), "1104k dropouts in 5 min".into(), State::Bad),
+                    (
+                        "rack → iem".into(),
+                        "20 dropouts in 5 min".into(),
+                        State::Bad
+                    )
+                ],
+                "{other:?}"
+            );
+        }
+    }
+
     /// The Map's one rule: a gap a minute is none, more is amber, three red.
     #[test]
     fn a_gap_now_and_then_is_no_colour() {

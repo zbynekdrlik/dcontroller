@@ -118,6 +118,44 @@ def test_a_service_that_is_silent_or_says_no_version_is_no_difference(rig):
     assert rig.look(t) == rig.look(t + DAY) == [] and rig.rc == 0
 
 
+def test_a_service_that_is_silent_at_one_look_forgets_nothing(rig):
+    """PP's cameras are off on most days at 14:30."""
+    t = 1_800_000_000
+    rig.look(t)
+    rig.at["pp"] = [dict(s, error="No route to host") for s in PP]
+    assert rig.look(t + DAY) == [] and "no vcapture there" not in rig.out
+    rig.at["pp"] = PP
+    assert len(rig.look(t + 2 * DAY)) == 2, "older for two days"
+    rig.at["snv"] = [dict(s, error="No route to host") for s in SNV]
+    assert rig.look(t + 3 * DAY) == []
+    rig.at["snv"] = SNV
+    assert rig.look(t + 4 * DAY) == [], "told two days ago"
+
+
+def test_the_one_that_was_older_is_silent_and_the_others_are_not(rig):
+    t = 1_800_000_000
+    rig.look(t)
+    rig.at["pp"] = [dict(s, error="No route to host") if s["version"].startswith("2.0.4") else s for s in PP]
+    rig.look(t + DAY // 2)
+    rig.at["pp"] = PP
+    assert "vstack" in dict(rig.look(t + DAY))
+
+
+@pytest.mark.parametrize("snv, pp, said", [
+    ("1.3.0-dev.1", "1.2.0", None),              # SNV tries it: nobody has released it
+    ("2.5.0", "2.5.0-rc1", "2.5.0-rc1 on a, at SNV 2.5.0"),
+    ("2.5.0", "2.5.0-rc1+g3b0fea3", "2.5.0-rc1 on a, at SNV 2.5.0"),
+    ("0.7.0", "0.7.0.dev85", "0.7.0.dev85 on a, at SNV 0.7.0"),
+    ("2.4.0", "2.4", None),
+    ("1.4.0", "1.4.0-3-gabc1234", None),         # git describe: three commits after it
+])
+def test_a_trial_version_is_no_release(rig, snv, pp, said):
+    rig.at.update(snv=[service("vcapture", snv)], pp=[service("vcapture", pp)])
+    rig.look(1_800_000_000)
+    told = dict(rig.look(1_800_000_000 + DAY))
+    assert (said in told["vstack"]) if said else told == {}, told
+
+
 def test_a_project_without_a_session_is_told_by_the_next_look(rig):
     t = 1_800_000_000
     rig.look(t)

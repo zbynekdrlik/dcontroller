@@ -622,6 +622,116 @@ mod tests {
         assert_eq!(gaps(&w.add(&flows(2, new), at(311))), [(16, 0, 0)]);
     }
 
+    /// One read of `iem-snv` as it is kept: its flows, `None` = it did not
+    /// answer that request, and the devices listed then. What it says of
+    /// each transmitter.
+    fn heard(
+        latest: &Latest,
+        run: u64,
+        of: Option<Vec<FlowLoss>>,
+        listed: &[(&str, u16)],
+    ) -> Vec<(Option<String>, u64)> {
+        let devices: Vec<Device> = listed
+            .iter()
+            .map(|&(name, port)| Device {
+                name: name.into(),
+                arc: SocketAddrV4::new([10, 77, 7, 32].into(), port - 15),
+                dbc: Some(SocketAddrV4::new([10, 77, 7, 32].into(), port)),
+                cmc: None,
+                device_id: None,
+                txt: Default::default(),
+            })
+            .collect();
+        let mut value = figures();
+        value.run_start_unix_ms = run;
+        heard_from(
+            latest,
+            "iem-snv",
+            Heard::Reply {
+                value: Answer {
+                    figures: value,
+                    flows: of.map(|f| flows(run, f)),
+                },
+                first: false,
+                asked: Instant::now(),
+            },
+            &|| devices.clone(),
+        );
+        let nodes = snapshot(latest, Instant::now()).nodes;
+        let flows = nodes[0].flows.clone().unwrap_or_default();
+        flows.into_iter().map(|f| (f.from, f.recent.gaps)).collect()
+    }
+
+    /// A transmitter that started again has another port: it is one, not two.
+    #[test]
+    fn two_addresses_of_one_transmitter_are_said_once() {
+        let latest = Latest::default();
+        heard(
+            &latest,
+            1,
+            Some(vec![flow(1, 1, (32, 4456), 100, 0)]),
+            &[("mbc-snv", 4456)],
+        );
+        heard(
+            &latest,
+            1,
+            Some(vec![flow(1, 1, (32, 4456), 900, 40)]),
+            &[("mbc-snv", 4456)],
+        );
+        let after = heard(
+            &latest,
+            1,
+            Some(vec![flow(1, 2, (32, 4470), 90, 5)]),
+            &[("mbc-snv", 4470)],
+        );
+        assert_eq!(after, [(Some("mbc-snv".into()), 45)]);
+    }
+
+    /// Two devices of one PC started again and took each other's port: what
+    /// was lost before stays with the one that sent it.
+    #[test]
+    fn a_loss_stays_with_the_one_that_had_the_port_then() {
+        let latest = Latest::default();
+        let (before, after) = (
+            [("mbc-snv", 4456), ("smixer-snv", 4470)],
+            [("mbc-snv", 4470), ("smixer-snv", 4456)],
+        );
+        heard(
+            &latest,
+            1,
+            Some(vec![flow(1, 1, (32, 4456), 100, 0)]),
+            &before,
+        );
+        heard(
+            &latest,
+            1,
+            Some(vec![flow(1, 1, (32, 4456), 900, 40)]),
+            &before,
+        );
+        let now = heard(&latest, 1, Some(vec![]), &after);
+        assert_eq!(now, [(Some("mbc-snv".into()), 40)]);
+    }
+
+    /// A network that loses packets loses this answer too: the transmitters
+    /// stay named, else the red moves from the line to the box and back.
+    #[test]
+    fn one_answer_about_the_flows_that_is_lost_takes_no_name_away() {
+        let latest = Latest::default();
+        let one = |gaps| Some(vec![flow(1, 1, (32, 4456), 100 + gaps, gaps)]);
+        let mbc = [("mbc-snv", 4456)];
+        heard(&latest, 1, one(0), &mbc);
+        heard(&latest, 1, one(40), &mbc);
+        assert_eq!(
+            heard(&latest, 1, None, &mbc),
+            [(Some("mbc-snv".into()), 40)]
+        );
+        assert_eq!(
+            heard(&latest, 2, None, &mbc),
+            [],
+            "another run: nothing is known of it"
+        );
+    }
+
     /// Several devices share one PC's address: the flow control's port tells
     /// them apart; hardware may publish no flow control record.
     #[test]
