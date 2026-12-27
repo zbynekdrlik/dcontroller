@@ -5,6 +5,7 @@ report ci je vsetko pod zatazou ok alebo je nejaky problem a aky").
 
     rig-test --venue pp --minutes 10 [--readiness-url URL] [--out FILE] [--id ID]
     rig-test --venue pp --kind check | cameras [the same]
+    rig-test --venue snv --kind release [the same]      its steps: rig_release.py
 
 A `check` (step 4, `RigCheck`) changes nothing on the rig, takes no lease and is done in about a minute: its steps are
 below the test's. The steps of the test, in order, each one entry of the report (rig_test_store.py holds its format):
@@ -99,6 +100,7 @@ HERE = Path(os.path.realpath(__file__)).parent
 # the release that made a report: the server starts the runs of the one it was started with (dcontroller#329)
 TOOLS_ARE = f"rig tools: {HERE.parent.name}"
 sys.path.insert(0, str(HERE))
+sys.modules.setdefault("rig_test", sys.modules[__name__])  # run as a script: rig_release.py gets this module, no second one
 import rig_artifacts  # noqa: E402
 import obs_cameras  # noqa: E402
 import obs_inputs  # noqa: E402
@@ -255,6 +257,10 @@ class Ports:
         """A GET's JSON; with ADDRESS (https only) dialled there, checked as the URL's host."""
         return rig_http.get_json(url, timeout, address)
 
+    def http_post(self, url: str, body: dict, timeout: float, client: str):
+        """A command's JSON answer; a refusal is an OSError in the box's words."""
+        return rig_http.post_json(url, body, timeout, client)
+
     def run(self, cmd: list, env: dict, timeout: float, abort: threading.Event | GradeWatch | None = None) -> Result:
         """One command in a session of its own. On a timeout, a stop or ABORT set (the lease lost; the grade's: or an
         event live) its group gets SIGINT, then SIGKILL, and subprocess.TimeoutExpired / Stopped / LeaseLost goes
@@ -309,6 +315,13 @@ class Ports:
 
     def monotonic(self) -> float:
         return time.monotonic()
+
+    def time_ns(self) -> int:
+        """This machine's wall clock, which the test camera's painter shares (dsync)."""
+        return time.time_ns()
+
+    def free_bytes(self, path: str) -> int:
+        return shutil.disk_usage(path).free
 
     def now(self) -> datetime:
         return datetime.now(timezone.utc)
@@ -691,6 +704,7 @@ class RigTest:
     """One run: the steps, the clean-up, the report."""
 
     kind = "test"
+    tools = TOOLS
 
     def __init__(self, ports: Ports, run_id: str, venue: str, minutes: int, facts: dict, out: str,
                  readiness_url: str | None = None, beat_every: float = BEAT_S, event_every: float = EVENT_EVERY_S):
@@ -717,17 +731,22 @@ class RigTest:
         self.obs_was_off, self.grade_refused, self.grade_left_on = False, False, True
         self.scene_state = ""  # obs_scene.py's file, named before its take runs: what was on program before the test
         self.scene_left = []   # what the take said when it changed nothing (no file): the clean-up says it
+        self.is_back = None    # what put_back() found, once it ran
 
     # -- the report ----------------------------------------------------------------------------------------
     def save(self) -> None:
         store.rlsc.write_json(self.out, self.report)
 
-    def add(self, step: Step, first: bool = False) -> Step:
-        self.report["steps"].insert(0 if first else len(self.report["steps"]), step.as_json())
+    def keep(self) -> None:
+        """The report as it stands, saved; a disk that does not take it stops no test."""
         try:
             self.save()
         except OSError as exc:
             print(f"rig-test: the report {self.out} could not be written: {exc}", file=sys.stderr)
+
+    def add(self, step: Step, first: bool = False) -> Step:
+        self.report["steps"].insert(0 if first else len(self.report["steps"]), step.as_json())
+        self.keep()
         return step
 
     def need(self, step: Step, error: bool = False) -> None:
@@ -767,7 +786,7 @@ class RigTest:
             if not self.ports.is_file(str(path)):
                 ok = False
                 lines.append(f"missing: {what} ({path})")
-        missing = [t for t in TOOLS if not self.ports.which(t)]
+        missing = [t for t in self.tools if not self.ports.which(t)]
         if missing:
             ok = False
             lines.append(f"missing on this machine: {', '.join(missing)}")
@@ -778,11 +797,14 @@ class RigTest:
         """The start of a command that gets the login NAME as VAR in its environment."""
         return [sys.executable, _airuleset(), "secret", "exec", "--file", _secret_file(name), "--env", var, "--"]
 
+    def _host(self, cam: str) -> str:
+        """CAM's box as this machine dials it."""
+        return f"{self.boxes['camera_net']}.{rig_links_check.CAMERA_HOST + int(cam[3:])}"
+
     def _mode(self, cam: str) -> tuple:
         """-> ("TEST" | "EVENT" | None = not read, why None)."""
-        host = f"{self.boxes['camera_net']}.{rig_links_check.CAMERA_HOST + int(cam[3:])}"
         try:
-            r = self.ports.run(self._login(self.facts["cam_login"], "CAM_PW") + ["bash", str(MODE_READ), host],
+            r = self.ports.run(self._login(self.facts["cam_login"], "CAM_PW") + ["bash", str(MODE_READ), self._host(cam)],
                                dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), MODE_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             return None, f"no answer in {MODE_TIMEOUT_S} s"
@@ -802,8 +824,11 @@ class RigTest:
         lines = [f"mode: {mode}" if mode else f"mode: not read ({why}), judged as EVENT"]
         if mode == "TEST":
             self.test_camera = cam
-            lines += [f"FAIL: {x} and the rig stands in TEST" for x in self._stream_pc_busy()]
-        return self.add(Step("mode", len(lines) == 1, lines), first=True)
+        return self.add(Step("mode", not (faults := self._mode_faults()), lines + [f"FAIL: {x}" for x in faults]), first=True)
+
+    def _mode_faults(self) -> list:
+        """What the mode read says against the run."""
+        return [f"{x} and the rig stands in TEST" for x in self._stream_pc_busy()] if self.test_camera else []
 
     def _without_load(self) -> list:
         """The cameras that are not ready: off, or lent to another project's test, which the load would disturb."""
@@ -815,9 +840,8 @@ class RigTest:
 
     def _screen(self, cam: str) -> dict | None:
         """What CAM's own video service says of the cameraman's monitor (vcapture's `display`); None = not read."""
-        host = f"{self.boxes['camera_net']}.{rig_links_check.CAMERA_HOST + int(cam[3:])}"
         try:
-            d = self.ports.http_json(f"http://{host}:{VCAPTURE_PORT}/video.json", READ_TIMEOUT_S).get("display")
+            d = self.ports.http_json(f"http://{self._host(cam)}:{VCAPTURE_PORT}/video.json", READ_TIMEOUT_S).get("display")
         except (OSError, http.client.HTTPException, ValueError, AttributeError) as exc:
             print(f"rig-test: {cam}'s monitor was not read: {type(exc).__name__}: {exc}", file=sys.stderr)
             return None
@@ -881,6 +905,9 @@ class RigTest:
         """CMD under `airuleset.py secret exec` twice: the logins reach it only as CAM_PW and STREAM_PW."""
         return self._login(self.facts["cam_login"], "CAM_PW") + self._login(self.facts["stream_login"], "STREAM_PW") + cmd
 
+    def _load_s(self) -> int:
+        return self.minutes * 60 + LOAD_EXTRA_S
+
     def load(self) -> tuple:
         """-> (Step, error): error = an event may be live, or the load's wrapper refused (rc 2: an input or a login
         missing)."""
@@ -888,7 +915,7 @@ class RigTest:
         if step is not None:
             return step, True
         b = self.boxes
-        secs = self.minutes * 60 + LOAD_EXTRA_S
+        secs = self._load_s()
         cmd = self._with_logins(["bash", str(LOAD_SH), "start", self.work, b["strih_lan"], b["stream"],
                                  str(self.probe), str(secs)])
         self.load_tried = True
@@ -971,18 +998,18 @@ class RigTest:
         cmd = [sys.executable, str(OBS_SCENE), do, "--venue", self.venue, "--state", self.scene_state]
         return self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), SCENE_TIMEOUT_S, abort=abort)
 
-    def _take_scene(self) -> tuple:
-        """-> (lines for the grade, None), or ([], the grade's Step, an error): the test's stream never carries the
-        scene an operator left on program."""
+    def _take_scene(self, step: str = "grade") -> tuple:
+        """-> (lines for STEP, None), or ([], its Step, an error): the test's stream never carries the scene an operator
+        left on program."""
+        no = f"the {step} did not start"
         self.scene_state = os.path.join(self.work, "obs-scene.json")
         try:
             r = self._scene_run("take", abort=self.abort)
         except subprocess.TimeoutExpired:
-            return [], Step("grade", False, [f"{OBS_NAME}: the test scene was not on program in {SCENE_TIMEOUT_S} s: the "
-                                             "grade did not start"])
+            return [], Step(step, False, [f"{OBS_NAME}: the test scene was not on program in {SCENE_TIMEOUT_S} s: {no}"])
         if r.rc != 0:
-            return [], Step("grade", False, [f"{OBS_NAME}: the test scene is not on program (rc {r.rc}): the grade did "
-                                             "not start"] + _tail(r.out + r.err))
+            return [], Step(step, False, [f"{OBS_NAME}: the test scene is not on program (rc {r.rc}): {no}"]
+                            + _tail(r.out + r.err))
         said = [f"{OBS_NAME}: {ln}" for ln in _tail(r.out)]
         if not os.path.exists(self.scene_state):  # the test scene was on already
             self.scene_left = said
@@ -1139,18 +1166,26 @@ class RigTest:
             raise Failed(mode, error=False)
         self._take_lease(Lease(self.ports, self.id, self.venue, self.facts["lease"], self.minutes * 60 + HOLD_EXTRA_S,
                                f"dcontroller rig test of {self.venue}, {self.minutes} min under the event's load (#259)"))
+        self._ready()
+        self._loaded()
+        step, error = self.grade()
+        self.need(step, error=error)
+
+    def _ready(self) -> Step:
+        """The step `readiness`: an item not ready fails the test, which goes on."""
         ready = readiness(self.ports, self.url, self.abort, self.address, self.test_camera)
         self.screens = ready.screens
         if ready.unready:
             self.unready = ready.unready
-            self.add(ready)
-        else:
-            self.need(ready)
+            return self.add(ready)
+        self.need(ready)
+        return ready
+
+    def _loaded(self) -> None:
+        """The step `load`: no camera ready for it fails the test, which goes on."""
         step, error = self.load()
         self.unready += step.unready
         self.add(step) if step.unready else self.need(step, error=error)
-        step, error = self.grade()
-        self.need(step, error=error)
 
     def _take_lease(self, lease: Lease) -> None:
         self.lease = lease
@@ -1193,17 +1228,24 @@ class RigTest:
         error = error or bool(self.beater is not None and self.beater.lost)
         self.report["verdict"] = "error" if error else "fail" if failed else "pass"
         self.report["ended"] = store.utc(self.ports.now())
-        try:
-            self.save()
-        except OSError as exc:
-            print(f"rig-test: the report {self.out} could not be written: {exc}", file=sys.stderr)
+        self.keep()
         return self.report
 
     def finish(self) -> bool:
-        """The clean-up and the load totals; True when both are fine. A stop no longer interrupts from here,
-        and nothing here raises: a bug is a named line."""
+        """The end of every run: the rig put back, when it is not yet. A stop no longer interrupts from here."""
         global _CLEANING
         _CLEANING = True
+        return self.put_back()
+
+    def put_back(self) -> bool:
+        """The clean-up and the load totals, once a run; True when both are fine. Nothing here raises: a bug is a named
+        line."""
+        if self.is_back is None:
+            self.is_back = False  # a part of it that a stop ended is never run again
+            self.is_back = self._way_back()
+        return self.is_back
+
+    def _way_back(self) -> bool:
         try:
             watched = self._watched() if self.load_started else ([], [])  # before the clean-up stops the load
             ran = self.ports.monotonic() - self.load_since if self.load_started else 0
@@ -1401,6 +1443,13 @@ class RigCameras(RigCheck):
 RUNS = {run.kind: run for run in (RigTest, RigCheck, RigCameras)}
 
 
+def run_of(kind: str) -> type:
+    if kind == "release":
+        import rig_release  # it stands on this module
+        return rig_release.RigRelease
+    return RUNS[kind]
+
+
 def summary(report: dict, out: str) -> str:
     how_long = f"{report['minutes']} min" if report["kind"] == "test" else report["kind"]
     rows = [f"RIG {report['kind'].upper()} {report['id']}: {str(report.get('verdict')).upper()} ({report['venue']}, "
@@ -1449,6 +1498,8 @@ def main(argv=None, ports: Ports | None = None) -> int:
         return _refused(a, now, str(exc))
     if a.venue not in venues:
         return _refused(a, now, f"unknown venue '{a.venue}' (known: {', '.join(venues) or 'none'})")
+    if a.kind == "release" and (why := store.no_release(a.venue, venues[a.venue])):
+        return _refused(a, now, why)
     if a.kind == "test" and a.minutes not in MINUTES:
         return _refused(a, now, f"--minutes must be {MINUTES.start}..{MINUTES.stop - 1}")
     asked = None
@@ -1468,7 +1519,7 @@ def main(argv=None, ports: Ports | None = None) -> int:
         out = a.out or store.report_path(store.report_dir(), run_id)
     except store.StoreError as exc:
         return _refused(a, now, str(exc))
-    test = RUNS[a.kind](ports, run_id, a.venue, a.minutes, venues[a.venue], out, a.readiness_url)
+    test = run_of(a.kind)(ports, run_id, a.venue, a.minutes, venues[a.venue], out, a.readiness_url)
     if asked is not None:
         test.asked = asked
     with contextlib.ExitStack() as held:

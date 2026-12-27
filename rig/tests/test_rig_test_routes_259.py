@@ -249,11 +249,13 @@ def test_a_token_file_others_can_read_refuses_every_start(tmp_path):
     ({"venue": "pp", "minutes": True}, "minutes must be a whole number from 1 to 30"),
     ({"venue": "pp", "minutes": 10.5}, "minutes must be a whole number from 1 to 30"),
     ([1, 2], "the body is no JSON object"),
-    ({"venue": "pp", "kind": "soak"}, "kind must be one of: test, check, cameras"),
-    ({"venue": "pp", "kind": None, "minutes": 5}, "kind must be one of: test, check, cameras"),
+    ({"venue": "pp", "kind": "soak"}, "kind must be one of: test, check, cameras, release"),
+    ({"venue": "pp", "kind": None, "minutes": 5}, "kind must be one of: test, check, cameras, release"),
     # a rig server from before the checks would run it as a test: a check that carries minutes is refused here too
     ({"venue": "pp", "kind": "check", "minutes": 5}, "a check takes no minutes"),
     ({"venue": "pp", "kind": "cameras", "minutes": 5}, "putting the cameras back takes no minutes"),
+    ({"venue": "snv", "kind": "release", "minutes": 6}, "a release test takes no minutes"),
+    ({"venue": "pp", "kind": "release"}, "venue pp has no test camera to paint the test picture, so it has no release test"),
     ({"venue": "pp", "kind": "cameras"}, "inputs must list the inputs to put back"),
     ({"venue": "pp", "kind": "cameras", "inputs": []}, "inputs must list the inputs to put back"),
     ({"venue": "pp", "kind": "cameras", "inputs": [dict(WRONG, to="$HOME")]}, "inputs must list the inputs to put back"),
@@ -300,6 +302,37 @@ def test_putting_the_cameras_back_runs_by_its_kind_and_a_dead_one_says_what_is_n
         assert run["kind"] == "cameras" and run["steps"][-1]["lines"][1] == (
             "its clean-up did not run or did not finish: which camera each strih input is on is not known, and the lease "
             "stays held until its beat is stale")
+
+
+def test_a_release_test_runs_by_its_kind_and_a_dead_one_says_what_it_may_have_left(tmp_path):
+    with Server(tmp_path) as s:
+        status, body = s.request("POST", rtr.START_PATH, {"venue": "snv", "kind": "release"})
+        assert status == 202, body
+        run_id = body["id"]
+        [line] = s.systemd.lines
+        assert line[line.index("--") + 3:line.index("--id")] == ["--venue", "snv", "--kind", "release"]
+        assert {f"--property=RuntimeMaxSec={rtr.RELEASE_MAX_S}", f"--property=TimeoutStopSec={rtr.RELEASE_STOP_GRACE_S}"} <= set(line)
+        assert s.listing()["running"][0]["kind"] == "release"
+        report = store.read_report(store.report_path(s.report_dir, run_id))
+        report["steps"] = [{"step": "lease", "ok": True, "lines": []}]
+        store.write_report(s.report_dir, report)
+        s.systemd.running.clear()
+        [run] = s.listing()["runs"]
+        assert "the strih and the stream PC may still record" in run["steps"][-1]["lines"][1]
+
+
+def test_a_release_test_that_only_decodes_leaves_the_venue_to_every_other_run(tmp_path):
+    with Server(tmp_path) as s:
+        run_id = s.request("POST", rtr.START_PATH, {"venue": "snv", "kind": "release"})[1]["id"]
+        report = store.read_report(store.report_path(s.report_dir, run_id))
+        for steps, status in ((["lease", "cuts"], 409), (["lease", "cuts", "clean-up"], 202)):
+            report["steps"] = [{"step": x, "ok": True, "lines": []} for x in steps]
+            store.write_report(s.report_dir, report)
+            got, body = s.request("POST", rtr.START_PATH, {"venue": "snv", "kind": "check"})
+            assert got == status, body
+        s.systemd.running.discard(rtr.unit_name(body["id"]))  # the check is done, the release test decodes on
+        status, body = s.request("POST", rtr.START_PATH, {"venue": "snv", "kind": "release"})
+        assert status == 409 and body["error"].startswith(f"a release test of snv runs: {run_id} since "), "one decodes at a time"
 
 
 def test_many_checks_never_push_a_test_out_of_the_listing(tmp_path):
@@ -517,3 +550,31 @@ def test_a_venue_without_its_facts_is_refused(tmp_path):
     bad.write_text('[pp]\nlease = "pp"\n')
     with pytest.raises(store.StoreError, match=r"\[pp\] has no readiness_url, cam_login, stream_login, camera_input"):
         store.load_venues(bad)
+
+
+RELEASE = '[x]\nlease = "snv"\nreadiness_url = "http://x"\ncam_login = "c"\nstream_login = "s"\ncamera_input = "1920x1080@60"\n'
+FACTS = '[x.release]\nstrih_login = "s"\nbox_user = "op"\nloss_devices = ["mbc"]\nav_expected_ms = -46\n'
+
+
+def test_a_venue_has_a_release_test_by_its_test_camera_and_its_facts(tmp_path):
+    f, venues = tmp_path / "venues.toml", store.load_venues()
+    assert store.no_release("snv", venues["snv"]) is None and venues["snv"]["release"]["loss_devices"]
+    assert venues["pp"]["release"] is None and "no test camera" in store.no_release("pp", venues["pp"])
+    f.write_text(RELEASE + 'test_camera = "cam2"\n')
+    assert store.no_release("x", store.load_venues(f)["x"]) == "venue x has no facts for a release test (rig/facts/venues.toml)"
+    f.write_text(RELEASE + 'test_camera = "cam2"\n' + FACTS)
+    assert store.load_venues(f)["x"]["release"] == {"strih_login": "s", "box_user": "op", "loss_devices": ["mbc"], "av_expected_ms": -46}
+
+
+@pytest.mark.parametrize("camera, facts, error", [
+    ("", FACTS, r"\[x\] a venue without a test_camera has no release test"),
+    ('test_camera = "cam2"\n', FACTS.replace('box_user = "op"\n', ""), r"\[x.release\] has no box_user"),
+    ('test_camera = "cam2"\n', FACTS.replace('["mbc"]', "[]"), r"\[x.release\] loss_devices must name"),
+    ('test_camera = "cam2"\n', FACTS.replace('["mbc"]', '["a b"]'), r"\[x.release\] loss_devices must name"),
+    ('test_camera = "cam2"\n', FACTS.replace("-46", '"-46"'), r"\[x.release\] av_expected_ms must be a number"),
+])
+def test_the_facts_of_a_release_test_are_checked(tmp_path, camera, facts, error):
+    f = tmp_path / "venues.toml"
+    f.write_text(RELEASE + camera + facts)
+    with pytest.raises(store.StoreError, match=error):
+        store.load_venues(f)

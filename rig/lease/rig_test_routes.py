@@ -3,19 +3,22 @@
 page starts a venue's rig test and reads its reports through these (design: #259 comment "Design: the on-demand
 rig test"):
 
-  POST /rig-test/start  {venue, minutes}, {venue, kind: "check"} or {venue, kind: "cameras", inputs}  with `Authorization: Bearer <token>`
+  POST /rig-test/start  {venue, minutes}, {venue, kind: "check"}, {venue, kind: "release"} or
+                        {venue, kind: "cameras", inputs}  with `Authorization: Bearer <token>`
        202 {id}       the runner (bin/rig-test of the server's own release) runs as the transient user unit
                       `rig-test-<id>` (`systemd-run --user --collect`); its report is `<report dir>/<id>.json`
        400 {error}    no JSON object, a venue rig/facts/venues.toml does not name, a kind other than "test" (the
-                      default), "check" and "cameras", a test's minutes not a whole 1..30, another kind with minutes: a
-                      rig server from before the checks reads a start with minutes as a test, so they never carry them;
+                      default), "check", "cameras" and "release", a test's minutes not a whole 1..30, another kind with
+                      minutes: a rig server from before the checks reads a start with minutes as a test, so they never
+                      carry them (a release test's length follows from its cuts); "release" at a venue that has none;
                       "cameras" without `inputs`, the `wrong_inputs` of a report as the operator confirmed them
        401 {error}    no or a wrong bearer token, or no usable token file (every start is refused then)
-       409 {error}    a run of that venue, whatever its kind, goes on
+       409 {error}    a run of that venue, whatever its kind, goes on; a release test that has put the rig back and only
+                      decodes is in the way of another release test alone
        503 {error}    the report dir cannot be used, or the unit could not be started
   GET /rig-test.json  {running: [{id, venue, kind, minutes, started}], runs: [report, ...],
                        leases: {venue: {holders: [holder, ...]}}}
-       `kind` = "test", "check" or "cameras" (a report without it is a test); a check's `minutes` is 0 and its `pass` says
+       `kind` = "test", "check", "cameras" or "release" (a report without it is a test); `minutes` of all but a test is 0, a check's `pass` says
        nothing about the rig under load.
        `runs` = the last RUNS reports of each kind, newest first, a running test's partial one included; a report whose
        runner ended without finishing it is finished by the server: `verdict: "error"`, `ended`, and a step
@@ -61,13 +64,22 @@ MAX_BODY = 8192  # a camera put-back lists its inputs
 MINUTES = range(1, 31)
 RUNS = 20
 UNIT_PREFIX = "rig-test-"
+# what a runner that died with the rig held may have left there
+LEFT = {"test": "the event load may still run, the stream PC's OBS may still stream and record and show the test scene",
+        "cameras": "which camera each strih input is on is not known",
+        "release": "the event load may still run, the strih and the stream PC may still record, with the test's codes over the "
+                   "picture, and neither may stand where it stood before"}
 HOLDER_WORDS = ("repo", "run_id", "job", "reason", "acquired_at", "expected_release_at")
 SYSTEMCTL_TIMEOUT_S = 10
 CHECK_MAX_S = 600  # a check's reads, a camera put-back's steps, each at their limit
+# a release test: the rig's part, then both recordings copied, decoded and judged on dev1, each step past its own limit:
+# rig_release.MAX_S (test_rig_release_259 checks it)
+RELEASE_MAX_S = 5 * 3600
 RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
 # the unit's stop timeout: the runner's clean-up after a stop (the running child's interruption, the load's stop,
 # OBS's check, the lease), each part past its own limit: rig_test.STOP_S (test_rig_test_obs_259 checks it)
 STOP_GRACE_S = 840
+RELEASE_STOP_GRACE_S = 1800  # the same for a release test, which puts more back: rig_release.STOP_S
 
 
 def default_token_file() -> str:
@@ -84,9 +96,10 @@ def runner_command(run_id: str, venue: str, kind: str, minutes: int, out: str, e
     """The systemd-run line of one test: the runner of THIS release (realpath, never through `current`), the
     lease dir and the report dir the server uses passed on (a transient unit gets the user manager's
     environment, not the server's)."""
+    lasts = {"test": minutes * 60 + 3600, "release": RELEASE_MAX_S}.get(kind, CHECK_MAX_S)
+    grace = RELEASE_STOP_GRACE_S if kind == "release" else STOP_GRACE_S
     cmd = ["systemd-run", "--user", "--unit", unit_name(run_id), "--collect", "--quiet",
-           "--property=KillMode=mixed", f"--property=TimeoutStopSec={STOP_GRACE_S}",
-           f"--property=RuntimeMaxSec={minutes * 60 + 3600 if kind == 'test' else CHECK_MAX_S}",
+           "--property=KillMode=mixed", f"--property=TimeoutStopSec={grace}", f"--property=RuntimeMaxSec={lasts}",
            f"--description=dcontroller rig {kind} {run_id} ({venue}{f', {minutes} min' if kind == 'test' else ''}, #259)"]
     cmd += [f"--setenv={k}={v}" for k, v in sorted(env.items()) if v]
     return cmd + ["--", sys.executable, str(RELEASE / "bin" / "rig-test"), "--venue", venue,
@@ -118,6 +131,12 @@ def unit_running(name: str) -> bool:
         print(f"rig-test routes: systemctl rc {r.returncode} for {name}: read as running", file=sys.stderr)
         return True
     return r.stdout.strip() in RUNNING_STATES
+
+
+def _only_decodes(report: dict) -> bool:
+    """A release test whose clean-up is done: the rig is back and its lease let go."""
+    return store.kind_of(report) == "release" and any(
+        isinstance(s, dict) and s.get("step") == "clean-up" for s in report.get("steps") or [])
 
 
 def _holders_of(atoms: list, holders: list) -> list:
@@ -171,8 +190,7 @@ class Routes:
         lines = [f"the runner ended without finishing its report (no lock, unit {unit_name(run_id)} not running)"]
         names = {s.get("step"): s.get("ok") for s in steps if isinstance(s, dict)}
         if names.get("lease") is True and "clean-up" not in names:  # killed with the rig held (a reboot, a SIGKILL)
-            left = ("which camera each strih input is on is not known" if store.kind_of(report) == "cameras" else
-                    "the event load may still run, the stream PC's OBS may still stream and record and show the test scene")
+            left = LEFT.get(store.kind_of(report), LEFT["test"])
             lines.append(f"its clean-up did not run or did not finish: {left}, and the lease stays held until its beat "
                          "is stale")
         dead = dict(report, ended=store.utc(self.now()), verdict="error",
@@ -250,8 +268,11 @@ class Routes:
         minutes = body.get("minutes")
         if kind != "test":
             if minutes is not None:
-                what = "a check" if kind == "check" else "putting the cameras back"
+                what = {"check": "a check", "release": "a release test"}.get(kind, "putting the cameras back")
                 raise rlw.Reply(400, {"error": f"{what} takes no minutes"})
+            why = store.no_release(venue, venues[venue]) if kind == "release" else None
+            if why:
+                raise rlw.Reply(400, {"error": why})
             return venue, kind, 0
         if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes not in MINUTES:
             raise rlw.Reply(400, {"error": f"minutes must be a whole number from {MINUTES.start} to "
@@ -264,7 +285,8 @@ class Routes:
         except store.StoreError as exc:
             return rlw.Reply(503, {"error": str(exc)})
         for report in store.read_reports(self.report_dir):
-            if report.get("venue") == venue and self._view(report)[1]:
+            in_the_way = report.get("venue") == venue and (kind == "release" or not _only_decodes(report))
+            if in_the_way and self._view(report)[1]:
                 return rlw.Reply(409, {"error": f"{store.KINDS[store.kind_of(report)]} of {venue} runs: {report.get('id')} since "
                                                 f"{report.get('started')}"})
         now = self.now()
