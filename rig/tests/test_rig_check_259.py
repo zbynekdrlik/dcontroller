@@ -592,9 +592,35 @@ def test_the_intercom_beside_obs_keeps_obss_pin(pp, main_pins):
 
 
 @pytest.mark.parametrize("text", ["# moved\n", "500"])
-def test_a_pin_beside_vswitcher_that_does_not_read_is_never_taken_for_one_that_is_gone(cut, main_pins, text):
-    (main_pins / "intercom-vswitcher-release.pin").write_text(text)
+@pytest.mark.parametrize("file", ["intercom-vswitcher-release.pin", "capture-obs-release.pin"])
+def test_a_pin_of_one_cutter_that_does_not_read_is_never_taken_for_one_that_is_gone(cut, main_pins, file, text):
+    (main_pins / file).write_text(text)
     assert "camera-box main did not read (" in _versions(cut)[-1]
+
+
+def test_the_cameras_of_a_strih_that_obs_cuts_have_their_own_pin(pp, main_pins):
+    """PP, 27.12.2026: `cam1 vcapture 2.0.4, pinned v2.3.0`, the pin of the cameras of a strih that vswitcher cuts. PP's keep
+    the version with the NDI output until vswitcher takes over there (camera-box#1441)."""
+    (main_pins / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
+    (main_pins / "capture-release.pin").write_text("CAPTURE_RELEASE_TAG=v2.3.0\n")
+    (main_pins / "capture-obs-release.pin").write_text("CAPTURE_RELEASE_TAG=v1.9.1\n")
+    [line] = _versions(pp)
+    assert line.startswith("pins of camera-box main, read at 20")
+
+
+def test_a_camera_beside_obs_off_its_own_pin_is_named(pp, main_pins):
+    (main_pins / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
+    (main_pins / "capture-obs-release.pin").write_text("CAPTURE_RELEASE_TAG=v2.0.4\n")
+    lines = _versions(pp)
+    assert [x.split(" vcapture ")[0] for x in lines[:-1]] == ["FAIL: cam1", "FAIL: cam4", "FAIL: cam6", "FAIL: cam7"]
+    assert all(x.endswith(", pinned v2.0.4") for x in lines[:-1])
+
+
+def test_the_cameras_beside_vswitcher_keep_the_one_pin(cut, main_pins):
+    (main_pins / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
+    (main_pins / "capture-obs-release.pin").write_text("CAPTURE_RELEASE_TAG=v2.0.4\n")
+    [line] = _versions(cut)
+    assert line.startswith("pins of camera-box main, read at 20")
 
 
 def test_a_vswitcher_that_is_off_leaves_the_strih_to_obs(pp):

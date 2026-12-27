@@ -120,16 +120,16 @@ def _off(rate: float, want: float) -> bool:
 
 def versions(snap: dict, cameras: list, pins: dict, pins_are: str) -> tuple:
     """Every app against its pin, by the rig test's own rule. A camera's intercom that is stopped is `intercom`'s."""
-    faults = []
+    faults, cutter = [], rig_links_check.cuts(snap["strih"])
     for cam in cameras:
         side = snap["cams"].get(cam)
         if side is None:
             faults.append(f"{cam}: versions not read")
             continue
         apps = ["vcapture", "dsync"] + ([] if INTERCOM in side["stopped"] else [INTERCOM])
-        rig_links_check._versions(cam, side, pins, apps, faults)
-    for name, apps in (("strih", (rig_links_check.cuts(snap["strih"]), "dsync", "intercom-hub")), ("stream", ("obs", "dsync"))):
-        rig_links_check._versions(name, snap[name], pins, apps, faults)
+        rig_links_check._versions(cam, side, pins, apps, faults, cutter)
+    for name, apps in (("strih", (cutter, "dsync", "intercom-hub")), ("stream", ("obs", "dsync"))):
+        rig_links_check._versions(name, snap[name], pins, apps, faults, cutter)
     return _said(faults, [pins_are])
 
 
