@@ -513,7 +513,7 @@ def _warn_same_run(repo: str, run_id: str) -> None:
 
 def new_record(repo: str, run_id: str, run_url: str, job: str, expected_release_at: str, *, lease_id: str = "",
                stale_secs: str = "", max_hold_s: str = "", declared_hold_s: str = "", reason: str = "",
-               atoms: Optional[list] = None, now: Optional[datetime] = None) -> dict:
+               no_copies: str = "", atoms: Optional[list] = None, now: Optional[datetime] = None) -> dict:
     """A holder's record, the keys rig_lease_write_holder writes (+ its lease id, always)."""
     ns = time.time_ns() if now is None else int(now.timestamp() * 1_000_000_000)
     now = now or datetime.fromtimestamp(ns / 1_000_000_000, timezone.utc)
@@ -529,6 +529,8 @@ def new_record(repo: str, run_id: str, run_url: str, job: str, expected_release_
     reason = " ".join("".join(c if c.isprintable() else " " for c in reason).split())[:200]
     if reason:
         data["reason"] = reason
+    if no_copies == "1":
+        data["no_copies"] = True
     return data
 
 
@@ -824,6 +826,7 @@ def main(argv) -> int:
                 max_hold_s=os.environ.get("RIG_LEASE_HOLDER_MAX_HOLD_SECS", ""),
                 declared_hold_s=os.environ.get("RIG_LEASE_HOLDER_DECLARED_HOLD_SECS", ""),
                 reason=os.environ.get("RIG_LEASE_HOLDER_REASON", ""),
+                no_copies=os.environ.get("RIG_LEASE_HOLDER_NO_COPIES", ""),
                 atoms=[a for a in csv.split(",") if a])
             default = int(stale) if stale.isascii() and stale.isdigit() and int(stale) > 0 else DEFAULT_STALE_SECS
             line, rc = join(lease_dir, record, default)

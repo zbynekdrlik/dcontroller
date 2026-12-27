@@ -593,6 +593,7 @@ class Lease:
                 "RIG_LEASE_HOLDER_MAX_HOLD_SECS": str(self.hold_s),
                 "RIG_LEASE_HOLDER_DECLARED_HOLD_SECS": str(self.hold_s),
                 "RIG_LEASE_HOLDER_REASON": self.reason,
+                "RIG_LEASE_HOLDER_NO_COPIES": "1",  # it measures lost pictures (#400)
             })
         except subprocess.TimeoutExpired:
             return Step("lease", False, [f"the lease of {self.group} was not answered in {LEASE_TIMEOUT_S} s"])

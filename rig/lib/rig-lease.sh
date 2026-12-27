@@ -401,10 +401,12 @@ rig_lease_write_holder() {
   # issue 1580: RIG_LEASE_HOLDER_DECLARED_HOLD_SECS (a positive integer: the holder DECLARES its hold,
   # so scripts/rig_lease_refresh.py never rolls its release) and RIG_LEASE_HOLDER_REASON (why it
   # holds the rig: one printable line, control characters dropped, at most 200 characters).
+  # dcontroller#400: RIG_LEASE_HOLDER_NO_COPIES=1 = the remoteos gateway lets no background copy through
+  # while this holder has the box (written as `no_copies: true`; anything else = copies are allowed).
   python3 -c '
 import json, sys
 (repo, run_id, run_url, job, acquired_at, expected_release_at, path, lease_id, stale, max_hold, resources,
- declared, reason) = sys.argv[1:14]
+ declared, reason, no_copies) = sys.argv[1:15]
 data = {
     "repo": repo,
     "run_id": run_id,
@@ -424,11 +426,14 @@ if atoms:
 reason = " ".join("".join(c if c.isprintable() else " " for c in reason).split())[:200]
 if reason:
     data["reason"] = reason
+if no_copies == "1":
+    data["no_copies"] = True
 with open(path, "w") as f:
     json.dump(data, f)
 ' "$repo" "$run_id" "$run_url" "$job" "$acquired_at" "$expected_release_at" "$(rig_lease_holder_path)" \
     "${RIG_LEASE_HOLDER_LEASE_ID:-}" "${RIG_LEASE_HOLDER_STALE_SECS:-}" "${RIG_LEASE_HOLDER_MAX_HOLD_SECS:-}" \
-    "${RIG_LEASE_HOLDER_RESOURCES:-}" "${RIG_LEASE_HOLDER_DECLARED_HOLD_SECS:-}" "${RIG_LEASE_HOLDER_REASON:-}"
+    "${RIG_LEASE_HOLDER_RESOURCES:-}" "${RIG_LEASE_HOLDER_DECLARED_HOLD_SECS:-}" "${RIG_LEASE_HOLDER_REASON:-}" \
+    "${RIG_LEASE_HOLDER_NO_COPIES:-}"
   touch "$(rig_lease_heartbeat_path)"
 }
 

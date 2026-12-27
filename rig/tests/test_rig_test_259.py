@@ -327,6 +327,7 @@ def test_the_lease_is_held_scoped_with_its_hold_and_reason_while_the_test_runs(t
                                + rt.CLEANUP_S)
     assert rt.LOAD_EXTRA_S >= rt.GRADE_EXTRA_S, "the load must outlast the grade"
     assert "rig test of pp" in h["reason"]
+    assert h["no_copies"] is True, "a background copy would cost the pictures it measures (#400)"
 
 
 # --- readiness -------------------------------------------------------------------------------------------
