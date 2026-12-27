@@ -643,7 +643,7 @@ impl Scenes {
         let (absent, fates) = read(store, &taken, &now).map_err(SceneError::Store)?;
         let mut p = preview_with(&taken, &now, &absent, &fates);
         for u in &unread {
-            super::push_once(
+            super::compare::push_once(
                 &mut p.warnings,
                 format!("{u} did not answer the read: its rows will not be sent"),
             );
