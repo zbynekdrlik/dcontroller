@@ -8,12 +8,13 @@
 //! asked. A device is asked by its id: several share one PC's address, and
 //! an ask without an id is answered by any of them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use dcontroller_api::losses as api;
+use dcontroller_api::{State, losses as api};
 use dstack::discover::Device;
 use dstack::info::{LossFigures, client};
 use dstack::network_floor::Version;
@@ -43,8 +44,61 @@ fn id_to_ask(d: &Device) -> Option<[u8; 8]> {
     d.device_id.filter(|_| crate::resend::runs(d, FIRST))
 }
 
-/// The newest read per device (by its name in lower case), and when.
-pub type Latest = Arc<RwLock<HashMap<String, (api::LossNode, Instant)>>>;
+/// The newest read per device (by its name in lower case), and when; and
+/// the reads before it that [`api::Recent`] is counted from (#395).
+#[derive(Debug, Default)]
+pub struct Reads {
+    newest: HashMap<String, (api::LossNode, Instant)>,
+    window: HashMap<String, Window>,
+}
+
+pub type Latest = Arc<RwLock<Reads>>;
+
+impl Deref for Reads {
+    type Target = HashMap<String, (api::LossNode, Instant)>;
+    fn deref(&self) -> &Self::Target {
+        &self.newest
+    }
+}
+
+impl DerefMut for Reads {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.newest
+    }
+}
+
+/// One device's reads of the last [`api::RECENT_S`], of one run.
+#[derive(Debug, Default)]
+struct Window {
+    run: u64,
+    reads: VecDeque<(Instant, api::RxLosses)>,
+}
+
+impl Window {
+    /// The read `n` made at `at`: what came and was lost since the oldest
+    /// one kept. A new run, and counts that fell, begin anew.
+    fn add(&mut self, n: &api::LossNode, at: Instant) -> Option<api::Recent> {
+        let fell = |last: &(Instant, api::RxLosses)| {
+            n.rx.packets < last.1.packets || n.rx.gaps < last.1.gaps
+        };
+        if self.run != n.run_start_unix_ms || self.reads.back().is_some_and(fell) {
+            self.run = n.run_start_unix_ms;
+            self.reads.clear();
+        }
+        let old = |t: Instant| at.saturating_duration_since(t).as_secs() > api::RECENT_S;
+        while self.reads.front().is_some_and(|(t, _)| old(*t)) {
+            self.reads.pop_front();
+        }
+        let recent = self.reads.front().map(|(t, rx)| api::Recent {
+            secs: at.saturating_duration_since(*t).as_secs(),
+            packets: n.rx.packets - rx.packets,
+            gaps: n.rx.gaps - rx.gaps,
+            lost_frames: n.rx.lost_frames.saturating_sub(rx.lost_frames),
+        });
+        self.reads.push_back((at, n.rx.clone()));
+        recent
+    }
+}
 
 /// One read as the API gives it.
 fn node(device: &str, f: &LossFigures) -> api::LossNode {
@@ -61,6 +115,7 @@ fn node(device: &str, f: &LossFigures) -> api::LossNode {
             unicast_drops: f.rx.unicast_drops,
             late_packets: f.rx.late_packets,
         },
+        recent: None,
         tx: api::TxLosses {
             packets: f.tx.packets,
             restarts: f.tx.restarts,
@@ -126,11 +181,24 @@ fn run(dante: &Shared, latest: &Latest, stop: &AtomicBool) {
             },
             |d, heard| heard_from(latest, &d.name, heard),
         );
-        latest
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|k, _| keys.contains(k));
+        let mut all = latest.write().unwrap_or_else(|e| e.into_inner());
+        all.retain(|k, _| keys.contains(k));
+        all.window.retain(|k, _| keys.contains(k));
+        drop(all);
         crate::infopoll::pause(stop);
+    }
+}
+
+/// Says once that a device began to lose what it receives, or stopped.
+fn log_change(device: &str, before: Option<&api::LossNode>, now: &api::LossNode) {
+    let state = |n: &api::LossNode| n.recent.as_ref().map_or(State::Ok, api::Recent::state);
+    let (was, is) = (before.map_or(State::Ok, state), state(now));
+    let r = now.recent.clone().unwrap_or_default();
+    if is > State::Ok && was != is {
+        warn!(%device, state = is.class(), gaps = r.gaps, packets = r.packets, secs = r.secs,
+            "losses: device loses what it receives");
+    } else if was > State::Ok && is == State::Ok {
+        info!(%device, "losses: device loses nothing any more");
     }
 }
 
@@ -143,10 +211,12 @@ fn heard_from(latest: &Latest, device: &str, heard: Heard<LossFigures>) {
             if first {
                 info!(%device, app = f.app.is_some(), "losses: device answers its loss figures");
             }
-            latest.write().unwrap_or_else(|e| e.into_inner()).insert(
-                device.to_ascii_lowercase(),
-                (node(device, &f), Instant::now()),
-            );
+            let (key, at) = (device.to_ascii_lowercase(), Instant::now());
+            let mut n = node(device, &f);
+            let mut all = latest.write().unwrap_or_else(|e| e.into_inner());
+            n.recent = all.window.entry(key.clone()).or_default().add(&n, at);
+            log_change(device, all.get(&key).map(|o| &o.0), &n);
+            all.insert(key, (n, at));
         }
         Heard::Stopped => {
             warn!(%device, misses = MISSES, "losses: device stopped answering its loss figures");

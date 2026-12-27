@@ -37,11 +37,40 @@ pub struct LossNode {
     pub run_start_unix_ms: u64,
     pub read_unix_ms: u64,
     pub rx: RxLosses,
+    /// What of `rx` came in the last minutes ([`Recent`], #395); `None`
+    /// before the second read of this run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recent: Option<Recent>,
     pub tx: TxLosses,
     /// `None`: no engine of the stack touches a channel.
     pub engine: Option<EngineLosses>,
     /// `None`: the app hands no counts over.
     pub app: Option<AppLosses>,
+}
+
+/// What a device received and lost in the last [`RECENT_S`] of its reads
+/// (#395): the difference of its newest read and the oldest one of the
+/// window, of one run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Recent {
+    /// The time between the two reads.
+    pub secs: u64,
+    pub packets: u64,
+    /// As [`RxLosses::gaps`].
+    pub gaps: u64,
+    pub lost_frames: u64,
+}
+
+/// The window of [`Recent`], seconds: the Map's shortest.
+pub const RECENT_S: u64 = 300;
+
+impl Recent {
+    /// Its colour, by the one rule for what is lost a minute
+    /// ([`crate::capture_state`]): a gap now and then is none.
+    pub fn state(&self) -> crate::State {
+        crate::capture_state(self.gaps, 0, self.secs.max(60))
+    }
 }
 
 /// What did not reach the device, or came too late.
