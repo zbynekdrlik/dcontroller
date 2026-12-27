@@ -88,7 +88,7 @@ class RigRelease(rt.RigTest):
     """One release test."""
 
     kind = "release"
-    tools = (*rt.TOOLS, "ffmpeg", "ffprobe", "nice", "ionice")
+    tools = (*rt.TOOLS, "ffmpeg", "ffprobe", "nice")
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
@@ -491,7 +491,7 @@ class RigRelease(rt.RigTest):
         raw = copies / "sound.f32"
         self._made("its sound", decode.sound(here["stream"], raw), SOUND_S, lines, raw)
         try:
-            heard = self._run([*decode.LOW, sys.executable, str(TONES_JUDGE), str(raw)], SOUND_S).out
+            heard = self._run([*decode.NICE, sys.executable, str(TONES_JUDGE), str(raw)], SOUND_S).out
         except subprocess.TimeoutExpired:  # not measured, by the step `sound`: the picture is judged all the same
             heard = ""
             lines.append(f"its sound: not judged in {SOUND_S} s")

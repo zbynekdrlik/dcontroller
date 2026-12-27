@@ -29,6 +29,7 @@ mod hist;
 mod lamps;
 mod lat;
 mod leg;
+mod losing;
 mod machine;
 mod map;
 mod mapdetail;
@@ -155,6 +156,7 @@ fn App() -> impl IntoView {
         services: RwSignal::new(None),
         ready: RwSignal::new(readiness::Now::default()),
         addresses: RwSignal::new(dcontroller_api::Addresses::default()),
+        losing: RwSignal::new(Vec::new()),
     };
     provide_context(mp);
     // A rig service's settings form (#197), kept across the detail's redraws.

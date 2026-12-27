@@ -159,6 +159,7 @@ pub fn only(g: &Graph, layer: Layer) -> Graph {
         }
         if layer == Layer::Video && n.kind == NodeKind::Device {
             (n.same_name, n.dsync, n.resend_missing) = (None, None, None);
+            n.losing = None;
             (n.silent, n.leg_open, n.past_hub) = (false, false, false);
             n.badge = n.badge.take().filter(|b| b.1);
         }
@@ -486,6 +487,10 @@ pub(super) fn named_troubles(n: &Node, firewall: bool) -> Vec<(&'static str, Sta
     }
     if let Some((text, false)) = &n.badge {
         trouble.push(("map-node-clock", State::Bad, text.clone()));
+    }
+    // It loses what it receives (#395).
+    if let Some((text, st)) = &n.losing {
+        trouble.push(("map-node-losing", *st, text.clone()));
     }
     // Its capture loss by its rate (#292).
     if let Some((text, st)) = n.capture.as_ref().filter(|c| c.1 >= State::Warn) {

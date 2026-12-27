@@ -45,6 +45,8 @@ pub struct Reads {
     /// What each line and camera lost in the Map's newest window; `None`
     /// when the history DB did not give it.
     pub losses: Option<std::collections::HashMap<String, Lost>>,
+    /// What each dstack device lost of what it receives (`/api/losses`).
+    pub receives: Vec<api::losses::LossNode>,
     /// The host the video node list is read from.
     pub list_host: Option<String>,
     pub clocks: api::Clocks,
@@ -414,6 +416,7 @@ pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
     obs_trouble(r, &mut look);
     restarts(r, &mut look);
     clocks(r, &mut look);
+    receives::receives(r, &mut look);
     dante(entries, r, &mut look);
     production(entries, r, &mut look);
     history(r, unstored, &mut look);
@@ -1443,7 +1446,7 @@ fn no_longer(key: &str, entries: &[Entry], r: &Reads) -> Option<&'static str> {
                 .any(|n| v.left_out(n))
                 .then_some("left out of the Map"),
         },
-        "clock" => {
+        "clock" | "losing" => {
             let d = &r.dante;
             let heard = d.devices.enabled && d.silent <= STUCK && d.ran >= SETTLE;
             (heard && !d.devices.devices.iter().any(|x| same(&x.name, name)))
@@ -1461,6 +1464,8 @@ fn no_longer(key: &str, entries: &[Entry], r: &Reads) -> Option<&'static str> {
         _ => None,
     }
 }
+
+mod receives;
 
 #[cfg(test)]
 mod tests;

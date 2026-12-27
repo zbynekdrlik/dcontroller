@@ -208,7 +208,7 @@ It takes no minutes: every camera of the venue (`STRIH_CAMERAS`) is cut to for 6
 | `load totals` | as the test |
 | `vswitcher` | over the recording: no camera's `damaged`, `lost`, `repeated`, `dropped`, `offClock`, `tooLate` and no `lost`, `gaps`, `underruns` of the sound rose, and pictures and sound came |
 | `Dante loss` | no count of lost sound of the venue's `loss_devices` rose (its dcontroller's `GET /api/losses`, #340), none started again, sound came all the time |
-| `decode` | both recordings copied here at 200 Mb/s, their hashes checked, decoded at the lowest priority. No room (the copies + 10 GB), a copy or a decoder that fails = `error` |
+| `decode` | both recordings copied here at 200 Mb/s, their hashes checked, decoded before this machine's builds (nice 5). No room (the copies + 10 GB), a copy or a decoder that fails = `error` |
 | `picture` | vstack's gates, each with its figure and limit: pictures lost and one picture held (0; 4) of the strih's program at the stream PC and of the stream PC's recording, the length of the strih's recording (all windows), camera to strih (99 % within 400 ms), each window (4 not readable, 1 twice, 1 missing) and all of them (15 not readable), judder, even steps, doubled and torn pictures, the first picture after a cut (67 ms), each camera's picture minus sound (`av_expected_ms` +-30 ms), frozen cameras. The windows are the cuts that were made, by their times |
 | `sound` | the tones in both channels of the stream PC's recording: as long as the test recorded, no click, step or gap (`bin/release/program_audio_tones.py`) |
 

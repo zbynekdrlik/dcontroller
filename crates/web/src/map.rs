@@ -338,6 +338,9 @@ pub struct Node {
     /// A Dante device that announces itself although its PC's mDNS hub runs
     /// (#307, `mdnshub`): an amber trouble of its own.
     pub past_hub: bool,
+    /// A dstack device that loses what it receives (#395, `losing`): the
+    /// word and its state by how many a minute.
+    pub losing: Option<(String, State)>,
     /// A dstack receiver whose lost packets are not asked again (#164,
     /// `resend::missing`): an amber trouble of its own.
     pub resend_missing: Option<crate::resend::Missing>,
@@ -438,6 +441,7 @@ impl Node {
             lamp: None,
             leg_open: false,
             past_hub: false,
+            losing: None,
             resend_missing: None,
             dstack: None,
             dstack_off: None,

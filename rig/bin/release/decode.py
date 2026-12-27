@@ -23,7 +23,9 @@ FPS = 30                 # the program's, in both recordings
 EXPECTED_B = 1_300_000_000   # a recording of the strih or the stream PC (20 Mb/s, 6 to 8 minutes)
 LEFT_FREE_B = 10_000_000_000  # what the disk keeps beside the copies: this machine is every project's
 SOUND_B = 48000 * 4 * 2  # the raw sound, a second
-LOW = ["nice", "-n", "19", "ionice", "-c", "3"]
+# before this machine's builds, after what people do on it (zbynekdrlik/airuleset#1589: a measurement is no build). A picture
+# takes half a second of a processor, both recordings some three hours of one: at the lowest priority they did not end in time
+NICE = ["nice", "-n", "5"]
 # vswitcher's own configuration says where it records (its systemd/vswitcher-media.service)
 STRIH_FOLDER = "$(sed -n 's/^FOLDER=//p' ~/.config/vswitcher/media.env | tail -n 1 | tr -d '\"')"
 
@@ -61,7 +63,7 @@ def no_room(sizes: list, secs: float, free: int) -> str | None:
 
 
 def _verdict(program: Path, *args) -> list:
-    return [*LOW, "env", "RUST_LOG=info", str(program), *(str(a) for a in args)]
+    return [*NICE, "env", "RUST_LOG=info", str(program), *(str(a) for a in args)]
 
 
 def strih_part(program: Path, recording: Path, out: Path) -> list:
@@ -84,7 +86,7 @@ def merge(program: Path, strih: Path, stream: Path, run_id: int, schedule: Path,
 
 def sound(recording: Path, to: Path) -> list:
     """The first sound track of RECORDING as program_audio_tones.py reads it: both channels as they are."""
-    return [*LOW, "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(recording), "-map", "0:a:0", "-af", "pan=stereo|c0=c0|c1=c1",
+    return [*NICE, "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(recording), "-map", "0:a:0", "-af", "pan=stereo|c0=c0|c1=c1",
             "-f", "f32le", "-ar", "48000", str(to)]
 
 

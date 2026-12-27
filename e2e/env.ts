@@ -183,6 +183,18 @@ export function newEntries<T>(before: T[], now: T[]): T[] {
 export const problem = (page: import("@playwright/test").Page, name: string) =>
   page.getByTestId("map-tiles-top").getByTestId("map-problem").filter({ has: page.locator(".tile-title").getByText(name, { exact: true }) });
 
+/// The suite's test device sends to itself on the runner's own CPU: on a busy
+/// one it starves and really loses packets (#395), so its box is red for a
+/// reason of its own. A spec that checks another trouble's colour on it reads
+/// the server's real `/api/losses` without what was lost in the last minutes.
+export const noLosses = (page: import("@playwright/test").Page) =>
+  page.route("**/api/losses", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const n of json.nodes) delete n.recent;
+    await route.fulfill({ response, json });
+  });
+
 /// Opens the menu behind the burger and goes to a page (#122: the menu is
 /// closed until asked for). A page in the closed "Advanced" group (#221:
 /// map-tables, clock, network, changes) is behind its head: opened first.

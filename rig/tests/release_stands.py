@@ -312,7 +312,7 @@ class ReleasePorts(FakePorts):
             assert Path(cmd[cmd.index("-i") + 1]).read_bytes().startswith(b"stream")
             write_raw(cmd[-1], self.sound)
             return rt.Result(0, "", "")
-        if cmd[:5] == ["nice", "-n", "19", "ionice", "-c"]:
+        if cmd[:3] == ["nice", "-n", "5"]:
             self.calls.append(("decode", cmd))
             r = rt.Ports.run(self, cmd, env, timeout, abort)
             if str(rr.TONES_JUDGE) in cmd:
