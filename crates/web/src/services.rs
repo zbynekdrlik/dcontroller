@@ -1567,6 +1567,103 @@ mod tests {
         assert!(g2.edges.iter().all(|e| e.leg.is_none()));
     }
 
+    /// presenter's status at SNV, 27.12.2026: its TVs and the walls.
+    fn presenter() -> Service {
+        let tv = |id: &str, to: &str, health: &str, detail: &str| {
+            serde_json::json!({"id": id, "to": to, "kind": "stage", "direction": "down",
+                "state": "on", "health": health, "detail": detail,
+                "problems": if health == "ok" { vec![] } else { vec!["no page is paired"] }})
+        };
+        Service {
+            app: Some("presenter".into()),
+            status: serde_json::json!({
+                "stage_displays": {
+                    "b35b": {"label": "Stage SD2", "health": "ok"},
+                    "0459": {"label": "Stage SD3", "health": "bad"}
+                },
+                "links": [
+                    tv("stage-9035", "sd2l.lan", "ok", "Stage SD2"),
+                    tv("stage-384e", "sd3l.lan", "bad", "Stage SD3"),
+                    {"id": "wall", "to": "resolume.lan:8090", "kind": "resolume",
+                        "direction": "down", "state": "on", "health": "ok", "detail": "bridge"}
+                ]
+            }),
+            ..svc("10.0.7.21:80", "ok")
+        }
+    }
+
+    /// Owner, 27.12.2026 07:09 CET: the Video view had no stage display as a
+    /// device of its own. And one without power was red on a day off.
+    #[test]
+    fn a_stage_tv_is_a_device_of_its_own_and_one_not_connected_is_grey() {
+        let (mut g, d) = graph();
+        with_services(&mut g, &[presenter()], &d, None);
+        let tv = |name: &str| g.nodes.iter().position(|n| n.name == name).unwrap();
+        let (on, off) = (tv("Stage SD2"), tv("Stage SD3"));
+        let from = map::service_node_of(&g, "10.0.7.21:80").unwrap();
+        for (i, at) in [(on, "sd2l.lan"), (off, "sd3l.lan")] {
+            let n = &g.nodes[i];
+            assert_eq!(n.of, None, "at the top of the view, in no other's frame");
+            assert_eq!(n.at, [at], "its address below its name");
+            let e = g.edges.iter().find(|e| e.to == i).unwrap();
+            assert_eq!(e.from, from, "a line from presenter");
+        }
+        assert_eq!(map::node_state(&g, on).0, State::Ok);
+        assert_eq!(
+            map::node_state(&g, off),
+            (State::Unknown, "not connected".to_owned())
+        );
+        assert!(lines_wrong(&g).is_empty() && map::testkit::wrong(&g).is_empty());
+        let video = map::only(&g, map::Layer::Video);
+        let svg = map::svg(&video, &map::layout(&video), None);
+        for words in [
+            "Stage SD2",
+            "sd2l.lan",
+            "Stage SD3",
+            "sd3l.lan",
+            "not connected",
+        ] {
+            assert!(map::testkit::says(&svg, words), "{words}");
+        }
+        assert!(!svg.contains("node leg"), "no row of its own at presenter");
+        for other in [map::Layer::Audio, map::Layer::Intercom] {
+            assert!(
+                !map::only(&g, other)
+                    .nodes
+                    .iter()
+                    .any(|n| n.name == "Stage SD2")
+            );
+        }
+    }
+
+    /// The event needs that TV: then it is red, on its own box.
+    #[test]
+    fn an_event_makes_red_the_stage_tv_it_names() {
+        use dcontroller_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
+        let (mut g, d) = graph();
+        with_services(&mut g, &[presenter()], &d, None);
+        let set = |due| Readiness {
+            due,
+            items: vec![ReadyItem {
+                name: "stage TV SD3".into(),
+                state: ReadyState::Idle,
+                why: "bad".into(),
+                read: ReadyRead {
+                    kind: ReadKind::Service,
+                    target: "10.0.7.21:80".into(),
+                    pointer: Some("/stage_displays/0459/health".into()),
+                },
+            }],
+        };
+        let tv = g.nodes.iter().position(|n| n.name == "Stage SD3").unwrap();
+        let from = map::service_node_of(&g, "10.0.7.21:80").unwrap();
+        crate::readiness::with_readiness(&mut g, &set(false));
+        assert_eq!(map::node_state(&g, tv).0, State::Unknown);
+        crate::readiness::with_readiness(&mut g, &set(true));
+        assert_eq!(map::node_state(&g, tv).0, State::Bad);
+        assert!(g.nodes[from].ready.is_empty(), "said once, where it is");
+    }
+
     #[test]
     fn the_intercom_view_keeps_a_hub_that_names_itself_intercom_hub() {
         // A live hub (intercom v1.9.50) reports `app: "intercom-hub"`
