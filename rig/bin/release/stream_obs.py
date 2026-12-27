@@ -37,9 +37,10 @@ import rig_links_check  # noqa: E402
 
 PROGRAM = "JXS PGM src"  # the strih's program on every stream PC, by mediabox's name (rig_links_check grades it by the same)
 FILTER = "DistroAV QR Burn (latency probe)"
-DEADLINE_S = {"burn": 20.0, "unburn": 20.0, "record": 25.0, "stop": 80.0, "send": 30.0, "quiet": 60.0}  # a recording closes its file first
+DEADLINE_S = {"burn": 20.0, "unburn": 20.0, "record": 25.0, "stop": 80.0, "send": 30.0, "quiet": 80.0}  # a recording closes its file first
 GROWS_S = 10.0
-SENDS_S = 20.0  # and as long again before a stream that did not come is given up: OBS itself does after 30 s
+SENDS_S = 20.0
+COMES_S = 2 * SENDS_S  # after OBS was asked, no stream comes any more: it gives up a connect after 30 s
 RESTREAMER = ("rtmp://127.0.0.1:", "rtmp://localhost:")
 READ_EVERY_S = 0.5
 CAME = "it came"  # in FILE of `send`: OBS was seen to stream
@@ -146,19 +147,21 @@ def send(obs: Obs, state: Path) -> tuple:
 def quiet(obs: Obs, state: Path, ran: float, no_event: bool = False) -> tuple:
     if not state.exists():
         return "OBS was not asked to stream", None
-    came, until = state.read_text(encoding="utf-8") == CAME, time.monotonic() + SENDS_S
+    came, until, anew = state.read_text(encoding="utf-8") == CAME, time.monotonic() + COMES_S - ran, ""
     while not (now := obs.ask("GetStreamStatus"))["outputActive"]:
         if came:
             return "OBS did not stream any more", None
         if time.monotonic() >= until:  # it cannot be told to stop before it is connected
             return "OBS did not begin to stream", None
         time.sleep(READ_EVERY_S)
-    if came and not (no_event and now["outputDuration"] / 1000 < ran):
+    if came and no_event and (took := now["outputDuration"] / 1000) < ran - OURS_S:
+        anew = f", which began anew {took:.0f} s before"
+    elif came:
         _ours("streams", now, ran)
     obs.ask("StopStream")
     while obs.ask("GetStreamStatus")["outputActive"]:  # until the deadline
         time.sleep(READ_EVERY_S)
-    return "the stream is ended", time.time()
+    return "the stream is ended" + anew, time.time()
 
 
 def stop(obs: Obs, state: Path, ran: float) -> tuple:

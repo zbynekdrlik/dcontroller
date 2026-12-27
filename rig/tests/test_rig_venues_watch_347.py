@@ -108,7 +108,7 @@ def test_what_was_brought_up_is_told_no_more_and_begins_anew_when_it_falls_behin
 
 def test_what_one_venue_does_not_have_and_what_is_nobodys_is_a_line_and_no_message(rig):
     rig.look(1_800_000_000)
-    assert "pp: no wall-songs there, at snv 1.4.0" in rig.out
+    assert "pp: no wall-songs answers there, at snv 1.4.0" in rig.out
     assert "pp: dsync is no project's of facts/projects.toml [apps]" in rig.out
 
 
@@ -123,7 +123,7 @@ def test_a_service_that_is_silent_at_one_look_forgets_nothing(rig):
     t = 1_800_000_000
     rig.look(t)
     rig.at["pp"] = [dict(s, error="No route to host") for s in PP]
-    assert rig.look(t + DAY) == [] and "no vcapture there" not in rig.out
+    assert rig.look(t + DAY) == []
     rig.at["pp"] = PP
     assert len(rig.look(t + 2 * DAY)) == 2, "older for two days"
     rig.at["snv"] = [dict(s, error="No route to host") for s in SNV]

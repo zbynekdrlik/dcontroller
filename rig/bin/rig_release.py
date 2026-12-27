@@ -68,7 +68,8 @@ DECODE_S, SOUND_S, MERGE_S = 3600, 600, 900  # both recordings at once: 28 minut
 # what this test puts back beside rig_test's own, each part past its limit: vswitcher's four parts of at most 3, 2, 2 and 5
 # calls, three times each; the tones, the stream PC's recording and its marker, twice each
 OWN_CLEANUP_S = (3 * 12 * cuts.TIMEOUT_S + 8 * AGAIN_S + 4 * (SSH_S + rt.KILL_S) + 5 * AGAIN_S
-                 + sum(2 * (stream_obs.DEADLINE_S[do] + START_S + rt.KILL_S) for do in ("stop", "unburn", "quiet")))
+                 + sum(2 * (stream_obs.DEADLINE_S[do] + START_S + rt.KILL_S) for do in ("stop", "unburn", "quiet"))
+                 + 3 * rt.READ_TIMEOUT_S + 2 * (SSH_S + rt.KILL_S))  # is an event live; whose session restreamer holds
 STOP_S = rt.STOP_S + int(OWN_CLEANUP_S)  # the unit's stop timeout (rig_test_routes.RELEASE_STOP_GRACE_S)
 # versions, painter, set-up, tones and what stands around the cuts, each past its limit
 WORK_S = 1300

@@ -82,7 +82,7 @@ RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
 # the unit's stop timeout: the runner's clean-up after a stop (the running child's interruption, the load's stop,
 # OBS's check, the lease), each part past its own limit: rig_test.STOP_S (test_rig_test_obs_259 checks it)
 STOP_GRACE_S = 840
-RELEASE_STOP_GRACE_S = 2100  # the same for a release test, which puts more back: rig_release.STOP_S
+RELEASE_STOP_GRACE_S = 2400  # the same for a release test, which puts more back: rig_release.STOP_S
 
 
 def default_token_file() -> str:
