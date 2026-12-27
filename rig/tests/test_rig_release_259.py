@@ -128,6 +128,40 @@ def test_the_crews_output_that_was_on_stays_and_the_codes_a_dead_test_left_go(po
         "the stream PC's OBS: the marker is off (it was on before the test)"]
 
 
+def test_a_graphic_over_the_program_is_off_while_it_records_and_on_again_after_it(ports, tmp_path):
+    """SNV, 27.12.2026: Presenter's welcome with its countdown covered the QR codes of the whole recording, 6853 of 11131
+    pictures did not read, and the decoder did not come to an end."""
+    ports.vsw.state["cg"]["presenter"]["state"] = "on"
+    post, seen = ports.vsw.post, []
+
+    def records(what, body):
+        if what == "recording":
+            seen.append(ports.vsw.state["cg"]["presenter"]["state"])
+        return post(what, body)
+    ports.vsw.post = records
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and seen == ["off", "off"], report
+    assert left(ports) == {"graphics": ["presenter"]}
+    assert ("cg/presenter", {"on": False, "fadeMs": 0}) in ports.vsw.told
+    assert lines(report, "set-up")[-1].endswith(", over the program: the graphic 'presenter', off for the test")
+    assert "the strih's vswitcher: the graphic 'presenter' is on as before the test" in lines(report, "clean-up")
+
+
+def test_a_graphic_that_somebody_puts_over_the_program_ends_the_test_and_stays(ports, tmp_path):
+    _in_the_cuts(ports, lambda: ports.vsw.state["cg"]["sp-program"].update(state="fading-in"))
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and lines(report, "cuts") == ["the strih's vswitcher: somebody put the graphic 'sp-program' over the program"]
+    assert left(ports) == {"graphics": ["sp-program"]}
+
+
+def test_a_graphic_that_is_on_again_already_is_not_put_on_twice(ports, tmp_path):
+    ports.vsw.state["cg"]["presenter"]["state"] = "on"
+    _in_the_cuts(ports, lambda: ports.vsw.state["cg"]["presenter"].update(state="on"))
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and left(ports) == {"graphics": ["presenter"]}
+    assert [b["on"] for what, b in ports.vsw.told if what == "cg/presenter"] == [False], report
+
+
 # --- each gate fails by its name ---------------------------------------------------------------------------
 
 LOSS, CONT, AV = ("full_chain", "loss"), "all_cambox_continuity", "all_cambox_av_sync"

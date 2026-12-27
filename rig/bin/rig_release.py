@@ -234,12 +234,14 @@ class RigRelease(rt.RigTest):
         with self._step("set-up", STRIH):
             for what in cuts.WORDS:
                 strih.light(what)
+            strih.clear()
             strih.cut(self.boxes["cameras"][0])
         self._wait(cuts.SETTLE_S, "set-up")
         self.add(rt.Step("set-up", True, scene + [
             f"{rt.OBS_NAME}: {said}", f"{STRIH}: {' and '.join(cuts.WORDS.values())} on, '{self.boxes['cameras'][0]}' on program",
             f"found: program '{was['program']}', preview '{was['preview']}'" + "".join(
-                f", {word} {'on' if was[what] else 'off'}" for what, word in cuts.WORDS.items())]))
+                f", {word} {'on' if was[what] else 'off'}" for what, word in cuts.WORDS.items()) + (
+                f", over the program: {cuts.graphic(*was['over'])}, off for the test" if was["over"] else "")]))
 
     def _free(self, step: str) -> list:
         """The stream PC serves no event, else the step ends here -> what is to be said."""
@@ -271,6 +273,8 @@ class RigRelease(rt.RigTest):
         with self._step(step, STRIH):
             if not self.strih.expects(now["program"]):
                 raise cuts.Moved(now["program"])
+            if now["over"]:  # it covers the test picture
+                raise cuts.NotDone(f"somebody put {cuts.graphic(*now['over'])} over the program")
             if self.strih.file and (gone := self.strih.records(now)):
                 raise cuts.NotDone(gone)
 
@@ -417,6 +421,10 @@ class RigRelease(rt.RigTest):
         self.strih.put_back(what)
         return f"{cuts.WORDS[what]} is off " + ("(it was on before the test)" if self.strih.found[what] else "as before the test")
 
+    def _covered(self, name: str) -> str:
+        self.strih.cover(name)
+        return f"{cuts.graphic(name)} is on as before the test"
+
     def _clean_parts(self) -> list:
         """What lies over the picture first: an event may have gone live. The load ends before the crew's output does, which
         its monitors watch, and the program goes back last. Each part is made sure of by itself, so a lost lease does not
@@ -443,6 +451,8 @@ class RigRelease(rt.RigTest):
         if vs is not None:
             last.append(("the strih's program", lambda: self._back(
                 STRIH, vs.program_back, f"the program is not put back, it was '{vs.found['program']}'")))
+            last += [(cuts.graphic(name), lambda name=name: self._back(
+                STRIH, lambda: self._covered(name), f"{cuts.graphic(name)} may still be off")) for name in vs.taken_off]
         parts = super()._clean_parts()
         at = next((i for i, (name, _) in enumerate(parts) if name.startswith("the lease")), len(parts))
         return first + parts[:at] + last + parts[at:]
