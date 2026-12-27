@@ -737,12 +737,16 @@ class RigTest:
     def save(self) -> None:
         store.rlsc.write_json(self.out, self.report)
 
-    def add(self, step: Step, first: bool = False) -> Step:
-        self.report["steps"].insert(0 if first else len(self.report["steps"]), step.as_json())
+    def keep(self) -> None:
+        """The report as it stands, saved; a disk that does not take it stops no test."""
         try:
             self.save()
         except OSError as exc:
             print(f"rig-test: the report {self.out} could not be written: {exc}", file=sys.stderr)
+
+    def add(self, step: Step, first: bool = False) -> Step:
+        self.report["steps"].insert(0 if first else len(self.report["steps"]), step.as_json())
+        self.keep()
         return step
 
     def need(self, step: Step, error: bool = False) -> None:
@@ -1224,10 +1228,7 @@ class RigTest:
         error = error or bool(self.beater is not None and self.beater.lost)
         self.report["verdict"] = "error" if error else "fail" if failed else "pass"
         self.report["ended"] = store.utc(self.ports.now())
-        try:
-            self.save()
-        except OSError as exc:
-            print(f"rig-test: the report {self.out} could not be written: {exc}", file=sys.stderr)
+        self.keep()
         return self.report
 
     def finish(self) -> bool:
@@ -1241,10 +1242,10 @@ class RigTest:
         line."""
         if self.is_back is None:
             self.is_back = False  # a part of it that a stop ended is never run again
-            self.is_back = self._put_back()
+            self.is_back = self._way_back()
         return self.is_back
 
-    def _put_back(self) -> bool:
+    def _way_back(self) -> bool:
         try:
             watched = self._watched() if self.load_started else ([], [])  # before the clean-up stops the load
             ran = self.ports.monotonic() - self.load_since if self.load_started else 0
