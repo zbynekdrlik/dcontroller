@@ -18,7 +18,7 @@ use dcontroller_api::service::{MACHINE_APP, Service};
 use dcontroller_api::{Devices, MachineJoin, VideoReport};
 
 use super::text::{NAME_H, NAME_PX, ROW_PX, SMALL_H, SMALL_PX, plain_width, width, wrap};
-use super::views::{machine_of, rows_of};
+use super::views::{machine_node_of, machine_of, rows_of};
 use super::{Edge, Graph, Node, NodeKind, Rect, State, esc};
 
 /// The second line of a machine with no name of its own: it carries its
@@ -372,16 +372,43 @@ pub fn with_machines(
             ..e.clone()
         })
         .collect();
-    let mut out = Graph {
+    let mut out = ends_at_pcs(&Graph {
         nodes,
         edges,
         places: g.places.clone(),
         sites: g.sites.clone(),
         parts,
-    };
+    });
     // What each frame says of its services' legs, on the whole graph.
     rows::settle(&mut out);
     out
+}
+
+/// `g` with each leg to a port of another PC ending at that PC (#385:
+/// presenter's LED wall is Arena at `resolume-snv.lan:8090`, no service of
+/// the rig), found by its name or its address; the leg's own small box
+/// goes. A port of the service's own PC, or of one the Map does not have,
+/// keeps its box.
+fn ends_at_pcs(g: &Graph) -> Graph {
+    let pc = |i: usize| -> Option<usize> {
+        let n = &g.nodes[i];
+        let (host, port) = n.name.rsplit_once(':')?;
+        if n.kind != NodeKind::Leg || port.parse::<u16>().is_err() {
+            return None;
+        }
+        let short = host.split('.').next().unwrap_or(host);
+        let m = at(g, &n.name)
+            .and_then(|m| machine_node_of(g, m))
+            .or_else(|| machine_node_of(g, short))?;
+        (n.of.and_then(|s| machine_of(g, s)) != Some(m)).then_some(m)
+    };
+    let to: Vec<Option<usize>> = (0..g.nodes.len()).map(pc).collect();
+    let mut out = g.clone();
+    for e in &mut out.edges {
+        e.to = to[e.to].unwrap_or(e.to);
+    }
+    let keep: Vec<bool> = to.iter().map(Option::is_none).collect();
+    super::views::sub(&out, &keep, |_| true)
 }
 
 /// The name machine `m` went by before its services named it (`went`,

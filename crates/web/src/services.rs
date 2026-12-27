@@ -76,6 +76,12 @@ pub fn leg_target(g: &Graph, services: &[Service], from: usize, to: &str) -> Opt
 /// The kind of a leg that takes another service's web page (#385).
 pub const WEB: &str = "web";
 
+/// The kind of a leg to a display its service shows a page on (#385).
+pub const STAGE: &str = "stage";
+
+/// What a display that shows nothing of its service says.
+pub const NOT_CONNECTED: &str = "not connected";
+
 /// The box behind the host a web page is taken from (#385: vswitcher takes
 /// presenter's pages by their address, `to` is the host it names): the
 /// service listed at it, else the box whose page the rig knows there
@@ -180,7 +186,6 @@ fn with_legs(
     from: usize,
 ) {
     let lamps = s.lamps().unwrap_or_default();
-    let gone = s.gone();
     for l in s.links() {
         let (state, weak) = leg_now(video, services, s, &lamps, &l);
         // A camera's JPEG XS leg is the strih's line of the same link (#289).
@@ -205,6 +210,14 @@ fn with_legs(
                 continue;
             }
             Drawn::Own => {}
+        }
+        if l.kind.eq_ignore_ascii_case(STAGE) {
+            let to = screen_box(g, s, &l, state);
+            let dark = g.nodes[to].gone;
+            let state = if dark { State::Unknown } else { state };
+            let words = dark.then(|| NOT_CONNECTED.to_owned());
+            g.edges.push(line(s, from, to, &l, state, words, None));
+            continue;
         }
         let web = l.kind.eq_ignore_ascii_case(WEB);
         let to = if web {
@@ -234,36 +247,81 @@ fn with_legs(
                 n.lines[0] = weak.clone().unwrap_or_else(|| state.class().to_owned());
             }
         }
-        g.edges.push(Edge {
-            senders: Vec::new(),
-            source_left: false,
-            quiet: false,
-            sel: Sel::Leg {
-                service: s.id.clone(),
-                id: l.id.clone(),
-            },
-            from,
-            to,
-            state,
-            // Its latency when the service names it (#213: every line
-            // carries its latency when it is known); else no label.
-            label: l
-                .latency_us
-                .filter(|_| !gone && !l.off)
-                .map_or_else(String::new, map::ms_short),
-            lost: None,
-            title: l.title(),
-            weight: (0, 0),
-            uncarried: 0,
-            leg: Some(LegLine {
-                kind: l.kind.clone(),
-                arrows: l.arrows(),
-            }),
-            words: weak.clone().or_else(|| l.off.then(|| "off".to_owned())),
-            more: String::new(),
-            trouble: weak,
-        });
+        let words = weak.clone().or_else(|| l.off.then(|| "off".to_owned()));
+        g.edges.push(line(s, from, to, &l, state, words, weak));
     }
+}
+
+/// Leg `l` of service `s` as a line of its own.
+fn line(
+    s: &Service,
+    from: usize,
+    to: usize,
+    l: &Link,
+    state: State,
+    words: Option<String>,
+    trouble: Option<String>,
+) -> Edge {
+    Edge {
+        senders: Vec::new(),
+        source_left: false,
+        quiet: false,
+        sel: Sel::Leg {
+            service: s.id.clone(),
+            id: l.id.clone(),
+        },
+        from,
+        to,
+        state,
+        // Its latency when the service names it (#213: every line
+        // carries its latency when it is known); else no label.
+        label: l
+            .latency_us
+            .filter(|_| !s.gone() && !l.off)
+            .map_or_else(String::new, map::ms_short),
+        lost: None,
+        title: l.title(),
+        weight: (0, 0),
+        uncarried: 0,
+        leg: Some(LegLine {
+            kind: l.kind.clone(),
+            arrows: l.arrows(),
+        }),
+        words,
+        more: String::new(),
+        trouble,
+    }
+}
+
+/// The display at the end of leg `l` of `s` (#385), by its label: a box at
+/// the top of the view, its address below its name. One that shows nothing
+/// of its service is dark, whatever the reason: a TV without power is no
+/// fault on a day with no event, and the event set names those it needs.
+fn screen_box(g: &mut Graph, s: &Service, l: &Link, state: State) -> usize {
+    let label = match l.detail.as_str() {
+        "" => l.to.as_str(),
+        d => d,
+    };
+    // Two of one label are told apart by their addresses.
+    let taken = g.nodes.iter().any(|n| n.name.eq_ignore_ascii_case(label));
+    let name = if taken { l.to.as_str() } else { label };
+    let entry = s.status["stage_displays"].as_object().and_then(|all| {
+        let (id, _) = all.iter().find(|(_, d)| d["label"] == l.detail.as_str())?;
+        Some(format!("/stage_displays/{id}"))
+    });
+    let dark = state == State::Bad;
+    g.nodes.push(Node {
+        rx: 1,
+        health: Some(if dark { State::Unknown } else { state }),
+        gone: dark,
+        at: Some(l.to.clone())
+            .filter(|t| t != name)
+            .into_iter()
+            .collect(),
+        entry,
+        ..Node::new(name, NodeKind::Screen, [String::new(), String::new()])
+    });
+    g.nodes.len() - 1
 }
 
 /// How a rig service's leg is drawn on the Map.
@@ -1583,9 +1641,7 @@ mod tests {
                 },
                 "links": [
                     tv("stage-9035", "sd2l.lan", "ok", "Stage SD2"),
-                    tv("stage-384e", "sd3l.lan", "bad", "Stage SD3"),
-                    {"id": "wall", "to": "resolume.lan:8090", "kind": "resolume",
-                        "direction": "down", "state": "on", "health": "ok", "detail": "bridge"}
+                    tv("stage-384e", "sd3l.lan", "bad", "Stage SD3")
                 ]
             }),
             ..svc("10.0.7.21:80", "ok")
@@ -1634,6 +1690,65 @@ mod tests {
                     .any(|n| n.name == "Stage SD2")
             );
         }
+    }
+
+    /// presenter#1148: the LED wall is Arena on another PC, no service of
+    /// the rig: its line ends at that PC, no row `resolume.lan:8090` here.
+    #[test]
+    fn a_leg_to_a_port_of_another_pc_ends_at_that_pc() {
+        let (mut g, d) = graph();
+        let wall = |to: &str| {
+            serde_json::json!({"id": to, "to": to, "kind": "resolume", "direction": "down",
+                "state": "on", "health": "bad", "problems": ["no answer"]})
+        };
+        let mut from = presenter();
+        from.status["links"] = serde_json::json!([
+            wall("resolume.lan:8090"),
+            wall("10.0.7.40:8090"),
+            wall("elsewhere.lan:8090")
+        ]);
+        let on = |id: &str, name: &str, app: &str| Service {
+            app: Some(app.into()),
+            machine: Some(dcontroller_api::service::ServiceMachine {
+                name: name.into(),
+                addresses: vec![id.rsplit_once(':').unwrap().0.into()],
+            }),
+            ..svc(id, "ok")
+        };
+        let services = [
+            from,
+            on("10.0.7.30:8920", "resolume", "songplayer"),
+            on("10.0.7.40:8940", "songs", "wall-songs"),
+        ];
+        with_services(&mut g, &services, &d, None);
+        let g = map::machines::with_machines(&g, &d, None, &services, &[]);
+        let ends: Vec<(&str, NodeKind)> = g
+            .edges
+            .iter()
+            .filter(|e| e.leg.is_some())
+            .map(|e| (g.nodes[e.to].name.as_str(), g.nodes[e.to].kind))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                ("resolume", NodeKind::Machine),
+                ("songs", NodeKind::Machine),
+                ("elsewhere.lan:8090", NodeKind::Leg),
+            ],
+            "by the PC's name, by its address; a PC nobody knows stays its own box"
+        );
+        let video = map::only(&g, map::Layer::Video);
+        assert_eq!(
+            lines_wrong(&video)[0],
+            (
+                "presenter → resolume".into(),
+                "no answer".into(),
+                State::Bad
+            ),
+            "its trouble is the line's"
+        );
+        let svg = map::svg(&video, &map::layout(&video), None);
+        assert!(!map::testkit::says(&svg, "resolume.lan:8090"));
     }
 
     /// The event needs that TV: then it is red, on its own box.
