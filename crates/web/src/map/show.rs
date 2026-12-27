@@ -44,9 +44,11 @@ pub fn expected_off(g: &mut Graph, shows: &[DeviceShow]) {
 /// side have none: they go with the box they hang from.
 fn kept_by(n: &Node) -> Option<Cow<'_, str>> {
     match n.kind {
-        NodeKind::Device | NodeKind::Missing | NodeKind::Video | NodeKind::Service => {
-            Some(Cow::Borrowed(&n.name))
-        }
+        NodeKind::Device
+        | NodeKind::Missing
+        | NodeKind::Video
+        | NodeKind::Service
+        | NodeKind::Screen => Some(Cow::Borrowed(&n.name)),
         NodeKind::Machine => Some(Cow::Owned(machine_key(&n.name))),
         NodeKind::Leg | NodeKind::Asio => None,
     }

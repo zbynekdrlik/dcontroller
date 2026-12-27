@@ -1,0 +1,70 @@
+import { test, expect, type ConsoleMessage } from "@playwright/test";
+
+// The stage displays (#385, owner 27.12.2026): the Video view had none as a
+// device of its own. presenter names each as a link of kind `stage`; here its
+// answer (1.4.0 at SNV) is added to the suite's own services. A display's
+// setting and its place are kept by its label, on the real server.
+const PRESENTER = "e2e-presenter.lan:80";
+const ON = "E2E Stage SD2";
+const DARK = "E2E Stage SD3";
+
+test("a stage display is a device of its own with presenter's line, grey while not connected, and hidden by its own setting", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const tv = (id: string, to: string, detail: string, problems: string[]) =>
+    ({ id, to, kind: "stage", direction: "down", state: "on", health: problems.length ? "bad" : "ok", problems, detail });
+  await page.route("**/api/services", async (route) => {
+    const response = await route.fetch();
+    const all = await response.json();
+    const status = {
+      app: "presenter", version: "1.4.0", health: "ok", problems: [],
+      stage_displays: { b35b: { label: ON, health: "ok" }, "0459": { label: DARK, health: "bad" } },
+      links: [tv("stage-1", "sd2l.lan", ON, []), tv("stage-2", "sd3l.lan", DARK, ["no page is paired with the display"])],
+    };
+    all.push({ ...all[0], id: PRESENTER, host: "e2e-presenter.lan", app: "presenter", version: "1.4.0", health: "ok", problems: [], status, error: null, machine: null, listed_by: null });
+    await route.fulfill({ response, json: all });
+  });
+  const setting = async () =>
+    ((await page.request.get("/api/places").then((r) => r.json())).shows as { device: string; show: string }[]).find((s) => s.device === DARK)?.show ?? "always";
+
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto("/#map/video");
+  const map = page.getByTestId("map");
+  const node = (name: string) => map.locator(`[data-testid="map-node"][data-node="${name}"]`);
+  await page.getByTestId("map-layer-video").click();
+  await expect(node(ON)).toBeVisible({ timeout: 40_000 });
+  try {
+    // Each at the top of its column, its address below its name.
+    await expect(node(ON)).toHaveClass(/\bscreen\b/);
+    await expect(node(ON)).toContainText("sd2l.lan");
+    await expect(node(ON)).toHaveAttribute("data-top", "");
+    const line = (to: string) => map.locator(`[data-testid="map-edge"][data-from="${PRESENTER}"][data-to="${to}"]`);
+    await expect(line(ON)).toBeAttached();
+    // The one without power: grey, said why, no trouble of the rig.
+    await expect(node(DARK)).toHaveClass(/\bmissing\b/);
+    await expect(node(DARK)).toContainText("not connected");
+    await expect(node(DARK)).not.toHaveClass(/\b(bad|warn)\b/);
+    await expect(line(DARK)).toHaveAttribute("data-state", "unknown");
+    await expect(page.locator('[data-testid^="tile-"]', { hasText: DARK })).toHaveCount(0);
+
+    // A click opens its panel: when it is drawn is set there.
+    await node(DARK).click();
+    const edit = page.locator(`[data-testid="map-show"][data-device="${DARK}"]`);
+    await expect(edit).toHaveAttribute("data-show", "always");
+    page.once("dialog", (d) => void d.accept());
+    await edit.locator('[data-testid="map-show-value"][data-value="when-on"]').click();
+    await expect(edit).toHaveAttribute("data-show", "when-on");
+    expect(await setting()).toBe("when-on");
+    await expect(node(DARK)).toHaveCount(0);
+    await expect(node(ON)).toBeVisible();
+    await expect(page.getByTestId("map-hidden")).toContainText("hidden");
+  } finally {
+    expect((await page.request.post("/api/map-show", { data: { device: DARK, show: "always" } })).status()).toBe(200);
+  }
+  expect(await setting()).toBe("always");
+  expect(msgs).toEqual([]);
+});

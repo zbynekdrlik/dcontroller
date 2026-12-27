@@ -210,13 +210,25 @@ pub(super) fn place_of(graph: Memo<map::Graph>, shown: Memo<Option<map::Sel>>) -
         let i = match &sel {
             map::Sel::Leg { .. } => map::edge_of(g, &sel)
                 .map(|e| e.to)
-                .filter(|&i| g.nodes[i].kind == map::NodeKind::Leg),
+                .filter(|&i| matches!(g.nodes[i].kind, map::NodeKind::Leg | map::NodeKind::Screen)),
             _ => map::chosen_box(g, Some(&sel)),
         }?;
         let owner = map::drag_owner(g, i).to_owned();
         let other = owner != g.nodes[i].name;
         let standing = map::place_of(g, i).unwrap_or_default().to_owned();
         Some((owner, other, standing))
+    })
+}
+
+/// The display leg `id` of `service` ends at (#385), by its box's name.
+fn screen_of(all: Memo<map::Graph>, service: &str, id: &str) -> Option<String> {
+    let sel = map::Sel::Leg {
+        service: service.to_owned(),
+        id: id.to_owned(),
+    };
+    all.with(|g| {
+        let n = &g.nodes[map::edge_of(g, &sel)?.to];
+        (n.kind == map::NodeKind::Screen).then(|| n.name.clone())
     })
 }
 
@@ -446,8 +458,10 @@ pub(super) fn actions(d: Detail) -> AnyView {
             <crate::svcswitch::Switches machine=name all=d.all/>
         }
         .into_any(),
-        map::Sel::Leg { service, .. } => view! {
+        map::Sel::Leg { service, id } => view! {
             <a class="act" href=map::Sel::Service { id: service.clone() }.hash() data-testid="map-act-service">"Its service and settings"</a>
+            // A display is a device of its own (#385): when it is drawn.
+            {screen_of(d.all, &service, &id).map(|name| view! { <crate::mapshow::ShowEdit device=name/> })}
             {place}
         }
         .into_any(),

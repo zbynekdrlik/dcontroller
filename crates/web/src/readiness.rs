@@ -147,7 +147,17 @@ pub fn with_readiness(g: &mut Graph, r: &Readiness) {
             on_line(g, item);
             continue;
         }
-        if let Some(b) = map::chosen_box(g, Some(&sel(&item.read))) {
+        // A display's entry on that display (#385), else on its service.
+        let display = item.read.pointer.as_deref().and_then(|p| {
+            let of = |e: &String| {
+                p.strip_prefix(e.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+            };
+            g.nodes
+                .iter()
+                .position(|n| n.entry.as_ref().is_some_and(of))
+        });
+        if let Some(b) = display.or_else(|| map::chosen_box(g, Some(&sel(&item.read)))) {
             g.nodes[b].ready.push(Need::of(item));
         }
     }

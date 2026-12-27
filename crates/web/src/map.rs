@@ -244,6 +244,9 @@ pub enum NodeKind {
     /// What a rig service's leg reaches that the map has no box for (#198):
     /// a phone, an ALSA or HDMI leg. A small box under its service.
     Leg,
+    /// A display a service shows its page on (#385: presenter's stage TVs),
+    /// by its label: a device of its own at the end of its service's leg.
+    Screen,
     /// A machine (#260): a PC, a mediabox, a device. A frame whose rows
     /// are its parts (the boxes that hang from it): its Dante devices, its
     /// video node, its rig services ([`machines`]).
@@ -351,6 +354,9 @@ pub struct Node {
     pub lead: Option<String>,
     pub leg_lines: Vec<(State, String)>,
     pub leg: Option<(Sel, State)>,
+    /// A display's entry in its service's status (`/stage_displays/<id>`),
+    /// by which the event set names it (#385). `None` for every other box.
+    pub entry: Option<String>,
     /// The event set's entries not ok that this box is (#294,
     /// `readiness::with_readiness`): a bad of its own state, said on its
     /// box and its row. Empty for every other box.
@@ -438,6 +444,7 @@ impl Node {
             lead: None,
             leg_lines: Vec::new(),
             leg: None,
+            entry: None,
             ready: Vec::new(),
             at: Vec::new(),
             pages: Vec::new(),

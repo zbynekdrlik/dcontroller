@@ -41,6 +41,10 @@ pub fn with(g: &mut Graph, d: &Devices, a: &Addresses) {
     for i in 0..g.nodes.len() {
         let machine = machine_of(g, i).map(|m| g.nodes[m].name.clone());
         let n = &g.nodes[i];
+        // A display's address is its service's word (#385).
+        if n.kind == NodeKind::Screen {
+            continue;
+        }
         let (at, pages) = match (n.kind, &machine) {
             (NodeKind::Machine, _) => {
                 let (hosts, dante) = n.lines[0]

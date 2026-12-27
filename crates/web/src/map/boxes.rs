@@ -8,7 +8,7 @@
 //! click on it chooses (`data-sel`). Pure: [`super::svg_with`] calls it.
 
 use super::text::{NAME_H, NAME_PX, SMALL_H, SMALL_PX, width, wrap};
-use super::views::{GONE, named_troubles, with_program};
+use super::views::{gone_word, named_troubles, with_program};
 use super::{
     Graph, Node, NodeKind, Placed, State, drag_owner, esc, in_trouble, machine_of, machines,
     node_sel,
@@ -68,7 +68,7 @@ fn lines(g: &Graph, i: usize) -> Vec<Line> {
     if n.unreachable {
         out.push(Line::new("map-node-why", State::Bad, "not answering"));
     } else if n.gone {
-        out.push(Line::new("map-node-why", State::Unknown, GONE));
+        out.push(Line::new("map-node-why", State::Unknown, gone_word(n)));
     } else if n.off {
         out.push(Line::new("map-node-why", State::Unknown, "off"));
     } else if n.kind == NodeKind::Service && n.health == Some(State::Unknown) {
@@ -269,6 +269,8 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
         NodeKind::Video if n.gone => " video missing",
         NodeKind::Video => " video",
         NodeKind::Leg => " leg",
+        NodeKind::Screen if n.gone => " screen missing",
+        NodeKind::Screen => " screen",
         NodeKind::Machine => " machine",
     };
     // Its frame's colour is its own trouble (#213): a rig service's
@@ -282,7 +284,7 @@ pub(super) fn svg(g: &Graph, p: &Placed, i: usize, place: &str, m: &Marks) -> St
     let mut attrs = n
         .service()
         .map_or_else(String::new, |id| format!(r#" data-service="{}""#, esc(id)));
-    if n.kind == NodeKind::Leg
+    if matches!(n.kind, NodeKind::Leg | NodeKind::Screen)
         && let Some(e) = g.edges.iter().find(|e| e.to == i && e.leg.is_some())
     {
         attrs.push_str(&format!(r#" data-edge="{}""#, esc(&e.sel.hash())));

@@ -59,6 +59,14 @@ pub const UNREACHABLE: &str = "unreachable";
 /// Dante device's.
 pub const GONE: &str = "not on the network";
 
+/// [`GONE`], or a display's word for it (#385): it may well be on.
+pub(super) fn gone_word(n: &Node) -> &'static str {
+    match n.kind {
+        NodeKind::Screen => crate::services::NOT_CONNECTED,
+        _ => GONE,
+    }
+}
+
 /// A rig service the Intercom view shows (#198), by the app it names.
 pub fn is_intercom(app: Option<&str>) -> bool {
     app.is_some_and(|a| INTERCOM.contains(&a))
@@ -173,7 +181,7 @@ fn belongs(g: &Graph, i: usize, layer: Layer) -> bool {
         // troubles are said in Video.
         NodeKind::Device if picture(&g.nodes[i]) => layer != Layer::Intercom,
         NodeKind::Device | NodeKind::Missing | NodeKind::Asio => layer == Layer::Audio,
-        NodeKind::Video => layer == Layer::Video,
+        NodeKind::Video | NodeKind::Screen => layer == Layer::Video,
         NodeKind::Service => {
             layer == service_layer(app) && (!helper(app) || in_trouble(g, i)) && !never_met(g, i)
         }
@@ -376,7 +384,7 @@ pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) 
     }
     // Its PC off or not on the network: no trouble (#345).
     if n.gone {
-        return (State::Unknown, GONE.to_owned());
+        return (State::Unknown, gone_word(n).to_owned());
     }
     if let Some(h) = n.health {
         // A leg's own box in trouble says why (its leg's words); any other
@@ -388,7 +396,7 @@ pub(super) fn own_state(g: &Graph, i: usize, firewall: bool) -> (State, String) 
     }
     match n.kind {
         NodeKind::Missing => (State::Unknown, n.lines[0].clone()),
-        NodeKind::Leg => (State::Unknown, "reached by a leg".to_owned()),
+        NodeKind::Leg | NodeKind::Screen => (State::Unknown, "reached by a leg".to_owned()),
         NodeKind::Machine => {
             // Each row as its frame says it (#280): a service with its own
             // parts down is in their trouble, a firewall that is off is the
@@ -621,7 +629,7 @@ pub fn node_sel(g: &Graph, i: usize) -> Option<Sel> {
         NodeKind::Service => Some(Sel::Service { id: n.name.clone() }),
         // Its leg; inside a frame (#280) in a view that does not draw the
         // leg, the leg the whole graph gave it.
-        NodeKind::Leg => g
+        NodeKind::Leg | NodeKind::Screen => g
             .edges
             .iter()
             .find(|e| e.to == i && e.leg.is_some())
