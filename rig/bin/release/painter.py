@@ -1,0 +1,69 @@
+"""dcontroller#259 -- the test camera's painter: it draws the test picture (a QR code with a number and a time for each
+picture) that every camera of the venue gets, and plays the marker the sound is timed by. Proved before anything of the
+rig is changed; its marker log is what the sound is judged against. Nothing is written on the test camera here.
+
+The unit and the log are vstack's painter as mediabox installs it, the same on every test camera."""
+from __future__ import annotations
+
+import re
+
+from . import box
+
+UNIT = "cam2-painter"  # by this name on every test camera (the bundle's rig-mode-state.sh)
+MARKERS = "/run/rig-qpsk-markers.csv"
+HEADER = "index,frame_id,emit_ts_ns"
+A_SECOND = 2           # the painter plays a marker about every half second
+SPARE_S = 120          # the log is read that much further back than the test recorded
+CLOCK_OFF_S = 0.5      # vstack leaves out 1 s on each side of a cut: a clock further off would give a picture to the wrong camera
+
+PROBE = (f"st=$(systemctl is-active {UNIT} 2>/dev/null || true); "
+         f"rid=$(journalctl -b -u {UNIT} -o cat --no-pager -g 'frame-probe start' 2>/dev/null "
+         r"| sed -n 's/.*frame-probe start: .*run_id=\([0-9][0-9]*\).*/\1/p' | tail -n 1); "
+         f"n1=$(wc -l < {MARKERS} 2>/dev/null || echo 0); sleep 2; n2=$(wc -l < {MARKERS} 2>/dev/null || echo 0); "
+         r"printf 'active=%s\nrun_id=%s\nmarkers=%s\nmarkers2=%s\nnow_ns=%s\n' "
+         '"$st" "$rid" "$n1" "$n2" "$(date +%s%N)"')
+
+
+def _whole(text: str | None) -> int | None:
+    return int(text) if text and re.fullmatch(r"\d+", text, re.ASCII) else None
+
+
+def proved(out: str, asked_ns: int, answered_ns: int) -> tuple:
+    """PROBE's answer OUT, asked for and got at these times of this machine's clock -> (the painter's run id, the
+    faults, the facts). The run id is the one in its codes: vstack tells them by it from every other code."""
+    got = box.said(out)
+    active, run_id = got.get("active") or "not read", _whole(got.get("run_id"))
+    before, after, now = (_whole(got.get(k)) for k in ("markers", "markers2", "now_ns"))
+    faults = []
+    if active != "active":
+        faults.append(f"the painter does not run ({active})")
+    if run_id is None:
+        faults.append("the painter does not say its run id")
+    if before is None or after is None:
+        faults.append("the marker log was not read")
+    elif after <= before:
+        faults.append(f"the painter plays no marker: its log stood at {before} lines for 2 s")
+    off = None if now is None else max(asked_ns - now, now - answered_ns, 0) / 1e9
+    if off is None:
+        faults.append("its clock was not read")
+    elif off > CLOCK_OFF_S:
+        faults.append(f"its clock is {off:.1f} s or more off this machine's (limit {CLOCK_OFF_S:g} s): the cuts could not be placed")
+    return run_id, faults, [f"run id {run_id}", f"{after - before} marker(s) in 2 s"] if not faults else []
+
+
+def markers_script(secs: float) -> str:
+    """The log's head and its newest lines, enough for SECS."""
+    rows = int(secs + SPARE_S) * A_SECOND * 2
+    return (f"head -n 3 {MARKERS} | grep -v '^[0-9]'; tail -n {rows + 3} {MARKERS} | grep '^[0-9]' | tail -n {rows}")
+
+
+def markers_fault(text: str, secs: float) -> str | None:
+    """What is wrong with the marker log read after SECS of recording."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    names = [ln for ln in lines if not ln.startswith("#") and not ln[0].isdigit()]
+    rows = sum(ln[0].isdigit() for ln in lines)
+    if names != [HEADER]:
+        return f"the marker log has another head than {HEADER}"
+    if rows < secs:  # half of what it plays
+        return f"the marker log has {rows} markers, too few for {secs:.0f} s"
+    return None

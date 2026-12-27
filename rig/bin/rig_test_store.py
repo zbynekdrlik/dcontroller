@@ -4,8 +4,9 @@ server's routes (lease/rig_test_routes.py).
 
 A report is one JSON file `<dir>/<id>.json`:
   {id, venue, kind, minutes, started, ended, verdict, steps: [{step, ok, lines: [str]}]}
-`kind` is "test" (under the event's load), "check" (nothing changed on the rig, `minutes` 0) or "cameras" (the strih's
-inputs put back on their cameras, `minutes` 0); a report without it, written before there were checks, is a test
+`kind` is "test" (under the event's load), "check" (nothing changed on the rig, `minutes` 0), "cameras" (the strih's
+inputs put back on their cameras, `minutes` 0) or "release" (the picture and the sound judged from the recordings of
+both boxes, `minutes` 0: its length follows from its cuts); a report without it, written before there were checks, is a test
 (`kind_of`). A check and a camera put-back that read the strih's OBS carry `wrong_inputs`: its inputs with
 another camera, port or sender than declared, each {input, was: {camera, port, sender}, from, to} (`from` and `to` in
 words), [] = none. A check that passed says nothing about a rig under load.
@@ -47,12 +48,14 @@ DIR_MODE_SHARED = 0o770
 DIR_MODE_PRIVATE = 0o700
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
 # what the rig server starts, each with its name in a sentence
-KINDS = {"test": "a rig test", "check": "a rig check", "cameras": "a camera put-back"}
+KINDS = {"test": "a rig test", "check": "a rig check", "cameras": "a camera put-back", "release": "a release test"}
 CAMERA_INPUT = re.compile(r"([1-9]\d{2,4})x([1-9]\d{2,4})@([1-9]\d{0,2}(?:\.\d+)?)", re.ASCII)
 CAMERA = re.compile(r"cam[1-9]\d?", re.ASCII)
 VENUE = re.compile(r"[a-z][a-z0-9-]{0,15}", re.ASCII)
 VERDICTS = ("pass", "fail", "error")
 VENUE_KEYS = ("lease", "readiness_url", "cam_login", "stream_login", "camera_input")
+RELEASE_WORDS = ("strih_login", "box_user")
+DANTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,30}", re.ASCII)
 
 
 class StoreError(Exception):
@@ -73,8 +76,8 @@ def new_id(venue: str, now: datetime) -> str:
 
 
 def load_venues(path: Path = VENUES) -> dict[str, dict]:
-    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input, test_camera}}; every key a non-empty
-    string, `test_camera` (`cam2`) None at a venue without one, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
+    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input, test_camera, release}}; every key a non-empty
+    string, `release` what the release test needs of the venue (`_release_facts`), None where there is none, `test_camera` (`cam2`) None at a venue without one, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
     `readiness_address` None when not named (the URL is then dialled by its own host) and only with an https URL
     (the certificate proves one of our boxes answers there; every venue's box has the same name, so WHICH venue
     answers is this file's word alone)."""
@@ -102,7 +105,36 @@ def load_venues(path: Path = VENUES) -> dict[str, dict]:
         venues[name]["test_camera"] = test_camera = entry.get("test_camera")
         if test_camera is not None and not (isinstance(test_camera, str) and CAMERA.fullmatch(test_camera)):
             raise StoreError(f"{path}: [{name}] test_camera must be like cam2")
+        venues[name]["release"] = _release_facts(entry.get("release"), f"{path}: [{name}.release]")
+        if venues[name]["release"] and test_camera is None:
+            raise StoreError(f"{path}: [{name}] a venue without a test_camera has no release test")
     return venues
+
+
+def _release_facts(entry, where: str) -> dict | None:
+    """{strih_login, box_user, loss_devices: [name, ...], av_expected_ms} of a venue's `release` table."""
+    if entry is None:
+        return None
+    entry = entry if isinstance(entry, dict) else {}
+    missing = [k for k in RELEASE_WORDS if not isinstance(entry.get(k), str) or not entry[k].strip()]
+    if missing:
+        raise StoreError(f"{where} has no {', '.join(missing)}")
+    devices, av = entry.get("loss_devices"), entry.get("av_expected_ms")
+    if not isinstance(devices, list) or not devices or not all(isinstance(d, str) and DANTE_NAME.fullmatch(d) for d in devices):
+        raise StoreError(f"{where} loss_devices must name the Dante devices whose lost sound counts")
+    if isinstance(av, bool) or not isinstance(av, (int, float)):
+        raise StoreError(f"{where} av_expected_ms must be a number of milliseconds")
+    return {**{k: entry[k].strip() for k in RELEASE_WORDS}, "loss_devices": list(devices), "av_expected_ms": av}
+
+
+def no_release(name: str, facts: dict) -> str | None:
+    """Why the venue NAME has no release test, None when it has one: the painter's test picture that it films and
+    records stands on a test camera (`_release_facts`)."""
+    if facts["test_camera"] is None:
+        return f"venue {name} has no test camera to paint the test picture, so it has no release test"
+    if facts["release"] is None:
+        return f"venue {name} has no facts for a release test (rig/facts/venues.toml)"
+    return None
 
 
 WRONG_INPUT = re.compile(r"JXS cam[1-9]\d? src", re.ASCII)
