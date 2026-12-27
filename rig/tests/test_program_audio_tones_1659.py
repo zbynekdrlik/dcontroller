@@ -4,21 +4,20 @@ The E2E was green while mbc lost samples: it read counters of the OBS inputs, ne
 test records, cam2 plays two quiet steady tones under its marker, and scripts/program_audio_tones.py must
 find every hole, repeat or jump in them, name its time, and never pass a track without the tones.
 
-Tier-0: numpy + ffmpeg, no rig.
+Imported from camera-box (rig/bin/PROVENANCE.md). numpy, no ffmpeg, no rig.
 """
 import json
 import pathlib
 import subprocess
 import sys
-import wave
 
 import numpy as np
 import pytest
 
-SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / "scripts"
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "bin" / "release"
 sys.path.insert(0, str(SCRIPTS))
 
-import program_audio_tones as pt
+import program_audio_tones as pt  # noqa: E402
 
 FS = 48000
 LEVEL = 10 ** (-30 / 20)
@@ -134,13 +133,9 @@ def test_a_covered_track_is_never_a_pass():
     assert v["verdict"] != "PASS"
 
 
-def write_wav(path, chans):
-    data = np.stack(chans, 1)
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(len(chans))
-        w.setsampwidth(2)
-        w.setframerate(FS)
-        w.writeframes((np.clip(data, -1, 1) * 32767).astype("<i2").tobytes())
+def write_raw(path, chans):
+    """The sound as decode.sound() leaves it: float32, the channels interleaved."""
+    np.stack(chans, 1).astype("<f4").tofile(path)
 
 
 def run_cli(path, *extra):
@@ -149,18 +144,19 @@ def run_cli(path, *extra):
     return r.returncode, json.loads(r.stdout.strip().splitlines()[-1])
 
 
-def test_the_recording_codec_keeps_the_fault_and_the_clean_track(tmp_path):
+def test_each_channel_of_the_file_is_judged_alone(tmp_path):
     clean, bad = track(30), track(30, edit=hole(14.45, 12))
     for name, right, want in (("clean", clean, 0), ("bad", bad, 1)):
-        write_wav(tmp_path / f"{name}.wav", [clean, right])
-        subprocess.run(["ffmpeg", "-v", "error", "-i", str(tmp_path / f"{name}.wav"), "-c:a", "aac", "-b:a", "320k",
-                        str(tmp_path / f"{name}.mp4")], check=True)
-        rc, doc = run_cli(tmp_path / f"{name}.mp4")
+        write_raw(tmp_path / f"{name}.f32", [clean, right])
+        rc, doc = run_cli(tmp_path / f"{name}.f32")
         assert rc == want, doc
-    # the fault is only on the right channel: each channel is judged alone, never a mix of both
+    # the fault is only on the right channel: never a mix of both
     assert [c["verdict"] for c in doc["channels"]] == ["PASS", "FAIL"]
 
 
-def test_an_unreadable_file_is_unknown(tmp_path):
-    rc, doc = run_cli(tmp_path / "none.mp4")
-    assert rc == 2 and doc["verdict"] == "UNKNOWN"
+@pytest.mark.parametrize("content", [None, b"", b"\0" * 12], ids=["missing", "empty", "half-a-sample-of-stereo"])
+def test_an_unreadable_file_is_unknown(tmp_path, content):
+    if content is not None:
+        (tmp_path / "x.f32").write_bytes(content)
+    rc, doc = run_cli(tmp_path / "x.f32")
+    assert rc == 2 and doc["verdict"] == "UNKNOWN" and doc["channels"][0]["reason"], doc

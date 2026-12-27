@@ -20,23 +20,17 @@ lets them back within 0.2 s, so only a drop far below that is `gone`; around the
 only a big step counts. `coverage` says how much was measured in full. Each channel is judged alone.
 
 Verdict: PASS; FAIL = an event; UNKNOWN = not measurable (no tones, too weak, too little coverage, unreadable
-file). The E2E treats UNKNOWN as a failure. A hole of 2 samples (0.04 ms) is mostly found, not always.
+file). The release test treats UNKNOWN as a failure. A hole of 2 samples (0.04 ms) is mostly found, not always.
 
-CLI: program_audio_tones.py FILE [--stream K] [--channels N] -> one JSON line; exit 0 PASS, 1 FAIL, 2 UNKNOWN.
+CLI: program_audio_tones.py FILE [--channels N] -> one JSON line; exit 0 PASS, 1 FAIL, 2 UNKNOWN. FILE is the sound
+of the recording as decode.sound() writes it: float32 (little endian) at 48 kHz, the channels interleaved.
 """
 import argparse
 import functools
 import json
-import os
 import sys
 
 import numpy as np
-
-_HERE = os.path.dirname(os.path.abspath(__file__))
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
-
-from vban_sine_continuity import AnalysisError, read_channel
 
 FS = 48000
 TONES_HZ = (17527, 18428)
@@ -195,13 +189,19 @@ def judge(x):
     return out
 
 
-def judge_file(path, stream=0, channels=2):
-    rows = []
-    for c in range(channels):
-        try:
-            rows.append(judge(read_channel(path, stream, c)))
-        except AnalysisError as e:
-            rows.append({"verdict": "UNKNOWN", "reason": str(e), "events": []})
+def read_channels(path, channels):
+    """The channels of the raw FILE, each float64. Raises OSError, or ValueError for no or half a sound."""
+    x = np.fromfile(path, dtype="<f4")
+    if x.size == 0 or x.size % channels:
+        raise ValueError("%s holds no sound of %d channels (%d samples)" % (path, channels, x.size))
+    return list(x.reshape(-1, channels).T.astype(np.float64))
+
+
+def judge_file(path, channels=2):
+    try:
+        rows = [judge(x) for x in read_channels(path, channels)]
+    except (OSError, ValueError) as e:
+        rows = [{"verdict": "UNKNOWN", "reason": str(e), "events": []}] * channels
     order = [r["verdict"] for r in rows]
     verdict = "FAIL" if "FAIL" in order else "PASS" if order and set(order) == {"PASS"} else "UNKNOWN"
     return {"verdict": verdict, "channels": rows}
@@ -210,10 +210,9 @@ def judge_file(path, stream=0, channels=2):
 def main(argv=None):
     ap = argparse.ArgumentParser(description="the steady-tone verdict on a recording (issue 1659)")
     ap.add_argument("file")
-    ap.add_argument("--stream", type=int, default=0)
     ap.add_argument("--channels", type=int, default=2)
     a = ap.parse_args(argv)
-    doc = judge_file(a.file, a.stream, a.channels)
+    doc = judge_file(a.file, a.channels)
     print(json.dumps(doc))
     return {"PASS": 0, "FAIL": 1}.get(doc["verdict"], 2)
 
