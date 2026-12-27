@@ -42,6 +42,7 @@ def picture(verdict: dict, schedule: list) -> tuple:
     for side, name in SIDES:
         said.measured(f"{name}, lost pictures", lambda: _lost(verdict["full_chain"]["loss"][side]))
         said.measured(f"{name}, one picture held", lambda: _held(verdict["full_chain"]["loss"][side]["hold"]))
+    said.measured("the strih's recording, its length", lambda: _long(verdict["nodes"]["strih"]["analyzed_secs"], schedule))
     said.measured("camera to strih, in the strih's recording", lambda: _late(verdict["latency"]["cam_strih_gate"]))
     try:
         _windows(said, verdict["all_cambox_continuity"], schedule)
@@ -65,10 +66,17 @@ def _held(hold: dict) -> tuple:
     return hold["within_bound"], f"{hold['max_hold_frames']} pictures at most (limit {hold['bound']})"
 
 
+def _long(secs: float, schedule: list) -> tuple:
+    """vstack asks no length of this recording, which alone has the time from the camera to the strih."""
+    asked = (schedule[-1]["end_ns"] - schedule[0]["start_ns"]) / 1e9
+    return secs >= asked, f"{secs:.0f} s (at least {asked:.0f} s, all windows)"
+
+
 def _late(gate: dict) -> tuple:
     if gate["p99_ms"] is None:
         return False, "not measured: no picture with both times"
-    return gate["pass"], f"99 % within {gate['p99_ms']:.0f} ms (limit {gate['bound_p99_ms']:.0f} ms)"
+    return gate["pass"], (f"99 % within {gate['p99_ms']:.0f} ms (limit {gate['bound_p99_ms']:.0f} ms), the shortest "
+                          f"{gate['min_ms']:.0f} ms (below 0: the clocks are apart)")
 
 
 def _windows(said: Said, found: dict, schedule: list) -> None:
@@ -98,13 +106,19 @@ def _windows(said: Said, found: dict, schedule: list) -> None:
     said.measured("doubled pictures", lambda: (twice["pass"], f"{twice['worst_raw_duplicate_fraction']:.3f} at worst "
                                                               f"(limit {twice['bound_duplicate_fraction']:g} in a masked window)"))
     tear, cold = found["tear"], found["cold_cut_onset"]
-    said.measured("torn pictures", lambda: (
-        bool(tear["windows"]) and all(w["tear_gate_pass"] is True and w["decodable_frames"] > 0 for w in tear["windows"]),
-        f"{max(w['tear_frames'] for w in tear['windows'])} in a window at worst (limit {tear['tear_fraction_ceiling']:g} of them, "
-        f"from {tear['tear_frame_count_floor']} on)"))
+    said.measured("torn pictures", lambda: _torn(tear))
     said.measured("first picture after a cut", lambda: (
         cold["pass"], f"after {cold['worst_wakeup_latency_ns'] / 1e6:.0f} ms at worst in {cold['cold_transitions_found']} cuts "
                       f"(limit {cold['wakeup_latency_max_ns'] / 1e6:.0f} ms)"))
+
+
+def _torn(tear: dict) -> tuple:
+    if tear["signal_operable"] is not True:
+        return False, "not measured: the small codes that show it were not readable"
+    windows = tear["windows"]
+    return (bool(windows) and all(w["tear_gate_pass"] is True and w["decodable_frames"] > 0 for w in windows),
+            f"{max(w['tear_frames'] for w in windows)} in a window at worst (limit {tear['tear_fraction_ceiling']:g} of them, "
+            f"from {tear['tear_frame_count_floor']} on)")
 
 
 def _in_step(av: dict, cam: str) -> tuple:
@@ -174,7 +188,11 @@ def dante(reads: list, devices: list, start: float, end: float) -> tuple:
         said.measured(f"{name}, lost sound", lambda: _device(seen, start, end))
     for name in sorted(set(reads[0]) & set(reads[-1]) - {d.lower() for d in devices}) if reads else []:
         a, b = reads[0][name], reads[-1][name]
-        lost = _losses(a, b) if a["run_start_unix_ms"] == b["run_start_unix_ms"] else {}
+        try:
+            lost = _losses(a, b) if a["run_start_unix_ms"] == b["run_start_unix_ms"] else {}
+        except NOT_THERE as exc:
+            said.lines.append(f"{name}, not judged: {_missing(exc)}")
+            continue
         if lost:
             said.lines.append(f"{b['device']} counted a loss too, not judged: {_counts(lost)}")
     return said.ok, said.lines
@@ -183,7 +201,7 @@ def dante(reads: list, devices: list, start: float, end: float) -> tuple:
 def _losses(a: dict, b: dict) -> dict:
     def count(read: dict, key: str) -> int:
         part, name = key.split(".")
-        return (read[part] or {}).get(name, 0)
+        return 0 if read[part] is None else read[part][name]  # None: the device has no such part
     return {k: n for k in LOST if (n := count(b, k) - count(a, k))}
 
 

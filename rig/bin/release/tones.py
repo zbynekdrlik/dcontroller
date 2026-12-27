@@ -41,8 +41,11 @@ def ran_dry(rows: str) -> int:
     return sum(ln.startswith("underrun,") for ln in rows.splitlines())
 
 
-def judged(out: str) -> tuple:
-    """program_audio_tones.py's answer -> (ok, lines). Not measured is a fault, never a pass."""
+def judged(out: str, secs: float) -> tuple:
+    """program_audio_tones.py's answer for a recording of SECS and more -> (ok, lines). Not measured is a fault, never a
+    pass."""
+    if not out.strip():
+        return False, ["FAIL: the recorded sound: not measured: its judge gave no answer"]
     try:
         doc = json.loads(out)
         channels = doc["channels"]
@@ -52,8 +55,11 @@ def judged(out: str) -> tuple:
             if c["verdict"] == "UNKNOWN":
                 lines.append(f"FAIL: {who}: not measured: {c['reason']}")
                 continue
-            lines.append(f"{'' if c['verdict'] == 'PASS' else 'FAIL: '}{who}: {c['event_count']} clicks, steps or gaps (limit 0), "
-                         f"{c['coverage']:.0%} of it measured (limit {COVERAGE_MIN:.0%}), tones at "
+            if c["seconds"] < secs:
+                lines.append(f"FAIL: {who}: only {c['seconds']:.0f} s of sound, {secs:.0f} s were recorded")
+                ok = False
+            lines.append(f"{'' if c['verdict'] == 'PASS' else 'FAIL: '}{who}: {c['event_count']} clicks, steps or gaps in "
+                         f"{c['seconds']:.0f} s (limit 0), {c['coverage']:.0%} of it measured (limit {COVERAGE_MIN:.0%}), tones at "
                          f"{', '.join(f'{x:g}' for x in c['tone_dbfs'])} dBFS")
             lines += [f"FAIL: {who}: {'+'.join(e['kinds'])} at {e['at_s']:.3f} s" for e in c["events"][:SHOWN]]
     except (ValueError, KeyError, TypeError) as exc:

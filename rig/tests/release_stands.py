@@ -3,8 +3,9 @@
 What the runner sends runs for real as far as it goes: the box-side scripts in a bash with this file's systemctl,
 journalctl, date and sleep; stream_obs.py against an OBS whose state is a JSON file; the decode commands with a
 recording-verdict that answers in the shape of a real run's verdict (release_verdict.json, trimmed); the judge of the
-tones on a real sound. ssh and scp themselves, vswitcher's HTTP and ffmpeg are played here. `at` breaks things: a function
-called before every step of the clock, every command and every request."""
+tones on a real sound of 6 s, whose length alone is told as the recording's (`heard_s`). ssh and scp themselves, vswitcher's
+HTTP and ffmpeg are played here. `at` breaks things: a function called before every step of the clock, every command and
+every request."""
 from __future__ import annotations
 
 import json
@@ -33,8 +34,9 @@ BOX = {
     "systemctl": '[ "$1 $2" = "is-active cam2-painter" ] || exit 9; cat "$BOX/painter"',
     "journalctl": 'echo "2026-12-27 frame-probe start: mode=paint run_id=$(cat "$BOX/run_id") fps=60"',
     "date": 'if [ "$1" = +%s%N ]; then cat "$BOX/now_ns"; else exec /bin/date "$@"; fi',
-    # the painter goes on while a script sleeps: two markers, and its word about the tones
-    "sleep": '''[ -e "$BOX/silent" ] || printf '9,9,9\\n8,8,8\\n' >> "$BOX/run/rig-qpsk-markers.csv"
+    # the time goes on, and so does the painter while a script sleeps: two markers, and its word about the tones
+    "sleep": '''n=$(cat "$BOX/now_ns"); ms=$(/usr/bin/awk -v s="$1" 'BEGIN {printf "%d", s * 1000}'); echo $((n + ms * 1000000)) > "$BOX/now_ns"
+[ -e "$BOX/silent" ] || printf '9,9,9\\n8,8,8\\n' >> "$BOX/run/rig-qpsk-markers.csv"
 q="$BOX/run/rig-pilot-tones"; l="$q.csv"
 if [ -e "$q" ]; then grep -q "^on," "$l" || { [ -e "$BOX/no-tones" ] || echo "on,1,0,for $(cat "$q") s" >> "$l"; }
 elif grep -q "^on," "$l"; then printf 'underrun,2,48,\\noff,3,0,\\n' >> "$l"; fi''',
@@ -100,6 +102,7 @@ if "--extract-partial" in a:
     json.dump({"box": side, "bytes": len(open(of("--" + side), "rb").read())}, open(of("--out"), "w"))
     sys.exit()
 v, windows = json.load(open(%(verdict)r)), json.load(open(of("--switch-schedule")))
+v["nodes"]["strih"]["analyzed_secs"] = (windows[-1]["end_ns"] - windows[0]["start_ns"]) / 1e9 + 9
 c = v["all_cambox_continuity"]
 for key in ("segments", "tear"):
     rows = c[key] if key == "segments" else c[key]["windows"]
@@ -201,7 +204,8 @@ class ReleasePorts(FakePorts):
         program.write_text(DECODER % {"plan": str(self.plan), "verdict": str(VERDICT)})
         program.chmod(0o755)
         (Path(os.environ["RIG_SECRETS_DIR"]) / "rig-strih-login").write_text("stand-in: only looked for\n")
-        self.sound = [track(6.0)] * 2
+        self.sound, self.heard_s = [track(6.0)] * 2, 489.0
+        self.clock_off, self.ssh_s = 0.0, (0.3, 0.1)  # the machines' clock against this one's; ssh's way there and back
         self.losses = {}      # (device, "rx.gaps") -> its count from now on
         self.recorded_at = None
         venues = rt.store.load_venues()
@@ -298,7 +302,11 @@ class ReleasePorts(FakePorts):
             return rt.Result(0, "", "")
         if cmd[:5] == ["nice", "-n", "19", "ionice", "-c"]:
             self.calls.append(("decode", cmd))
-            return rt.Ports.run(self, cmd, env, timeout, abort)
+            r = rt.Ports.run(self, cmd, env, timeout, abort)
+            if str(rr.TONES_JUDGE) in cmd:
+                doc = json.loads(r.out)
+                return rt.Result(r.rc, json.dumps(dict(doc, channels=[dict(c, seconds=self.heard_s) for c in doc["channels"]])), r.err)
+            return r
         return super().run(cmd, env, timeout, abort)
 
     def ssh(self, cmd, timeout):
@@ -317,9 +325,13 @@ class ReleasePorts(FakePorts):
             if self.broken_copy == who:
                 Path(cmd[-1]).write_bytes(b"half")
             return rt.Result(0, "", "")
-        (self.box / "now_ns").write_text(f"{self.time_ns()}\n")
+        self.clock += self.ssh_s[0]
+        began = self.time_ns() + int(self.clock_off * 1e9)
+        (self.box / "now_ns").write_text(f"{began}\n")
         env = {"BOX": str(self.box), "HOME": str(self.box / "home"), "PATH": f"{self.box / 'bin'}:/usr/bin:/bin"}
-        return rt.Ports.run(self, ["bash", "-c", cmd[-1].replace("/run/", f"{self.box}/run/")], env, 30)
+        r = rt.Ports.run(self, ["bash", "-c", cmd[-1].replace("/run/", f"{self.box}/run/")], env, 30)
+        self.clock += (int((self.box / "now_ns").read_text()) - began) / 1e9 + self.ssh_s[1]
+        return r
 
     def sleep(self, secs):
         self.at(self.clock)

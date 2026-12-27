@@ -18,8 +18,8 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   tones *       two quiet tones under the marker, only while the test records (owner, 23.12.2026)
   cuts          the stream PC free again; both record; every camera is cut to for 60 s, in 2 rounds or
                 more and 300 s at least. An event that goes live, or somebody else's cut, ends it
-  clean-up      always, also after a stop, a lost lease or a dead step: the recordings, the tones, the marker, the code, the
-                scene, the load, the crew's output, the strih's program and preview as found, the lease. A program that
+  clean-up      always, also after a stop, a lost lease or a dead step: the code, the marker, the recordings and the tones off,
+                the scene, the load, the crew's output, the strih's program and preview as found, the lease. A program that
                 somebody else cut to stays, and is said
   load totals   as the test
   vswitcher *   no count of a damaged, lost or late picture or of lost sound rose while it recorded
@@ -67,7 +67,7 @@ OWN_CLEANUP_S = (3 * 12 * cuts.TIMEOUT_S + 8 * AGAIN_S + 2 * (SSH_S + rt.KILL_S)
                  + sum(2 * (stream_obs.DEADLINE_S[do] + START_S + rt.KILL_S) for do in ("stop", "unburn")))
 STOP_S = rt.STOP_S + int(OWN_CLEANUP_S)  # the unit's stop timeout (rig_test_routes.RELEASE_STOP_GRACE_S)
 # versions, painter, set-up, tones and what stands around the cuts, each past its limit
-WORK_S = 1000
+WORK_S = 1300
 DECODING_S = 2 * (FACTS_S + COPY_S + SOUND_S + 3 * rt.KILL_S) + DECODE_S + MERGE_S + 2 * rt.KILL_S
 NOT_DONE = (*cuts.NOT_READ, box.NoAnswer)
 
@@ -96,7 +96,7 @@ class RigRelease(rt.RigTest):
         self.held = contextlib.ExitStack()  # the lock on `dir`
         self.painter_id = None     # the painter's run id, in its codes
         self.strih = None          # vswitcher, from the first thing changed on it on
-        self.marker = ""           # stream_obs.py's file, named before it runs: what was found
+        self.marker = self.asked = ""  # stream_obs.py's files, named before it runs: what was found; OBS asked to record
         self.tones_since = None    # the length of the painter's tones log when they were asked for; None = not asked
         self.recording_since = None  # when the stream PC's OBS was asked to record; None = not, or stopped
         self.asked_at = 0.0        # when the rig was last asked whether it is still this test's
@@ -194,7 +194,7 @@ class RigRelease(rt.RigTest):
         app = rig_links_check.cuts(snap["strih"])
         ok, lines = judge.versions(snap, self.boxes["cameras"], app)
         if app != vswitcher.APP:
-            no = f"FAIL: strih: {app} cuts there, this test cuts and records with {vswitcher.APP}"
+            no = f"FAIL: strih: {vswitcher.APP} does not say that it cuts there; this test cuts and records with it"
             self.need(rt.Step("versions", False, lines + [no]), error=True)
         self._go_on(rt.Step("versions", ok, lines))
 
@@ -205,10 +205,13 @@ class RigRelease(rt.RigTest):
             self.unready += (step.step,)
 
     def _painter(self) -> None:
-        cam, asked = self.test_camera, self.ports.time_ns()
+        cam, reads, off = self.test_camera, [], None
         with self._step("painter", cam):
             out = self._camera(painter.PROBE)
-        self.painter_id, faults, facts = painter.proved(out, asked, self.ports.time_ns())
+            while len(reads) < painter.CLOCK_READS and (off is None or off > painter.CLOCK_OFF_S):
+                reads.append((self.ports.time_ns(), self._camera(painter.CLOCK), self.ports.time_ns()))
+                off = painter.clock_within(reads)
+        self.painter_id, faults, facts = painter.proved(out, off)
         self.need(rt.Step("painter", not faults, [f"{cam}: {x}" for x in faults + facts]), error=True)
 
     def _set_up(self) -> None:
@@ -260,13 +263,15 @@ class RigRelease(rt.RigTest):
         if self._event_live()[0] is True:
             self.need(rt.Step(step, False, [f"{rt.RESTREAMER}: an event went live: the test ends"]), error=True)
         try:
-            program = self.strih.state()["program"]
+            now = self.strih.state()
         except cuts.NOT_READ as exc:
             print(f"rig-release: {STRIH} was not read: {_why(exc)}", file=sys.stderr)
             return
-        if not self.strih.expects(program):
-            with self._step(step, STRIH):
-                raise cuts.Moved(program)
+        with self._step(step, STRIH):
+            if not self.strih.expects(now["program"]):
+                raise cuts.Moved(now["program"])
+            if self.strih.file and (gone := self.strih.records(now)):
+                raise cuts.NotDone(gone)
 
     def _viewers(self) -> dict:
         of = super()._viewers()
@@ -311,9 +316,9 @@ class RigRelease(rt.RigTest):
     def _record(self) -> None:
         """Both record; the stream PC first, so the strih's file lies within its own."""
         self.window = (self.ports.time_ns() / 1e9, 0.0)
-        self.recording_since = self.ports.monotonic()
+        self.asked, self.recording_since = os.path.join(self.work, "stream-recording"), self.ports.monotonic()
         with self._step("cuts", rt.OBS_NAME):
-            self._stream("record")
+            self._stream("record", "--state", self.asked)
         with self._step("cuts", STRIH):
             self.strih.record()
         self._wait(cuts.LEAD_S, "cuts")
@@ -327,14 +332,13 @@ class RigRelease(rt.RigTest):
         with self._step("cuts", STRIH):
             self.counts["after"] = self._again(self._counts)
         with self._step("cuts", rt.OBS_NAME):
-            path = self._stop_stream()
-            if path is None:
-                raise box.NoAnswer("it stopped recording before the test did")
-            self.files["stream"] = path
+            stopped = self._stop_stream()
+            if stopped["path"] is None:
+                raise box.NoAnswer(stopped["said"])
+            self.files["stream"] = stopped["path"]
         with self._step("cuts", STRIH):
-            foreign = self._again(self.strih.stop_recording)
-            if foreign:
-                raise cuts.NotDone(foreign)
+            if gone := self._again(self.strih.stop_recording):
+                raise cuts.NotDone(gone)
         self.window = (self.window[0], self.ports.time_ns() / 1e9)
         with self._step("cuts", self.test_camera):
             (self.dir / "tones.csv").write_text(self._tones_off(), encoding="utf-8")
@@ -372,12 +376,12 @@ class RigRelease(rt.RigTest):
             self.ports.sleep(2.0)
 
     # -- the way back ----------------------------------------------------------------------------------------
-    def _stop_stream(self) -> str | None:
-        """The stream PC's recording of this test stopped -> its file."""
+    def _stop_stream(self) -> dict:
+        """The stream PC's recording of this test stopped -> stream_obs.py's answer, `path` None when there was none."""
         ran = self.ports.monotonic() - self.recording_since
-        path = self._stream("stop", "--ran", f"{ran:.1f}")["path"]
+        found = self._stream("stop", "--state", self.asked, "--ran", f"{ran:.1f}")
         self.recording_since = None
-        return path
+        return found
 
     def _tones_off(self) -> str:
         """The tones off -> what the painter wrote of them."""
@@ -398,12 +402,11 @@ class RigRelease(rt.RigTest):
             return False, [f"FAIL: {what}: {still}: {_why(exc)}"]
 
     def _strih_stopped(self) -> str:
-        foreign = self.strih.stop_recording()
-        return foreign or "the recording is stopped"
+        return self.strih.stop_recording() or "the recording is stopped"
 
     def _stream_stopped(self) -> str:
-        path = self._stop_stream()
-        return f"the recording is stopped ({path})" if path else "the recording had ended"
+        found = self._stop_stream()
+        return found["said"] + (f" ({found['path']})" if found["path"] else "")
 
     def _tones_stopped(self) -> str:
         self._tones_off()
@@ -411,13 +414,20 @@ class RigRelease(rt.RigTest):
 
     def _lit_off(self, what: str) -> str:
         self.strih.put_back(what)
-        return f"{cuts.WORDS[what]} is off as before the test"
+        return f"{cuts.WORDS[what]} is off " + ("(it was on before the test)" if self.strih.found[what] else "as before the test")
 
     def _clean_parts(self) -> list:
-        """The recordings first. The load ends before the crew's output does, which its monitors watch, and the program goes
-        back last. Each part is made sure of by itself, so a lost lease does not stop them: what somebody else has done
-        meanwhile is told by the recording's file or age and by the program."""
+        """What lies over the picture first: an event may have gone live. The load ends before the crew's output does, which
+        its monitors watch, and the program goes back last. Each part is made sure of by itself, so a lost lease does not
+        stop them: what somebody else has done meanwhile is told by the recording's file or age and by the program."""
         first, last, vs, cam = [], [], self.strih, self.test_camera
+        if vs is not None and "code" in vs.lit:
+            first.append(("the code for measuring", lambda: self._back(
+                STRIH, lambda: self._lit_off("code"), f"{cuts.WORDS['code']} may still be over the program")))
+        if self.marker:
+            first.append(("the stream PC's marker", lambda: self._back(
+                rt.OBS_NAME, lambda: self._stream("unburn", "--state", self.marker)["said"],
+                "its marker may still be over the program", 2)))
         if vs is not None and vs.asked_record:
             first.append(("the strih's recording", lambda: self._back(STRIH, self._strih_stopped, "it may still record")))
         if self.recording_since is not None:
@@ -426,13 +436,6 @@ class RigRelease(rt.RigTest):
         if self.tones_since is not None:
             first.append(("the tones", lambda: self._back(
                 cam, self._tones_stopped, f"the tones may still sound, {self._load_s()} s at most", 2)))
-        if self.marker:
-            first.append(("the stream PC's marker", lambda: self._back(
-                rt.OBS_NAME, lambda: self._stream("unburn", "--state", self.marker)["said"],
-                "its marker may still be over the program", 2)))
-        if vs is not None and "code" in vs.lit:
-            first.append(("the code for measuring", lambda: self._back(
-                STRIH, lambda: self._lit_off("code"), f"{cuts.WORDS['code']} may still be over the program")))
         if vs is not None and "crew" in vs.lit:
             last.append(("the crew's NDI output", lambda: self._back(
                 STRIH, lambda: self._lit_off("crew"), f"{cuts.WORDS['crew']} may still be on")))
@@ -456,7 +459,7 @@ class RigRelease(rt.RigTest):
             self.need(rt.Step("decode", False, lines + [_why(exc)]), error=True)
         self.add(rt.Step("decode", True, lines))
         self._go_on(rt.Step("picture", *judge.picture(verdict, cuts.windows(self.made, self.ended_ns))))
-        ok, said = tones.judged(heard)
+        ok, said = tones.judged(heard, self._secs())
         dry = tones.ran_dry((self.dir / "tones.csv").read_text(encoding="utf-8"))
         if dry:
             said.append(f"{self.test_camera}'s own sound card stood still {dry} times: such a gap is not the way's")
@@ -476,7 +479,11 @@ class RigRelease(rt.RigTest):
                 program, here["stream"], parts["stream"], self.painter_id, markers, schedule), DECODE_S, lines, parts["stream"], end=end)])
         raw = copies / "sound.f32"
         self._made("its sound", decode.sound(here["stream"], raw), SOUND_S, lines, raw)
-        heard = self._run([*decode.LOW, sys.executable, str(TONES_JUDGE), str(raw)], SOUND_S).out
+        try:
+            heard = self._run([*decode.LOW, sys.executable, str(TONES_JUDGE), str(raw)], SOUND_S).out
+        except subprocess.TimeoutExpired:  # not measured, by the step `sound`: the picture is judged all the same
+            heard = ""
+            lines.append(f"its sound: not judged in {SOUND_S} s")
         (self.dir / "sound.json").write_text(heard, encoding="utf-8")
         decode.forget(copies)
         self._made("the verdict", decode.merge(
@@ -563,7 +570,7 @@ class RigRelease(rt.RigTest):
             decode.forget(self.dir)
         else:
             report["evidence"] = str(self.dir)
-            self.save()
+            self.keep()
         decode.tidy(decode.root(), _runs)
         return report
 

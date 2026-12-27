@@ -47,10 +47,10 @@ class Vswitcher:
         self.ports, self.url, self.client = ports, url, client
         self.found = None        # {"program", "preview", "crew", "code"} before the test
         self.sent = ()           # the program before and after our last cut: one of them is on when nobody else cut
-        self.preview = None      # what our last cut moved into the preview; None = we moved nothing
+        self.moved = ()          # what our cuts may have moved into the preview; () = nothing
         self.file = None         # the recording's file, once vswitcher named it
-        self.lit = []            # what was turned on here: "code", "crew"
-        self.asked_record = False
+        self.lit = []            # what this test has on: "code", "crew"
+        self.asked_record = self.asked_stop = False
 
     def read(self, what: str):
         return self.ports.http_json(f"{self.url}/{what}", TIMEOUT_S)
@@ -74,11 +74,12 @@ class Vswitcher:
         return program in self.sent if self.sent else program == self.found["program"]
 
     def light(self, what: str) -> None:
-        """The code for measuring ("code") or the crew's NDI output ("crew") on, when it is not."""
-        if self.found[what] is True:
-            return
-        self.lit.append(what)  # before it is asked for: a stop may land in between
-        self.tell(*_SWITCH[what](True))
+        """The code for measuring ("code") or the crew's NDI output ("crew") on, when it is not. The code goes off with
+        the test also when it was on: only a test that died leaves it there."""
+        if self.found[what] is not True or what == "code":
+            self.lit.append(what)  # before it is asked for: a stop may land in between
+        if self.found[what] is not True:
+            self.tell(*_SWITCH[what](True))
 
     def cut(self, to: str) -> None:
         """To the source TO. Raises Moved when the program is not what our last cut left."""
@@ -86,10 +87,10 @@ class Vswitcher:
         if not self.expects(now["program"]):
             raise Moved(now["program"])
         self.sent = (now["program"], to)
-        if to != now["program"]:
-            self.preview = now["program"]
+        moved = (now["program"],) if to != now["program"] else ()
+        self.moved = self.moved + moved  # both, until it says that it cut
         self.tell("program", {"source": to, "kind": "cut"})
-        self.sent = (to,)
+        self.sent, self.moved = (to,), moved or self.moved
 
     def record(self) -> None:
         """Raises NotDone when it records already: that is somebody else's, and it stays."""
@@ -98,18 +99,24 @@ class Vswitcher:
         self.asked_record = True
         self.tell("recording", {"active": True})
 
+    def records(self, now: dict) -> str | None:
+        """Why the recording of this test does not run in the state NOW, None when it does."""
+        if not now["recording"]:
+            return "it does not record any more"
+        if self.file and now["file"] not in (None, self.file):
+            return f"it records {now['file']}, not {self.file} of the release test: left on, check who started it"
+        return None
+
     def stop_recording(self) -> str | None:
-        """Stops the recording of this test -> what else is to be said. Another file's is somebody else's."""
-        now = self.state()
-        if now["recording"] and self.file and now["file"] not in (None, self.file):
-            self.asked_record = False
-            return f"it records {now['file']}, not started by the release test: left on"
-        if now["recording"]:
+        """Stops the recording of this test -> why there was none to stop. Another file's is somebody else's."""
+        gone = self.records(self.state())
+        if gone is None:
+            self.asked_stop = True
             self.tell("recording", {"active": False})
             if self.state()["recording"]:
                 raise NotDone("it still records")
         self.asked_record = False
-        return None
+        return None if self.asked_stop else gone  # its answer to the first try may have been lost
 
     def put_back(self, what: str) -> None:
         """What light() turned on, off again."""
@@ -126,18 +133,18 @@ class Vswitcher:
             return f"somebody cut to '{program}' meanwhile: left there, it stood on '{was['program']}' before the test"
         if not self.expects(now["program"]):
             return stays(now["program"])
-        theirs = now["preview"] if self.preview is not None and now["preview"] not in (self.preview, was["preview"]) else None
+        theirs = now["preview"] if self.moved and now["preview"] not in (*self.moved, was["preview"]) else None
         if now["program"] != was["program"]:
             try:
                 self.cut(was["program"])
             except Moved as exc:  # since the read above
                 return stays(exc.args[0])
-        if self.preview is not None:
+        if self.moved:
             self.tell("preview", {"source": theirs or was["preview"]})
         after = self.state()
         if after["program"] != was["program"]:
             raise NotDone(f"it stands on '{after['program']}'")
-        self.sent, self.preview = (), None
+        self.sent, self.moved = (), ()
         return f"on '{after['program']}' (preview '{after['preview']}')" + (
             " as before the test" if theirs is None else ", the preview somebody chose meanwhile")
 

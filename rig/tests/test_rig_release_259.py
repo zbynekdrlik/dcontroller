@@ -15,13 +15,13 @@ from pathlib import Path
 import pytest
 
 from release_stands import (
-    CAMERA, CAMS, FILE, STEPS, STRIH, T0_NS, ReleasePorts, evidence, left, lines, release, rr)
+    CAMERA, CAMS, FILE, STEPS, STRIH, ReleasePorts, evidence, left, lines, release, rr)
 from test_program_audio_tones_1659 import hole, track
 from test_rig_test_259 import NO_EVENT, _bash_lease, _lease_dir, _steps, rt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lease"))
 import rig_test_routes as rtr  # noqa: E402
-from release import cuts  # noqa: E402  (rig/bin, put on the path by release_stands)
+from release import cuts, judge, painter  # noqa: E402  (rig/bin, put on the path by release_stands)
 
 THE_RIG = STEPS[:STEPS.index("clean-up")]
 
@@ -118,13 +118,14 @@ def test_the_report_names_every_version_and_what_it_does_not_measure(ports, tmp_
         "not measured by this test: the video on YouTube, the colours, the pictures on the imag screens"
 
 
-def test_what_stood_on_already_stays_on(ports, tmp_path):
+def test_the_crews_output_that_was_on_stays_and_the_codes_a_dead_test_left_go(ports, tmp_path):
     ports.stream(burn=True)
     ports.vsw.state["ndi"]["crew"]["on"] = ports.vsw.state["measurementCode"] = True
     rc, report = release(ports, tmp_path)
-    assert rc == 0, report
-    assert left(ports) == {"marker": True, "code": True, "crew": True}
-    assert not [a for a in ports.obs_now()["asked"] if a[0].startswith("Set")]
+    assert rc == 0 and left(ports) == {"crew": True}, report
+    assert lines(report, "clean-up")[:2] == [
+        "the strih's vswitcher: the code for measuring is off (it was on before the test)",
+        "the stream PC's OBS: the marker is off (it was on before the test)"]
 
 
 # --- each gate fails by its name ---------------------------------------------------------------------------
@@ -140,7 +141,9 @@ LOSS, CONT, AV = ("full_chain", "loss"), "all_cambox_continuity", "all_cambox_av
     ([((*LOSS, "stream", "hold", "max_hold_frames"), 9), ((*LOSS, "stream", "hold", "within_bound"), False)],
      "FAIL: the stream PC's recording, one picture held: 9 pictures at most (limit 4)"),
     ([(("latency", "cam_strih_gate", "p99_ms"), 512.0), (("latency", "cam_strih_gate", "pass"), False)],
-     "FAIL: camera to strih, in the strih's recording: 99 % within 512 ms (limit 400 ms)"),
+     "FAIL: camera to strih, in the strih's recording: 99 % within 512 ms (limit 400 ms), the shortest 77 ms (below 0: the clocks are "
+     "apart)"),
+    ([(("nodes", "strih", "analyzed_secs"), 60.0)], "FAIL: the strih's recording, its length: 60 s (at least 480 s, all windows)"),
     ([((CONT, "segments", 2, "gaps"), 2)],
      "FAIL: cam6, window 1: 1751 pictures, 0 not readable (limit 4), 0 twice (limit 1), 2 missing (limit 1)"),
     ([((CONT, "segments", 5, "copies"), 3)],
@@ -160,6 +163,7 @@ LOSS, CONT, AV = ("full_chain", "loss"), "all_cambox_continuity", "all_cambox_av
      "FAIL: doubled pictures: 0.170 at worst (limit 0.1 in a masked window)"),
     ([((CONT, "tear", "windows", 1, "tear_frames"), 40), ((CONT, "tear", "windows", 1, "tear_gate_pass"), False)],
      "FAIL: torn pictures: 40 in a window at worst (limit 0.005 of them, from 6 on)"),
+    ([((CONT, "tear", "signal_operable"), False)], "FAIL: torn pictures: not measured: the small codes that show it were not readable"),
     ([((CONT, "cold_cut_onset", "worst_wakeup_latency_ns"), 300_000_000), ((CONT, "cold_cut_onset", "pass"), False)],
      "FAIL: first picture after a cut: after 300 ms at worst in 3 cuts (limit 67 ms)"),
     ([((AV, "cam6", "av_offset_ms"), -120.0), ((AV, "cam6", "gate_pass"), False)],
@@ -168,7 +172,7 @@ LOSS, CONT, AV = ("full_chain", "loss"), "all_cambox_continuity", "all_cambox_av
      "FAIL: cam6, picture minus sound: not measured (unknown)"),
     ([(("frozen_leg", "frozen"), [{"cambox": "CAM7"}])], "FAIL: frozen cameras: cam7"),
     ([((*LOSS,), {})], "FAIL: the strih's program at the stream PC, lost pictures: not measured (no 'strih' there)"),
-    ([((CONT, "tear"), {})], "FAIL: torn pictures: not measured (no 'windows' there)"),
+    ([((CONT, "tear"), {})], "FAIL: torn pictures: not measured (no 'signal_operable' there)"),
     ([(("overall_pass",), False)], "FAIL: vstack's verdict: did not pass, and none of the gates above says why"),
 ], ids=lambda v: v[6:46] if isinstance(v, str) else None)
 def test_a_picture_gate_fails_by_its_name_with_its_figure_and_its_limit(ports, tmp_path, verdict, line):
@@ -190,8 +194,25 @@ def test_a_hole_in_the_sound_fails_it_by_its_time_on_its_channel(ports, tmp_path
     rc, report = release(ports, tmp_path)
     assert rc == 1 and set(_faults(report)) == {"sound"}, report
     [gate, where] = _faults(report)["sound"]
-    assert gate.startswith("FAIL: channel 2 of the stream PC's recording: 1 clicks, steps or gaps (limit 0), ")
+    assert gate.startswith("FAIL: channel 2 of the stream PC's recording: 1 clicks, steps or gaps in 489 s (limit 0), ")
     assert "at 3.4" in where
+
+
+def test_a_sound_shorter_than_the_recording_never_passes(ports, tmp_path):
+    ports.heard_s = 60.0
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and _faults(report) == {"sound": [
+        f"FAIL: channel {k} of the stream PC's recording: only 60 s of sound, 480 s were recorded" for k in (1, 2)]}, report
+
+
+def test_a_judge_of_the_sound_that_hangs_leaves_the_picture_judged(ports, tmp_path):
+    def at(what):
+        if str(rr.TONES_JUDGE) in str(what):
+            raise subprocess.TimeoutExpired(what, 1)
+    ports.at = at
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and _faults(report) == {"sound": ["FAIL: the recorded sound: not measured: its judge gave no answer"]}, report
+    assert "its sound: not judged in 600 s" in lines(report, "decode") and _steps(report)[-2] == ("picture", True)
 
 
 def test_tones_that_do_not_come_fail_the_run_and_the_picture_is_measured_all_the_same(ports, tmp_path):
@@ -230,6 +251,21 @@ def test_sound_lost_on_a_dante_device_fails_by_its_name(ports, tmp_path, change,
     _in_the_cuts(ports, lambda: ports.losses.update(change))
     rc, report = release(ports, tmp_path)
     assert rc == 1 and _faults(report) == {"Dante loss": [line]}, report
+
+
+@pytest.mark.parametrize("part, count", [("rx", "gaps"), ("tx", "restarts"), ("app", "late")])
+def test_a_count_that_the_box_does_not_give_is_no_count_of_zero(part, count):
+    def read(at, packets):
+        n = {"device": "mbc-pp", "at": at, "run_start_unix_ms": 1, "read_unix_ms": int(at * 1000), "engine": None,
+             "rx": {"packets": packets, "gaps": 0, "lost_frames": 0, "late_packets": 0},
+             "tx": {"restarts": 0, "send_errors": 0, "silent_samples": 0}, "app": {"missed": 0, "late": 0, "startup_missed": 0}}
+        return {"mbc-pp": n}
+    reads = [read(1.0, 5), read(120.0, 50)]
+    assert judge.dante(reads, ["mbc-pp"], 2.0, 100.0) == (True, ["mbc-pp, lost sound: no count rose in 45 packets (limit 0)"])
+    for r in reads:
+        del r["mbc-pp"][part][count]
+    assert judge.dante(reads, ["mbc-pp"], 2.0, 100.0) == (False, [f"FAIL: mbc-pp, lost sound: not measured (no '{count}' there)"])
+    assert judge.dante(reads, ["other"], 2.0, 100.0)[1][-1] == f"mbc-pp, not judged: not measured (no '{count}' there)"
 
 
 def test_the_losses_of_another_device_are_said_and_fail_nothing(ports, tmp_path):
@@ -286,7 +322,8 @@ def test_a_stream_pc_in_use_in_test_ends_the_run_before_the_lease(tmp_path, monk
     (lambda p: setattr(p, "room", 5 * 10**9), "prepare", "no room to decode: 5.0 GB free, 12.8 GB needed"),
     (lambda p: setattr(p, "websocket", False), "prepare", "missing: the Python module numpy"),
     (lambda p: (p.tmp / "probe-tools" / "recording-verdict").unlink(), "prepare", "missing: recording-verdict in the probe tools"),
-    (lambda p: setattr(p, "cutter", "obs"), "versions", "FAIL: strih: obs cuts there, this test cuts and records with vswitcher"),
+    (lambda p: setattr(p, "cutter", "obs"), "versions",
+     "FAIL: strih: vswitcher does not say that it cuts there; this test cuts and records with it"),
     (lambda p: (p.box / "painter").write_text("failed\n"), "painter", "cam4: the painter does not run (failed)"),
     (lambda p: (p.box / "run_id").write_text(""), "painter", "cam4: the painter does not say its run id"),
     (lambda p: (p.box / "silent").touch(), "painter", "cam4: the painter plays no marker: its log stood at 2002 lines for 2 s"),
@@ -307,19 +344,22 @@ def test_what_the_test_needs_and_does_not_find_ends_it_before_a_recording(ports,
     assert not _lease_dir().exists() and evidence() == set()
 
 
-def test_a_clock_that_is_off_would_put_the_cuts_in_the_wrong_place(ports, tmp_path, monkeypatch):
-    ports.at = lambda what: None
-    ssh = ports.ssh
-
-    def late(cmd, timeout):
-        real, ports.time_ns = ports.time_ns, lambda: T0_NS - 2 * 10**9
-        try:
-            return ssh(cmd, timeout)
-        finally:
-            ports.time_ns = real
-    ports.ssh = late
+@pytest.mark.parametrize("off, way, words", [
+    (-2.0, (0.3, 0.1), "cam4: up to 2.1 s lie between its clock and this machine's (limit 0.8 s): the cuts could not be placed"),
+    (2.0, (0.3, 0.1), "cam4: up to 2.3 s lie between its clock and this machine's (limit 0.8 s): the cuts could not be placed"),
+    (0.0, (0.3, 3.0), "cam4: up to 3.0 s lie between its clock and this machine's (limit 0.8 s): the cuts could not be placed"),
+], ids=["slow", "fast", "read-too-slowly"])
+def test_a_clock_that_is_off_would_put_the_cuts_in_the_wrong_place(ports, tmp_path, off, way, words):
+    ports.clock_off, ports.ssh_s = off, way
     rc, report = release(ports, tmp_path)
-    assert rc == 2 and "off this machine's (limit 0.5 s): the cuts could not be placed" in lines(report, "painter")[0]
+    assert rc == 2 and lines(report, "painter") == [words] and ports.vsw.told == []
+
+
+def test_a_clock_is_known_as_closely_as_the_quickest_reads_of_it():
+    s = 10**9
+    reads = [(0, f"now_ns={2 * s}", 3 * s), (4 * s, f"now_ns={4 * s + s // 4}", 7 * s)]  # 2 s there, 1 back; 0.25 there, 2.75 back
+    assert painter.clock_within(reads[:1]) == 2.0 and painter.clock_within(reads) == 1.0
+    assert painter.clock_within([(0, "", s)]) is None
 
 
 def test_a_camera_that_is_not_ready_ends_the_run_before_anything_is_changed(tmp_path, monkeypatch):
@@ -342,7 +382,8 @@ def test_a_stop_in_the_middle_of_the_cuts_puts_everything_back(ports, tmp_path):
     assert rc == 2 and report["verdict"] == "error"
     assert [s for s, _ in _steps(report)] == [*THE_RIG[:-1], "stopped", "clean-up", "load totals"], report
     back = lines(report, "clean-up")
-    assert back[:3] == ["the strih's vswitcher: the recording is stopped",
+    assert back[:5] == ["the strih's vswitcher: the code for measuring is off as before the test",
+                        "the stream PC's OBS: the marker is off as before the test", "the strih's vswitcher: the recording is stopped",
                         f"the stream PC's OBS: the recording is stopped ({ports.stream_file})", "cam4: the tones are off"]
     assert left(ports) == {} and not _lease_dir().exists() and ports.decoded() == []
 
@@ -375,6 +416,23 @@ def test_a_preview_that_somebody_chose_stays(ports, tmp_path):
     rc, report = release(ports, tmp_path)
     assert rc == 0 and left(ports) == {"preview": "ableset"}
     assert "the strih's vswitcher: on 'moderatori' (preview 'ableset'), the preview somebody chose meanwhile" in lines(report, "clean-up")
+
+
+@pytest.mark.parametrize("nth, verdict", [(4, 2), (10, 0)], ids=["in-the-cuts", "at-the-way-back"])
+def test_a_cut_that_vswitcher_did_not_do_leaves_no_wrong_preview(ports, tmp_path, nth, verdict):
+    """1 = the set-up's, 2 to 9 the cuts, 10 the way back's, which is asked for again."""
+    post, cut = ports.vsw.post, []
+
+    def refuses(what, body):
+        if what == "program":
+            cut.append(body)
+            if len(cut) == nth:
+                raise OSError("HTTP 503: too late")
+        return post(what, body)
+    ports.vsw.post = refuses
+    rc, report = release(ports, tmp_path)
+    assert rc == verdict and left(ports) == {}, report
+    assert "the strih's vswitcher: on 'moderatori' (preview 'bible') as before the test" in lines(report, "clean-up")
 
 
 def test_an_event_that_goes_live_ends_the_test(ports, tmp_path):
@@ -420,7 +478,27 @@ def test_a_recording_of_somebody_else_on_the_strih_is_left_on_and_named(ports, t
     _in_the_cuts(ports, lambda: ports.vsw.state.update(recording={"active": True, "file": "theirs.mkv"}), window=8)
     rc, report = release(ports, tmp_path)
     assert rc == 2 and left(ports) == {"strih records": True}
-    assert "it records theirs.mkv, not started by the release test: left on" in lines(report, "cuts")[0]
+    words = f"the strih's vswitcher: it records theirs.mkv, not {FILE} of the release test: left on, check who started it"
+    assert lines(report, "cuts") == [words] and words in lines(report, "clean-up")
+
+
+def test_a_recording_of_the_strih_that_ends_early_ends_the_test(ports, tmp_path):
+    _in_the_cuts(ports, lambda: ports.vsw.state.update(recording={"active": False}), window=1)
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and lines(report, "cuts") == ["the strih's vswitcher: it does not record any more"] and left(ports) == {}
+    assert sum(what == "program" for what, _ in ports.vsw.told) == 3, "the set-up's cut, the first window's, the way back's"
+
+
+def test_a_recording_that_somebody_began_on_the_stream_pc_right_before_ours_stays(ports, tmp_path):
+    def at(what):
+        if "stream_obs.py record" in str(what):
+            ports.stream(recording=True)
+            ports.recorded_at = ports.clock - 3
+    ports.at = at
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and left(ports) == {"stream PC records": True}, report
+    assert lines(report, "cuts") == ["the stream PC's OBS: stream-obs: OBS records already"]
+    assert "the stream PC's OBS: OBS was not asked to record" in lines(report, "clean-up")
 
 
 def test_a_recording_that_the_strih_began_since_the_set_up_is_never_taken_over(ports, tmp_path):
@@ -555,33 +633,36 @@ def test_every_camera_is_cut_to_twice_at_least_and_for_300_s():
         cuts.windows([], 9)
 
 
-def _at_the_command(ports, vs, what):
-    """A stop that lands while the command WHAT is on its way: vswitcher did it, nobody knows here."""
+def _at_the_command(ports, what, done):
+    """A stop that lands while the command WHAT is on its way: whether vswitcher got it (DONE) nobody knows here."""
     post = ports.vsw.post
 
     def told(path, body):
-        got = post(path, body)
-        if (path, body.get("source")) == what:
+        ours = (path, body.get("source")) == what
+        got = post(path, body) if done or not ours else None
+        if ours:
             ports.vsw.post = post
             raise rt.Stopped()
         return got
     ports.vsw.post = told
 
 
+@pytest.mark.parametrize("done", [True, False], ids=["done", "not-done"])
 @pytest.mark.parametrize("what, run", [
     (("program", "cam6"), lambda vs: vs.cut("cam6")), (("measurement-code", None), lambda vs: vs.light("code")),
     (("ndi/crew", None), lambda vs: vs.light("crew")), (("recording", None), lambda vs: vs.record()),
 ], ids=["cut", "code", "crew", "recording"])
-def test_a_stop_while_a_command_is_on_its_way_is_put_back_too(ports, what, run):
+def test_a_stop_while_a_command_is_on_its_way_is_put_back_too(ports, what, run, done):
     vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "dcontroller rig-test pp-test-1")
     vs.found = vs.state()
     vs.cut("cam1")
-    _at_the_command(ports, vs, what)
+    vs.cut("cam4")
+    _at_the_command(ports, what, done)
     with pytest.raises(rt.Stopped):
         run(vs)
     assert left(ports) != {}
     if vs.asked_record:
-        assert vs.stop_recording() is None
+        assert vs.stop_recording() == (None if done else "it does not record any more")
     for lit in list(vs.lit):
         vs.put_back(lit)
     assert vs.program_back() == "on 'moderatori' (preview 'bible') as before the test"

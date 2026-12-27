@@ -257,5 +257,10 @@
   "gates_overall_pass": true,
   "multi_source_report_only": [],
   "stale_replay": []
+ },
+ "nodes": {
+  "strih": {
+   "analyzed_secs": 375.6666666666667
+  }
  }
 }

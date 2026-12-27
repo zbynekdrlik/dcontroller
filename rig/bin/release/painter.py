@@ -14,26 +14,39 @@ MARKERS = "/run/rig-qpsk-markers.csv"
 HEADER = "index,frame_id,emit_ts_ns"
 A_SECOND = 2           # the painter plays a marker about every half second
 SPARE_S = 120          # the log is read that much further back than the test recorded
-CLOCK_OFF_S = 0.5      # vstack leaves out 1 s on each side of a cut: a clock further off would give a picture to the wrong camera
+CLOCK_OFF_S = 0.8      # vstack leaves out 1 s on each side of a cut: a clock further off would give a picture to the wrong camera
+CLOCK_READS = 5
+CLOCK = "echo now_ns=$(date +%s%N)"
 
 PROBE = (f"st=$(systemctl is-active {UNIT} 2>/dev/null || true); "
          f"rid=$(journalctl -b -u {UNIT} -o cat --no-pager -g 'frame-probe start' 2>/dev/null "
          r"| sed -n 's/.*frame-probe start: .*run_id=\([0-9][0-9]*\).*/\1/p' | tail -n 1); "
          f"n1=$(wc -l < {MARKERS} 2>/dev/null || echo 0); sleep 2; n2=$(wc -l < {MARKERS} 2>/dev/null || echo 0); "
-         r"printf 'active=%s\nrun_id=%s\nmarkers=%s\nmarkers2=%s\nnow_ns=%s\n' "
-         '"$st" "$rid" "$n1" "$n2" "$(date +%s%N)"')
+         r"""printf 'active=%s\nrun_id=%s\nmarkers=%s\nmarkers2=%s\n' "$st" "$rid" "$n1" "$n2" """)
 
 
 def _whole(text: str | None) -> int | None:
     return int(text) if text and re.fullmatch(r"\d+", text, re.ASCII) else None
 
 
-def proved(out: str, asked_ns: int, answered_ns: int) -> tuple:
-    """PROBE's answer OUT, asked for and got at these times of this machine's clock -> (the painter's run id, the
-    faults, the facts). The run id is the one in its codes: vstack tells them by it from every other code."""
+def clock_within(reads: list) -> float | None:
+    """READS of its clock, each (asked, CLOCK's answer, got) with the times of this machine's clock -> how many seconds may
+    lie between the two at most, None when it was not read. Each read says it only as closely as it took."""
+    behind, ahead = [], []
+    for asked, out, got in reads:
+        now = _whole(box.said(out).get("now_ns"))
+        if now is not None:
+            behind.append(now - got)
+            ahead.append(now - asked)
+    return max(abs(max(behind)), abs(min(ahead))) / 1e9 if behind else None
+
+
+def proved(out: str, off: float | None) -> tuple:
+    """PROBE's answer OUT and clock_within's OFF -> (the painter's run id, the faults, the facts). The run id is the one in
+    its codes: vstack tells them by it from every other code."""
     got = box.said(out)
     active, run_id = got.get("active") or "not read", _whole(got.get("run_id"))
-    before, after, now = (_whole(got.get(k)) for k in ("markers", "markers2", "now_ns"))
+    before, after = (_whole(got.get(k)) for k in ("markers", "markers2"))
     faults = []
     if active != "active":
         faults.append(f"the painter does not run ({active})")
@@ -43,12 +56,12 @@ def proved(out: str, asked_ns: int, answered_ns: int) -> tuple:
         faults.append("the marker log was not read")
     elif after <= before:
         faults.append(f"the painter plays no marker: its log stood at {before} lines for 2 s")
-    off = None if now is None else max(asked_ns - now, now - answered_ns, 0) / 1e9
     if off is None:
         faults.append("its clock was not read")
     elif off > CLOCK_OFF_S:
-        faults.append(f"its clock is {off:.1f} s or more off this machine's (limit {CLOCK_OFF_S:g} s): the cuts could not be placed")
-    return run_id, faults, [f"run id {run_id}", f"{after - before} marker(s) in 2 s"] if not faults else []
+        faults.append(f"up to {off:.1f} s lie between its clock and this machine's (limit {CLOCK_OFF_S:g} s): the cuts could not be placed")
+    return run_id, faults, [] if faults else [
+        f"run id {run_id}", f"{after - before} marker(s) in 2 s", f"its clock is within {off:.1f} s of this machine's"]
 
 
 def markers_script(secs: float) -> str:

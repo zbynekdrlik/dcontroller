@@ -3,9 +3,11 @@
 its recording (rig_release.py runs this as a command of its own, as rig_test.py runs obs_outputs.py).
 
     stream_obs.py burn   --venue snv --state FILE    the marker on; FILE keeps what was found, written before the change
-    stream_obs.py unburn --venue snv --state FILE    as FILE found it
-    stream_obs.py record --venue snv                 records, and the file grows
-    stream_obs.py stop   --venue snv --ran SECONDS   stops the recording that began SECONDS ago; another one is somebody else's
+    stream_obs.py unburn --venue snv --state FILE    the marker off, also when it was on: only a test that died leaves it there;
+                                                     its filter as FILE found it. No FILE = burn changed nothing
+    stream_obs.py record --venue snv --state FILE    records, and the file grows; FILE is written right before it is asked for
+    stream_obs.py stop   --venue snv --state FILE --ran SECONDS   stops the recording that began SECONDS ago; another one, or
+                                                     one without FILE, is somebody else's
 
 The marker is a number and a time in the lower right corner of each picture that OBS makes (its source's own setting
 `genlock_burn`, drawn by a filter that stands on the source all the time): vstack finds a picture lost on the way or in
@@ -75,9 +77,9 @@ def _on(marker: dict) -> str:
 
 def burn(obs: Obs, state: Path) -> str:
     found, want = obs.marker(), {"burn": True, "filter": True}
+    state.write_text(json.dumps(found), encoding="utf-8")
     if found == want:
         return "the marker was on already"
-    state.write_text(json.dumps(found), encoding="utf-8")
     obs.set_marker(want)
     return "the marker is on"
 
@@ -87,14 +89,16 @@ def unburn(obs: Obs, state: Path) -> str:
         found = json.loads(state.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return "the marker was not changed"
-    if obs.marker() != found:
-        obs.set_marker(found)
-    return f"the marker is {_on(found)} as before the test"
+    want = {"burn": False, "filter": found["filter"]}
+    if obs.marker() != want:
+        obs.set_marker(want)
+    return "the marker is off" + (" (it was on before the test)" if _on(found) == "on" else " as before the test")
 
 
-def record(obs: Obs) -> str:
+def record(obs: Obs, state: Path) -> str:
     if obs.ask("GetRecordStatus")["outputActive"]:
         raise Refused("OBS records already")
+    state.touch()
     obs.ask("StartRecord")
     until, sizes = time.monotonic() + GROWS_S, []
     while time.monotonic() < until:
@@ -107,7 +111,9 @@ def record(obs: Obs) -> str:
     raise NotDone(f"OBS was asked to record, its file does not grow in {GROWS_S:g} s")
 
 
-def stop(obs: Obs, ran: float) -> tuple:
+def stop(obs: Obs, state: Path, ran: float) -> tuple:
+    if not state.exists():
+        return "OBS was not asked to record", None
     now = obs.ask("GetRecordStatus")
     if not now["outputActive"]:
         return "OBS did not record any more", None
@@ -136,21 +142,19 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("do", choices=tuple(DEADLINE_S))
     p.add_argument("--venue", required=True)
-    p.add_argument("--state", type=Path)
+    p.add_argument("--state", type=Path, required=True)
     p.add_argument("--ran", type=float)
     a = p.parse_args(argv)
-    if (a.do in ("burn", "unburn") and a.state is None) or (a.do == "stop" and a.ran is None):
-        p.error(f"{a.do} needs {'--ran' if a.do == 'stop' else '--state'}")
+    if a.do == "stop" and a.ran is None:
+        p.error("stop needs --ran")
     obs, path = None, None
     try:
         with obs_outputs.limited(DEADLINE_S[a.do]):
             obs = Obs(rig_links_check.venue(a.venue)["stream"])
             if a.do == "stop":
-                said, path = stop(obs, a.ran)
-            elif a.do == "record":
-                said = record(obs)
+                said, path = stop(obs, a.state, a.ran)
             else:
-                said = (burn if a.do == "burn" else unburn)(obs, a.state)
+                said = {"burn": burn, "unburn": unburn, "record": record}[a.do](obs, a.state)
     except Refused as exc:
         print(f"stream-obs: {exc}", file=sys.stderr)
         return 2
