@@ -79,7 +79,10 @@ pub const WEB: &str = "web";
 /// The kind of a leg to a display its service shows a page on (#385).
 pub const STAGE: &str = "stage";
 
-/// What a display that shows nothing of its service says.
+/// The kind of a leg to a wall: Resolume Arena on another PC (presenter).
+pub const WALL: &str = "resolume";
+
+/// What a display or a wall that shows nothing of its service says.
 pub const NOT_CONNECTED: &str = "not connected";
 
 /// The box behind the host a web page is taken from (#385: vswitcher takes
@@ -219,6 +222,14 @@ fn with_legs(
             g.edges.push(line(s, from, to, &l, state, words, None));
             continue;
         }
+        // A wall as a display: Arena is closed between events (PP,
+        // 27.12.2026), and the event set names the walls it needs.
+        let dark = state == State::Bad && l.kind.eq_ignore_ascii_case(WALL);
+        let (state, weak) = if dark {
+            (State::Unknown, None)
+        } else {
+            (state, weak)
+        };
         let web = l.kind.eq_ignore_ascii_case(WEB);
         let to = if web {
             web_target(g, from, &l.to)
@@ -247,7 +258,10 @@ fn with_legs(
                 n.lines[0] = weak.clone().unwrap_or_else(|| state.class().to_owned());
             }
         }
-        let words = weak.clone().or_else(|| l.off.then(|| "off".to_owned()));
+        let words = weak
+            .clone()
+            .or_else(|| dark.then(|| NOT_CONNECTED.to_owned()))
+            .or_else(|| l.off.then(|| "off".to_owned()));
         g.edges.push(line(s, from, to, &l, state, words, weak));
     }
 }
@@ -286,11 +300,24 @@ fn line(
         leg: Some(LegLine {
             kind: l.kind.clone(),
             arrows: l.arrows(),
+            entry: l
+                .kind
+                .eq_ignore_ascii_case(WALL)
+                .then(|| entry_of(s, "walls", l))
+                .flatten(),
         }),
         words,
         more: String::new(),
         trouble,
     }
+}
+
+/// The entry of leg `l`'s far end in the status of `s`: the one of `part`
+/// with the leg's label.
+fn entry_of(s: &Service, part: &str, l: &Link) -> Option<String> {
+    let all = s.status[part].as_object()?;
+    let (id, _) = all.iter().find(|(_, d)| d["label"] == l.detail.as_str())?;
+    Some(format!("/{part}/{id}"))
 }
 
 /// The display at the end of leg `l` of `s` (#385), by its label: a box at
@@ -305,10 +332,7 @@ fn screen_box(g: &mut Graph, s: &Service, l: &Link, state: State) -> usize {
     // Two of one label are told apart by their addresses.
     let taken = g.nodes.iter().any(|n| n.name.eq_ignore_ascii_case(label));
     let name = if taken { l.to.as_str() } else { label };
-    let entry = s.status["stage_displays"].as_object().and_then(|all| {
-        let (id, _) = all.iter().find(|(_, d)| d["label"] == l.detail.as_str())?;
-        Some(format!("/stage_displays/{id}"))
-    });
+    let entry = entry_of(s, "stage_displays", l);
     let dark = state == State::Bad;
     g.nodes.push(Node {
         rx: 1,
@@ -1692,13 +1716,74 @@ mod tests {
         }
     }
 
+    /// PP, 27.12.2026 20:22 CET: Arena is closed between events, and both of
+    /// presenter's lines to it were red on a day with none (owner: grey, as
+    /// the stage displays; red when an event needs it).
+    #[test]
+    fn a_wall_not_connected_is_grey_until_an_event_needs_it() {
+        use dcontroller_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
+        let wall = |health: &str| {
+            let mut s = presenter();
+            s.status["walls"] = serde_json::json!({
+                "c81a": {"label": "arena songs", "health": health},
+                "4756": {"label": "arena bridge", "health": "ok"}
+            });
+            s.status["links"] = serde_json::json!([
+                {"id": "resolume-arena-songs", "to": "resolume.lan:8100", "kind": "resolume",
+                    "direction": "down", "state": "on", "health": health, "detail": "arena songs",
+                    "problems": if health == "ok" { vec![] } else { vec!["no answer"] }},
+                {"id": "resolume-arena-bridge", "to": "resolume.lan:8090", "kind": "resolume",
+                    "direction": "down", "state": "on", "health": "ok", "detail": "arena bridge"}
+            ]);
+            s
+        };
+        let set = |due| Readiness {
+            due,
+            items: vec![ReadyItem {
+                name: "LED wall songs".into(),
+                state: ReadyState::Idle,
+                why: "no answer".into(),
+                read: ReadyRead {
+                    kind: ReadKind::Service,
+                    target: "10.0.7.21:80".into(),
+                    pointer: Some("/walls/c81a/health".into()),
+                },
+            }],
+        };
+        let of = |g: &Graph, leg: &str| {
+            let e = g
+                .edges
+                .iter()
+                .find(|e| matches!(&e.sel, Sel::Leg { id, .. } if id == leg));
+            let e = e.unwrap();
+            (e.state, e.words.clone())
+        };
+        let songs = "resolume-arena-songs";
+        let (mut g, d) = graph();
+        with_services(&mut g, &[wall("bad")], &d, None);
+        crate::readiness::with_readiness(&mut g, &set(false));
+        let dark = Some("not connected".to_owned());
+        assert_eq!(of(&g, songs), (State::Unknown, dark));
+        assert!(map::testkit::wrong(&g).is_empty(), "no trouble anywhere");
+        // The event is near: the line it names, in its words, that one only.
+        let from = map::service_node_of(&g, "10.0.7.21:80").unwrap();
+        crate::readiness::with_readiness(&mut g, &set(true));
+        assert_eq!(of(&g, songs), (State::Bad, Some("no answer".into())));
+        assert_eq!(of(&g, "resolume-arena-bridge").0, State::Ok);
+        assert!(g.nodes[from].ready.is_empty(), "said once, where it is");
+        // Connected: green, as ever.
+        let (mut g, d) = graph();
+        with_services(&mut g, &[wall("ok")], &d, None);
+        assert_eq!(of(&g, songs), (State::Ok, None));
+    }
+
     /// presenter#1148: the LED wall is Arena on another PC, no service of
     /// the rig: its line ends at that PC, no row `resolume.lan:8090` here.
     #[test]
     fn a_leg_to_a_port_of_another_pc_ends_at_that_pc() {
         let (mut g, d) = graph();
         let wall = |to: &str| {
-            serde_json::json!({"id": to, "to": to, "kind": "resolume", "direction": "down",
+            serde_json::json!({"id": to, "to": to, "kind": "screen", "direction": "down",
                 "state": "on", "health": "bad", "problems": ["no answer"]})
         };
         let mut from = presenter();

@@ -68,3 +68,50 @@ test("a stage display is a device of its own with presenter's line, grey while n
   expect(await setting()).toBe("always");
   expect(msgs).toEqual([]);
 });
+
+// A wall (#347, PP 27.12.2026): Arena is closed between events, and
+// presenter's line to it was red on a day with none. It is grey "not
+// connected"; the event set names it, and with the event near its line is red.
+test("a wall that is not connected is grey, and red once an event needs it", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  const WALL = "e2e-wall.lan:8100";
+  const WHY = "no answer of the wall";
+  await page.route("**/api/services", async (route) => {
+    const response = await route.fetch();
+    const all = await response.json();
+    const status = {
+      app: "presenter", version: "1.4.0", health: "ok", problems: [],
+      walls: { c81a: { label: "arena songs", health: "bad" } },
+      links: [{ id: "resolume-arena-songs", to: WALL, kind: "resolume", direction: "down", state: "on", health: "bad", problems: [WHY], detail: "arena songs" }],
+    };
+    all.push({ ...all[0], id: PRESENTER, host: "e2e-presenter.lan", app: "presenter", version: "1.4.0", health: "ok", problems: [], status, error: null, machine: null, listed_by: null });
+    await route.fulfill({ response, json: all });
+  });
+  // The server's own event set, with the wall in it.
+  let due = false;
+  await page.route("**/api/readiness", async (route) => {
+    const response = await route.fetch();
+    const all = await response.json();
+    all.due = due;
+    all.items = [{ name: "LED wall songs", state: "idle", why: WHY, read: { kind: "service", target: PRESENTER, pointer: "/walls/c81a/health" } }];
+    await route.fulfill({ response, json: all });
+  });
+
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto("/#map");
+  await page.getByTestId("map-layer-video").click();
+  const line = page.getByTestId("map").locator(`[data-testid="map-edge"][data-from="${PRESENTER}"][data-to="${WALL}"]`);
+  const said = page.getByTestId("map-tiles-top").getByTestId("map-problem").filter({ hasText: WHY });
+  await expect(line).toHaveAttribute("data-state", "unknown", { timeout: 40_000 });
+  await expect(said).toHaveCount(0);
+  due = true;
+  await expect(line).toHaveAttribute("data-state", "bad", { timeout: 30_000 });
+  await expect(said).toHaveCount(1);
+  await expect(said).toHaveClass(/\bbad\b/);
+  expect(msgs).toEqual([]);
+});

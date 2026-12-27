@@ -147,16 +147,19 @@ pub fn with_readiness(g: &mut Graph, r: &Readiness) {
             on_line(g, item);
             continue;
         }
-        // A display's entry on that display (#385), else on its service.
-        let display = item.read.pointer.as_deref().and_then(|p| {
-            let of = |e: &String| {
-                p.strip_prefix(e.as_str())
-                    .is_some_and(|r| r.starts_with('/'))
-            };
-            g.nodes
-                .iter()
-                .position(|n| n.entry.as_ref().is_some_and(of))
-        });
+        // A wall's entry on its line (#347), a display's on that display
+        // (#385), else on the service.
+        let named = |e: Option<&String>| {
+            let rest = item.read.pointer.as_deref().zip(e);
+            rest.and_then(|(p, e)| p.strip_prefix(e.as_str()))
+                .is_some_and(|r| r.starts_with('/'))
+        };
+        let wall = |e: &map::Edge| named(e.leg.as_ref().and_then(|l| l.entry.as_ref()));
+        if let Some(i) = g.edges.iter().position(wall) {
+            needs(&mut g.edges[i], item);
+            continue;
+        }
+        let display = g.nodes.iter().position(|n| named(n.entry.as_ref()));
         if let Some(b) = display.or_else(|| map::chosen_box(g, Some(&sel(&item.read)))) {
             g.nodes[b].ready.push(Need::of(item));
         }
@@ -172,6 +175,11 @@ fn on_line(g: &mut Graph, item: &ReadyItem) {
     else {
         return;
     };
+    needs(e, item);
+}
+
+/// Line `e` is what the event's entry `item` names, and it is not ok.
+fn needs(e: &mut map::Edge, item: &ReadyItem) {
     if e.state < State::Bad {
         e.state = State::Bad;
         e.words = Some(why(item).to_owned());

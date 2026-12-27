@@ -547,6 +547,9 @@ impl Edge {
 pub struct LegLine {
     pub kind: String,
     pub arrows: (bool, bool),
+    /// The far end's entry in the service's status, by which the event set
+    /// names it: a wall's (`/walls/<id>`). `None` for every other leg.
+    pub entry: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
