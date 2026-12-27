@@ -77,21 +77,27 @@ pub fn with_losing(g: &mut Graph, d: &Devices, all: &[Losing]) {
     }
 }
 
-/// What never came on line `e`. A line as bad by its own words keeps them
-/// (what a resend link did not recover is the same loss): the count is in
-/// its hover.
+/// What never came on line `e`, beside what came late. What a resend link
+/// says is still missing is the same loss: that line keeps its words, the
+/// count is in its hover.
 fn on_line(e: &mut map::Edge, r: &Recent) {
     let says = words(r);
     e.title.push_str(&format!(" · {says}"));
-    if e.state >= r.state() {
+    let own = e.lost.take();
+    if own
+        .as_deref()
+        .is_some_and(|l| l.ends_with(crate::resend::MISSING))
+    {
+        e.lost = own;
         return;
     }
-    e.words = Some(match e.words.take() {
-        Some(own) if e.state >= State::Warn => format!("{says} · {own}"),
-        _ => says.clone(),
+    let mine = e.words.take().or_else(|| own.clone());
+    e.words = Some(match mine.filter(|_| e.state >= State::Warn) {
+        Some(own) => format!("{says} · {own}"),
+        None => says.clone(),
     });
-    e.lost = Some(says);
-    e.state = r.state();
+    e.lost = Some(own.map_or_else(|| says.clone(), |own| format!("{own} · {says}")));
+    e.state = e.state.max(r.state());
     e.weight.0 += r.gaps;
 }
 
@@ -174,7 +180,7 @@ mod tests {
         let audio = map::only(&g, Layer::Audio);
         let svg = map::svg(&audio, &map::layout(&audio), None);
         assert!(says(&svg, said), "on the line's label");
-        // A line as bad by its own words keeps them, the box stays quiet.
+        // What a resend link did not recover is the same loss, said once.
         let mut g = map::build(&d, None, Span::default());
         let e = g.edges.iter_mut().find(|e| e.title.contains("rack"));
         let e = e.unwrap();
@@ -184,6 +190,15 @@ mod tests {
         assert_eq!(e.lost.as_deref(), Some("12 missing"));
         assert!(e.title.ends_with(said), "{}", e.title);
         assert!(g.nodes.iter().all(|n| n.losing.is_none()));
+        // Late packets are another fault: both are said.
+        let mut g = map::build(&d, None, Span::default());
+        let e = g.edges.iter_mut().find(|e| e.title.contains("rack"));
+        let e = e.unwrap();
+        (e.state, e.lost) = (State::Bad, Some("308 late".into()));
+        with_losing(&mut g, &d, &losing(&a));
+        let e = g.edges.iter().find(|e| e.lost.is_some()).unwrap();
+        assert_eq!(e.lost, Some(format!("308 late · {said}")));
+        assert_eq!(e.words, Some(format!("{said} · 308 late")));
         // A transmitter nobody knows: the box says it, as from an older dstack.
         a.nodes[0].flows = Some(unknown);
         let mut g = map::build(&d, None, Span::default());
