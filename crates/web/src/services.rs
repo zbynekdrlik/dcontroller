@@ -79,7 +79,10 @@ pub const WEB: &str = "web";
 /// The kind of a leg to a display its service shows a page on (#385).
 pub const STAGE: &str = "stage";
 
-/// What a display that shows nothing of its service says.
+/// The kind of a leg to a wall: Resolume Arena on another PC (presenter).
+pub const WALL: &str = "resolume";
+
+/// What a display or a wall that shows nothing of its service says.
 pub const NOT_CONNECTED: &str = "not connected";
 
 /// The box behind the host a web page is taken from (#385: vswitcher takes
@@ -219,6 +222,14 @@ fn with_legs(
             g.edges.push(line(s, from, to, &l, state, words, None));
             continue;
         }
+        // A wall as a display: Arena is closed between events (PP,
+        // 27.12.2026), and the event set names the walls it needs.
+        let dark = state == State::Bad && l.kind.eq_ignore_ascii_case(WALL);
+        let (state, weak) = if dark {
+            (State::Unknown, None)
+        } else {
+            (state, weak)
+        };
         let web = l.kind.eq_ignore_ascii_case(WEB);
         let to = if web {
             web_target(g, from, &l.to)
@@ -247,7 +258,10 @@ fn with_legs(
                 n.lines[0] = weak.clone().unwrap_or_else(|| state.class().to_owned());
             }
         }
-        let words = weak.clone().or_else(|| l.off.then(|| "off".to_owned()));
+        let words = weak
+            .clone()
+            .or_else(|| dark.then(|| NOT_CONNECTED.to_owned()))
+            .or_else(|| l.off.then(|| "off".to_owned()));
         g.edges.push(line(s, from, to, &l, state, words, weak));
     }
 }
@@ -286,11 +300,24 @@ fn line(
         leg: Some(LegLine {
             kind: l.kind.clone(),
             arrows: l.arrows(),
+            entry: l
+                .kind
+                .eq_ignore_ascii_case(WALL)
+                .then(|| entry_of(s, "walls", l))
+                .flatten(),
         }),
         words,
         more: String::new(),
         trouble,
     }
+}
+
+/// The entry of leg `l`'s far end in the status of `s`: the one of `part`
+/// with the leg's label.
+fn entry_of(s: &Service, part: &str, l: &Link) -> Option<String> {
+    let all = s.status[part].as_object()?;
+    let (id, _) = all.iter().find(|(_, d)| d["label"] == l.detail.as_str())?;
+    Some(format!("/{part}/{id}"))
 }
 
 /// The display at the end of leg `l` of `s` (#385), by its label: a box at
@@ -305,10 +332,7 @@ fn screen_box(g: &mut Graph, s: &Service, l: &Link, state: State) -> usize {
     // Two of one label are told apart by their addresses.
     let taken = g.nodes.iter().any(|n| n.name.eq_ignore_ascii_case(label));
     let name = if taken { l.to.as_str() } else { label };
-    let entry = s.status["stage_displays"].as_object().and_then(|all| {
-        let (id, _) = all.iter().find(|(_, d)| d["label"] == l.detail.as_str())?;
-        Some(format!("/stage_displays/{id}"))
-    });
+    let entry = entry_of(s, "stage_displays", l);
     let dark = state == State::Bad;
     g.nodes.push(Node {
         rx: 1,
