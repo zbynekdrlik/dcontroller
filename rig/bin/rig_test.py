@@ -443,6 +443,8 @@ NO_CAMERA = "no strih camera to load"  # e2e_load_plan's word (rig/lib/e2e-produ
 FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it should be
 STRIH_NAME = "strih.lan"  # what every camera box calls its venue's strih
 DARK_FRESH_S = 30  # vcapture looks at its picture every 5 s
+# why the shading made no step on a camera that is off, or that the load leaves alone; any other reason is the panel's
+CAMERA_AWAY = ("relay-unreachable", "no-camera-link", "camera-not-answering", "on program")
 DISAGREED = "the reads did not agree"  # among a readiness step's `unready`
 NOT_JUDGED = "not ready, not judged here: "  # a line of a readiness that passed all the same (the release test)
 
@@ -531,7 +533,8 @@ def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()
     all of them, the shading panel previews above 0, its active shading at least one step and none failed.
     A generator missing from the totals fails; each camera that got no step is named with its reason. WATCHED: the
     fails and notes of the cameramen's own monitors. DARK: the cameras that are only switched off; there is nothing to
-    shade on them, so no step is no fault when none was left but them."""
+    shade on them, so no step is no fault when none was left but them
+    and the camera is the reason."""
     fails, notes = list(watched[0]), list(watched[1])
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     for cam in monitors:
@@ -574,7 +577,7 @@ def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()
             fails.append(f"the active shading: {failed} of {steps + failed} steps failed" + (f" ({where})" if where else ""))
         if not steps:
             why = ", ".join(f"{x.group(1)}: {x.group(2)}" for x in unshaded) or "no reason in the totals"
-            only_dark = unshaded and all(x.group(1) in dark for x in unshaded)
+            only_dark = unshaded and all(x.group(1) in dark and x.group(2) in CAMERA_AWAY for x in unshaded)
             (notes if only_dark else fails).append(f"the active shading made no step: {why}")
         notes.append(f"shading: {m.group(1)} previews, {m.group(2)} errors, {steps} steps, {failed} failed")
         if steps:

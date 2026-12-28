@@ -1281,6 +1281,8 @@ def test_no_shading_step_is_no_fault_when_only_switched_off_cameras_were_left():
     assert dark.ok and said in dark.lines
     assert not rt.load_totals(text, [], 0, dark=("cam1",)).ok and not rt.load_totals(text, [], 0).ok
     assert not rt.load_totals("shading: previews=1782 preview_errors=0 steps=0 step_errors=0 skipped=9\n", [], 0, dark=("cam1",)).ok
+    for why in ("the panel did not answer", "the panel does not list it"):
+        assert not rt.load_totals(text.replace("relay-unreachable", why), [], 0, dark=("cam1", "cam4")).ok, "the panel's own fault"
     failed = "shading: previews=9 preview_errors=0 steps=0 step_errors=2 skipped=0\nshading: no step on cam1: x\n"
     assert not rt.load_totals(failed, [], 0, dark=("cam1",)).ok, "a step that failed is a fault"
 
