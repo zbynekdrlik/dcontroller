@@ -41,6 +41,7 @@ GONE_S = 300      # an open alarm the box no longer lists (its history was lost)
 KEEP_S = 7 * 86400
 MOST_LINES = 12
 WORDS = 300
+PAGE_GAP_S = 600  # airuleset lets one page of a check out in ten minutes
 # The judge's word -> the project dcontroller may write to: dsync is reached through dstack (airuleset's peer-links.json).
 ROUTE = {"dsync": "dstack"}
 # The meter's alarms in Changes and the dstack ticket each answers.
@@ -52,7 +53,7 @@ class Page:
     kind: str     # its name in RIG_ALARM_WATCH_PAGES and in the page's key
     keys: str     # the alarms' keys, a full match
     words: str    # the owner's words (Slovak); {who}: the clocks it is about
-    again_s: int = 0  # so long after a page comes the next one while it lasts; 0: one is enough
+    again: bool = False  # it comes again while it lasts
 
 
 # The alarms that stop a production: the only ones that may reach the owner's phone, each only when it is switched on
@@ -60,7 +61,7 @@ class Page:
 PAGES = (
     Page("stream-box", r"silent:stream-.*", "streamovací počítač neodpovedá alebo na ňom nebeží OBS"),
     Page("production", r"production:.*", "streamovanie má poruchu alebo o sebe nedáva vedieť"),
-    Page("clocks", r"clocks|clock(-service)?:.*", "stratené spoločné hodiny ({who}), hrozí výpadok zvuku a obrazu", 600),
+    Page("clocks", r"clocks|clock(-service)?:.*", "stratené spoločné hodiny ({who}), hrozí výpadok zvuku a obrazu", True),
     Page("network", r"network", "naraz prestala odpovedať väčšina zariadení, pravdepodobne sieť"),
 )
 
@@ -378,17 +379,21 @@ def pages_on(words: str) -> list:
     return [p for p in PAGES if p.kind in names]
 
 
-def page_of(v: Venue, r: Record, on: list, now: int) -> Page | None:
-    """The page an open alarm of V needs now."""
-    if r.source != "box" or r.end is not None or r.trial or v.production != "on":
-        return None
-    page = next((p for p in on if re.fullmatch(p.keys, r.key)), None)
-    if page and r.paged_at is not None and not (page.again_s and now - r.paged_at >= page.again_s):
-        return None
-    return page
+def pages_due(v: Venue, on: list, now: int) -> list:
+    """[(page, the open alarms it is about, oldest first)]: what the owner's phone is to be told of V now. One page is
+    about all of its kind, and none is tried within PAGE_GAP_S of the last."""
+    out = []
+    for page in on if v.production == "on" else []:
+        mine = [r for r in v.records if r.source == "box" and re.fullmatch(page.keys, r.key)]
+        last = max((r.paged_at for r in mine if r.paged_at is not None), default=None)
+        lasting = sorted((r for r in mine if r.end is None and not r.trial), key=lambda r: (r.start, r.key))
+        if (last is None or now - last >= PAGE_GAP_S) and any(page.again or r.paged_at is None for r in lasting):
+            out.append((page, lasting))
+    return out
 
 
-def page_text(name: str, r: Record, page: Page, url: str) -> str:
+def page_text(name: str, lasting: list, page: Page, url: str) -> str:
     # "cam2 clock: why" or "3 clocks lost their lock: cam2, cam3, strih"
-    who = r.last.partition(": ")[2] if r.key == "clocks" else r.last.partition(" clock: ")[0]
-    return f"Rig {name.upper()}, od {_at(r.start)}: {page.words.format(who=who)}. Hlásenie má {r.to or r.project}. {url}"
+    who = ", ".join(r.last.partition(": ")[2] if r.key == "clocks" else r.last.partition(" clock: ")[0] for r in lasting)
+    has = ", ".join(sorted({r.to or r.project for r in lasting}))
+    return f"Rig {name.upper()}, od {_at(lasting[0].start)}: {page.words.format(who=who)}. Hlásenie má {has}. {url}"
