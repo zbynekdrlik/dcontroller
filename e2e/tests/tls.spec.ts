@@ -130,12 +130,17 @@ test.describe("own TLS", () => {
     // (or the served leaf's) opens the page by its name on the routed
     // address. Chromium's allow list checks neither the chain nor the name:
     // node's check above did.
+    // The older name (#197) has a certificate of its own, and the API
+    // answers there as well.
     const leaf = await overTls(routed.ip, ca, "/healthz");
-    const leafPem = `-----BEGIN CERTIFICATE-----\n${leaf.cert.raw.toString("base64")}\n-----END CERTIFICATE-----\n`;
+    const old = await overTls(routed.ip, ca, "/api/version", "GET", undefined, {}, undefined, TLS.older);
+    expect([old.status, old.cert.subjectaltname]).toEqual([200, `DNS:${TLS.older}`]);
+    const pem = (cert: PeerCertificate) =>
+      `-----BEGIN CERTIFICATE-----\n${cert.raw.toString("base64")}\n-----END CERTIFICATE-----\n`;
     const browser = await chromium.launch({
       args: [
         `--host-resolver-rules=MAP ${TLS.name} ${routed.ip}, MAP ${TLS.older} ${routed.ip}`,
-        `--ignore-certificate-errors-spki-list=${spki(ca)},${spki(leafPem)}`,
+        `--ignore-certificate-errors-spki-list=${[ca, pem(leaf.cert), pem(old.cert)].map(spki).join(",")}`,
       ],
     });
     try {
@@ -160,11 +165,9 @@ test.describe("own TLS", () => {
       // A secure context: the service worker runs there too.
       const scope = await tlsPage.evaluate(async () => (await navigator.serviceWorker.ready).scope);
       expect(scope).toBe(`${origin}/`);
-      // An old link (#197): the older name has a certificate of its own, the
-      // API answers there, and a page opened there goes on to the one
+      // An old link: a page opened under the older name goes on to the one
       // address, at the same place.
-      const old = await overTls(routed.ip, ca, "/api/version", "GET", undefined, {}, undefined, TLS.older);
-      expect([old.status, old.text.trim(), old.cert.subjectaltname]).toEqual([200, api.trim(), `DNS:${TLS.older}`]);
+      expect(old.text.trim()).toBe(api.trim());
       await tlsPage.goto(`https://${TLS.older}:${TLS.port}/#switches`);
       await expect(tlsPage).toHaveURL(`${origin}/#switches`);
       await expect(tlsPage).toHaveTitle("mcontrol");
