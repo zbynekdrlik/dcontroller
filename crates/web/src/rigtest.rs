@@ -208,8 +208,8 @@ pub fn length(kind: Kind, other: Option<&str>, minutes: u32) -> String {
 }
 
 /// What a report says under its verdict: all OK (under load after a test),
-/// else where
-/// the problems are (the steps that failed, in their order).
+/// that every step passed (a kind not known here), else where the problems
+/// are (the steps that failed, in their order).
 pub fn summary(r: &Report) -> String {
     let failed: Vec<&str> = r
         .steps
@@ -218,6 +218,9 @@ pub fn summary(r: &Report) -> String {
         .map(|s| s.step.as_str())
         .collect();
     match (r.verdict.as_str(), failed.as_slice()) {
+        // Such a run may pass with things that are off: a release test
+        // only says them.
+        ("pass", []) if r.kind == Kind::Other => "every step passed".to_owned(),
         ("pass", []) if r.kind != Kind::Test => "all OK".to_owned(),
         ("pass", []) => "all OK under load".to_owned(),
         (_, []) => "no step failed".to_owned(),
@@ -686,7 +689,9 @@ mod tests {
         let mut soak = report("pass", vec![step("grade", true)]);
         soak.kind = Kind::Other;
         soak.other_kind = Some("soak".into());
-        assert_eq!(summary(&soak), "all OK");
+        // A release test passes with stage TVs that are off, which its
+        // readiness only says (28.12.2026): never "all OK".
+        assert_eq!(summary(&soak), "every step passed");
         assert_eq!(length(soak.kind, soak.other_kind.as_deref(), 10), "soak");
     }
 

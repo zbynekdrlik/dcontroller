@@ -440,6 +440,8 @@ def read_readiness(ports: Ports, url: str, address: str | None = None, test_came
 
 NO_CAMERA = "no strih camera to load"  # e2e_load_plan's word (rig/lib/e2e-production-load.sh)
 FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it should be
+DISAGREED = "the reads did not agree"  # among a readiness step's `unready`
+NOT_JUDGED = "not ready, not judged here: "  # a line of a readiness that passed all the same (the release test)
 
 
 def _agree_key(read: tuple):
@@ -451,12 +453,24 @@ def _all_ok(read: tuple) -> bool:
     return read[0] == "items" and bool(read[1]) and all(s in FINE for _, s, _ in read[1])
 
 
+def _changed(answers: list, reads: int) -> str:
+    """What differed between READS that did not agree: the items with more than one state, each with its states as they
+    came, and the reads without an answer. ANSWERS: {name: state} of each read that had one."""
+    named = {n: list(dict.fromkeys(a.get(n, "not named") for a in answers)) for n in dict.fromkeys(n for a in answers for n in a)}
+    items = [f"{n} ({', '.join(states)})" for n, states in named.items() if len(states) > 1]
+    parts = [f"changed: {', '.join(items)}"] if items else []
+    if len(answers) < reads:
+        parts.append(f"{reads - len(answers)} without an answer")
+    return "".join(f", {p}" for p in parts)
+
+
 def readiness(ports: Ports, url: str, abort: threading.Event | None = None, address: str | None = None,
               test_camera: str | None = None) -> Step:
     """Read until two reads agree (all ok at once, else after READ_SETTLE_S), at most READ_BUDGET_S."""
     box = f"the venue's dcontroller ({url} at {address})" if address else f"the venue's dcontroller ({url})"
     t0, prev, reads, agreed = ports.monotonic(), None, 0, False
     seen = []  # every name one of the reads found not ready
+    answers = []  # {name: state} of each read that had an answer
     screens = []  # every camera one of the reads named with a monitor
     while True:
         cur = read_readiness(ports, url, address, test_camera)
@@ -464,6 +478,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
         if cur[0] == "items":
             seen += [n for n, s, _ in cur[1] if s not in FINE and n not in seen]
             screens += [c for c in cur[2] if c not in screens]
+            answers.append({n: s for n, s, _ in cur[1]})
         elapsed = ports.monotonic() - t0
         agreed = prev is not None and _agree_key(prev) == _agree_key(cur)
         if agreed and (_all_ok(cur) or elapsed >= READ_SETTLE_S):
@@ -474,7 +489,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
             raise LeaseLost()
         prev = cur
         ports.sleep(READ_INTERVAL_S)
-    lines = [] if agreed else [f"the reads did not agree in {elapsed:.0f} s ({reads} reads); the last read:"]
+    lines = [] if agreed else [f"{DISAGREED} in {elapsed:.0f} s ({reads} reads){_changed(answers, reads)}; the last read:"]
     kind, body, _ = cur
     if kind == "unreachable":
         return Step("readiness", False, lines + [f"{box} does not answer: {body}"])
@@ -491,7 +506,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
         return Step("readiness", True, [f"{how_many} ready ({reads} reads): {', '.join(ok_names)}"] + off,
                     screens=tuple(screens))
     return Step("readiness", False, lines + bad + off + ([f"ready: {', '.join(ok_names)}"] if ok_names else []),
-                unready=tuple(n for n, s, _ in body if s not in FINE) if agreed else (*seen, "the reads did not agree"),
+                unready=tuple(n for n, s, _ in body if s not in FINE) if agreed else (*seen, DISAGREED),
                 screens=tuple(screens))
 
 
@@ -1178,12 +1193,16 @@ class RigTest:
 
     def _ready(self) -> Step:
         """The step `readiness`: an item not ready fails the test, which goes on."""
-        ready = readiness(self.ports, self.url, self.abort, self.address, self.test_camera)
+        ready = self._judged_ready(readiness(self.ports, self.url, self.abort, self.address, self.test_camera))
         self.screens = ready.screens
         if ready.unready:
             self.unready = ready.unready
             return self.add(ready)
         self.need(ready)
+        return ready
+
+    def _judged_ready(self, ready: Step) -> Step:
+        """What this kind of run makes of a readiness that was read: here every item has to be ready."""
         return ready
 
     def _loaded(self) -> None:
@@ -1461,7 +1480,7 @@ def summary(report: dict, out: str) -> str:
             f"{how_long})"]
     for s in report["steps"]:
         rows.append(f"  {s['step']:<12} {'ok' if s['ok'] else 'FAIL'}")
-        rows += [f"      {ln}" for ln in s["lines"] if not s["ok"]]
+        rows += [f"      {ln}" for ln in s["lines"] if not s["ok"] or str(ln).startswith(NOT_JUDGED)]
     rows.append(f"report: {out}")
     return "\n".join(rows)
 

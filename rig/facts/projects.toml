@@ -24,12 +24,14 @@ rig = [
 
 # Whose each app of the venues' dcontrollers (`GET /api/services`, `app`) is: who is told that a venue runs an older
 # version of it than the venue it follows (rig/watch/rig_venues_watch.py, dcontroller#347).
+# `dmdns` (a PC's one mDNS process) is not here on purpose: no one project installs it. camera-box does on the OBS boxes, by
+# its own pin, dasio's installer on its PCs, elsewhere it was put on by hand, so each PC has its own version at SNV too. A
+# difference is a line of the look's journal and nobody is told.
 [apps]
 bkshading = "shading"
 bkshading-relay = "shading"
 cambox-tally = "tally"
 dlisten = "dstack"
-dmdns = "dstack"
 intercom-cambox = "intercom"
 intercom-hub = "intercom"
 lipsync = "camera-box"

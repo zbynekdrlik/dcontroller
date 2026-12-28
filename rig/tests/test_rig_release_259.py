@@ -414,6 +414,46 @@ def test_a_camera_that_is_not_ready_ends_the_run_before_anything_is_changed(tmp_
     assert lines(report, "cameras") == ["not ready, so nothing is recorded: cam6"] and ports.vsw.told == []
 
 
+def test_what_is_only_switched_off_between_events_is_said_and_fails_no_release(tmp_path, monkeypatch, capsys):
+    # 28.12.2026: the stage TVs are off and the test camera stands without its camera's control: no run could ever pass
+    off = {"items": [{"name": "cam4", "state": "ok", "why": ""}, {"name": "cam6", "state": "ok", "why": ""},
+                     {"name": "stage TV SD2", "state": "idle", "why": 'health is "bad", wanted "ok"'},
+                     {"name": "cam4 shading control", "state": "off", "why": ""},
+                     {"name": "cam6 cameraman screen", "state": "ok", "why": "", "read": {"kind": "screen", "target": "cam6"}}]}
+    ports = ReleasePorts(tmp_path, monkeypatch, reads=[off])
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and report["verdict"] == "pass", _faults(report)
+    assert "      not ready, not judged here: cam4 shading control: off\n" in capsys.readouterr().out, "who runs it by hand reads it too"
+    assert lines(report, "readiness")[:2] == ['not ready, not judged here: stage TV SD2: idle (health is "bad", wanted "ok")',
+                                              "not ready, not judged here: cam4 shading control: off"], report
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["E2E_LOAD_DISPLAY_CAMS"] == "cam6", "the load goes to the camera that has a monitor, not to the first two"
+
+
+def test_reads_that_did_not_agree_fail_the_release_and_the_report_names_what_came_and_went(tmp_path, monkeypatch):
+    def read(state):
+        return {"items": [{"name": "cam4", "state": "ok", "why": ""}, {"name": "cam6", "state": "ok", "why": ""},
+                          {"name": "stage TV SD2", "state": "idle", "why": ""}, {"name": "lyric wall", "state": state, "why": ""}]}
+    ports = ReleasePorts(tmp_path, monkeypatch, reads=[read("ok" if i % 2 else "off") for i in range(30)])
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and list(_faults(report)) == ["readiness"], "the rest is still measured"
+    assert _steps(report)[-1] == ("sound", True)
+    first = lines(report, "readiness")[0]
+    assert first.startswith("the reads did not agree in 90 s (") and "changed: lyric wall (off, ok);" in first, report
+    assert not any("not judged" in x for x in lines(report, "readiness"))
+
+
+@pytest.mark.parametrize("read, says", [
+    (OSError("no route to host"), "does not answer: OSError: no route to host"),
+    ({"items": []}, "names nothing the event needs"),
+])
+def test_a_readiness_that_was_not_read_ends_the_release_test(tmp_path, monkeypatch, read, says):
+    ports = ReleasePorts(tmp_path, monkeypatch, reads=[read])
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and _steps(report)[-2:] == [("readiness", False), ("clean-up", True)]
+    assert says in lines(report, "readiness")[-1] and ports.vsw.told == []
+
+
 # --- it ends in the middle -----------------------------------------------------------------------------------
 
 def test_a_stop_in_the_middle_of_the_cuts_puts_everything_back(ports, tmp_path):

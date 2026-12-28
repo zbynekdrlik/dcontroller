@@ -209,7 +209,7 @@ It takes no minutes: every camera of the venue (`STRIH_CAMERAS`) is cut to for 6
 
 | Step | What |
 |---|---|
-| `mode`, `prepare`, `lease`, `readiness` | as the test; also `recording-verdict`, `ffmpeg`, numpy, the strih's login and room on this machine's disk. A camera that is not ready ends the run |
+| `mode`, `prepare`, `lease`, `readiness` | as the test; also `recording-verdict`, `ffmpeg`, numpy, the strih's login and room on this machine's disk. What else is not ready is said and fails nothing: it runs between events, when the stage TVs and the test camera's control are off, and measures by itself what the picture and the sound go through. A camera that is not ready ends the run |
 | `versions` | every service's version on every machine as it says it itself, not against the pins: a release test may run what no pin names yet. One that does not read is a fault |
 | `painter` | the test camera's painter runs, plays its marker, says its run id; its clock is proved to be within 0.8 s of this machine's (vstack leaves out 1 s on each side of a cut) |
 | `set-up` | the stream PC free, its test scene on program, OBS's marker on (`bin/release/stream_obs.py`); vswitcher's code for measuring and the crew's NDI output on, each graphic that lies over the program (its `cg` layers: Presenter's countdown stands there between services and covers the QR codes, 27.12.2026) off, the first camera on program; 45 s. A graphic that somebody puts on later ends the test |
@@ -226,7 +226,7 @@ It takes no minutes: every camera of the venue (`STRIH_CAMERAS`) is cut to for 6
 | `sound` | the tones in both channels of the stream PC's recording: as long as the test recorded, no click, step or gap (`bin/release/program_audio_tones.py`) |
 | `video` | with `youtube` only: YouTube's video, awaited for 30 min, against the stream PC's recording in the same windows (`bin/release/youtube/`, camera-box's judge, run by `uv` with the newest yt-dlp): no picture twice or missing, the sound not shifted, silent or unlike, picture minus sound the same as in the first window. The video is not kept |
 
-A fault of `readiness`, `versions`, `tones` or a judgement fails the run and the rest is still measured. What is not there is "not measured", a `FAIL`, never a pass. **Not covered yet**: the colours, the pictures on the imag screens and what the CG and imag boxes record.
+A readiness whose reads did not agree, a fault of `versions`, `tones` or a judgement fails the run and the rest is still measured. What is not there is "not measured", a `FAIL`, never a pass. **Not covered yet**: the colours, the pictures on the imag screens and what the CG and imag boxes record.
 
 **The way back** runs on every end (done, a stop, a lost lease, a step that failed), each part even when another fails, one that does not answer tried again: the stream to YouTube and its broadcast, the code for measuring and OBS's marker, the two recordings, the tones, the scene and the load, the crew's NDI output, the strih's program and preview, the graphics that were over it, the lease. The code, the marker and the tones go off also when they were on before (a test that was killed left them); the crew's output stays when it was on. A part that is not back is a `FAIL` line that names the machine and what may still be on. Somebody else's is left and said: another recording is known by its file (the strih) or its age (the stream PC), another cut by the program.
 

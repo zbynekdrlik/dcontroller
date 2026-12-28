@@ -9,7 +9,9 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   mode          as the test reads it, and TEST it has to be: only then does the test camera paint. EVENT, or not read = error
   prepare       as the test, and what decodes here: vstack's recording-verdict, ffmpeg, numpy, room on the disk
   lease         the venue's, until everything is put back: the decoding needs no rig
-  readiness *   as the test; a camera that is not ready ends the run, its pictures would prove nothing
+  readiness *   as the test, but what is not ready is only said (between events the stage TVs are off, the test camera has no
+                control); reads that did not agree are the fault here. A camera that is not ready ends the run, its pictures
+                would prove nothing
   versions *    of every service, as the machines say them, for the caller to compare; vswitcher has to cut on the strih
   painter       the painter runs, plays its marker, says its run id, and its clock is this machine's
   set-up        the stream PC free (as before the test's load), its test scene on; its OBS puts its marker over the program,
@@ -684,6 +686,16 @@ class RigRelease(rt.RigTest):
         lines.append(f"{what}: {self.ports.monotonic() - t0:.0f} s")
 
     # -- the run ---------------------------------------------------------------------------------------------
+    def _judged_ready(self, ready: rt.Step) -> rt.Step:
+        """This test runs between events, when the stage TVs, the test camera's control and more are off: what is not
+        ready is said and fails nothing, what the picture and the sound go through is measured. A camera that is not
+        ready and reads that did not agree stay faults."""
+        if not ready.unready or rt.DISAGREED in ready.unready or set(self.boxes["cameras"]) & set(ready.unready):
+            return ready
+        said = len(ready.unready)  # these lines come first
+        return rt.Step("readiness", True, [rt.NOT_JUDGED + x for x in ready.lines[:said]] + ready.lines[said:],
+                       screens=ready.screens)
+
     def steps(self) -> None:
         self.need(self.prepare(), error=True)
         mode = self.mode()
