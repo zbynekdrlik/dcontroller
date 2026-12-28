@@ -125,6 +125,7 @@ def test_an_obs_that_connected_again_is_stopped_all_the_same(ports, tmp_path):
     _while_live(ports, again, after=300.0)
     rc, report = release(ports, tmp_path, "--youtube")
     assert rc == 0 and left(ports) == {}, report
+    assert any("which began anew" in ln for ln in lines(report, "cuts")), report
 
 
 def test_a_stream_that_may_still_run_keeps_the_scene_of_the_test(ports, tmp_path):

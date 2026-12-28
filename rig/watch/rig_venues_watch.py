@@ -3,18 +3,18 @@
 
 The owner, 27.12.2026: what runs at SNV and works there goes to PP too, without a question. So nobody has to remember it:
 this look reads the services of both venues from their dcontrollers (`GET /api/services`, nothing else) and tells the
-project of an app once that its oldest version at the follower has been behind the newest one at the leader for STANDS_S,
+project of an app once that a service of it at the follower has been behind the newest release at the leader for STANDS_S,
 and again every AGAIN_S while it stays so. Which venue follows which is `follows` in rig/facts/venues.toml, whose app is
 whose `[apps]` in rig/facts/projects.toml.
 
 No message, a line in the journal: an app the follower does not have at all (some belong to one venue alone), an app of
-nobody. A trial build ("1.3.0-dev.1") is older than its release and never what the follower is asked to run. A service that
-does not answer or says no version that reads is left out (that it is silent is the alarms' to say), and since when it is older
-stays known: PP's cameras are off on most days. What is not seen here is the tuning of a PC.
+nobody. A service that is off counts by the version it last said, and is told only beside one that answers: PP's cameras are
+off on most days. One that runs a trial build ("1.3.0-dev.1") counts at the leader by the release it ran before, at the
+follower as older than its release. What is not seen here is the tuning of a PC.
 
-The state: {follower: {app: {"since": {service: when it was first seen older}, "told": when, "new": the leader's newest
-release then}}}. It is written before the first send and after each one taken. Exit 1, with one ERROR line per cause, when the
-facts cannot be read, a venue does not answer or the state cannot be written.
+The state: {follower: {app: {"lead": {service: its release}, "of": {service: [version, since when older, when told]}}}}, 0 for
+never. It is written before the first send and after each one taken. Exit 1, with one ERROR line per cause, when the facts
+cannot be read, a venue does not answer or the state cannot be written.
 
 Environment (the defaults are dev1's; the tests set their own):
   RIG_ALARM_WATCH_VENUES     the venues, default this release's facts/venues.toml
@@ -53,54 +53,46 @@ def number(version) -> tuple | None:
     return tuple(parts), not m[2], m[1] + (m[2] or "")
 
 
-def versions(services: list) -> tuple:
-    """-> ({app: [((what is compared, a release), version, where it runs, its service)]} of the services that say one, the
-    services that do not)"""
-    out, silent = {}, set()
+def known(services: list, before: dict, releases: bool = False) -> dict:
+    """{app: {service: (version, where it runs, whether it answers)}}; one that says none, or with RELEASES a trial build,
+    counts by BEFORE = {service: version}."""
+    out = {}
     for s in services:
-        if not s.get("app"):
-            continue
-        if s.get("error") or (n := number(s.get("version"))) is None:
-            silent.add(s.get("id"))
-            continue
-        where = (s.get("machine") or {}).get("name") or s.get("id")
-        out.setdefault(s["app"], []).append((n[:2], n[2], common.plain(str(where), 40), s.get("id")))
-    return out, silent
-
-
-def newest(rows: list) -> tuple:
-    """-> (what is compared, how it is said) of the newest release of one app's ROWS, ((), "") without one."""
-    return max((r[:2] for r in rows if r[0][1]), default=((), ""))
-
-
-def behind(leader: dict, follower: dict) -> dict:
-    """{app: (the leader's newest release, "1.4.0 on cam1, cam4; 1.5.0 on cam6": the follower's older ones, their services)}"""
-    out = {}
-    for app, rows in leader.items():
-        top, said = newest(rows)
-        old, ids = {}, []
-        for n, version, where, service in sorted(follower.get(app, [])):
-            if n < top:
-                old.setdefault(version, []).append(where)
-                ids.append(service)
-        if old:
-            out[app] = (said, "; ".join(f"{v} on {', '.join(at)}" for v, at in old.items()), ids)
+        service, n = str(s.get("id")), number(s.get("version"))
+        version = n[2] if n and (n[1] or not releases) else before.get(service)
+        if s.get("app") and version:
+            where = common.plain(str((s.get("machine") or {}).get("name") or service), 40)
+            out.setdefault(s["app"], {})[service] = (version, where, bool(n) and not s.get("error"))
     return out
 
 
-def remembered(was: dict, old: dict, there: dict, silent: set, now: int) -> dict:
-    """The state of a follower after a look: WAS before it, OLD = behind(). A service that is SILENT stays as it was, and
-    all of an app of which the leader shows nothing as new as before: a trial build there, or the newest one is off."""
-    out = {}
-    for app in {*was, *old}:
-        before = was.get(app) or {"since": {}, "told": 0, "new": ""}
-        top, said = newest(there.get(app, []))
-        less = bool(before["new"]) and number(before["new"])[:2] > top
-        since = {i: t for i, t in before["since"].items() if less or i in silent}
-        since |= {i: before["since"].get(i, now) for i in (old[app][2] if app in old else [])}
-        if since:
-            out[app] = {"since": since, "told": before["told"], "new": before["new"] if less else said}
-    return out
+def compared(was: dict, there: list, here: list, now: int) -> tuple:
+    """WAS = a follower's state before, THERE and HERE = the services of the leader and of the follower
+    -> (its state, {app: the leader's newest release}, {app: [(version, where it runs, whether it answers, its row of the
+    state)]} of the older ones)"""
+    leader = known(there, {i: v for a in was.values() for i, v in a["lead"].items()}, releases=True)
+    follower = known(here, {i: row[0] for a in was.values() for i, row in a["of"].items()})
+    rows = {i: row for a in was.values() for i, row in a["of"].items()}
+    state, newest, old = {}, {}, {}
+    for app, lead in leader.items():
+        newest[app] = max((v for v, _, _ in lead.values()), key=lambda v: number(v)[:2])
+        of = {}
+        for i, (version, where, on) in follower.get(app, {}).items():
+            _, since, told = rows.get(i, ("", 0, 0))
+            older = number(version)[:2] < number(newest[app])[:2]
+            of[i] = [version, since or now, told] if older else [version, 0, 0]
+            if older:
+                old.setdefault(app, []).append((version, where, on, of[i]))
+        state[app] = {"lead": {i: v for i, (v, _, _) in lead.items()}, "of": of}
+    return state, newest, old
+
+
+def told_as(rows: list) -> str:
+    """The older ones in words: 1.4.0 on cam1, cam4 (last seen); 1.5.0 on cam6"""
+    by = {}
+    for version, where, on, _ in sorted(rows, key=lambda r: (number(r[0])[:2], r[1])):
+        by.setdefault(version, []).append(where + ("" if on else " (last seen)"))
+    return "; ".join(f"{v} on {', '.join(at)}" for v, at in by.items())
 
 
 def facts() -> tuple:
@@ -119,7 +111,7 @@ def facts() -> tuple:
 
 
 def words(follower: str, leader: str, apps: dict) -> str:
-    """The one message of a project about its APPS of behind()."""
+    """The one message of a project about its APPS = {app: (the leader's release, the older ones)}."""
     up, top = follower.upper(), leader.upper()
     rows = " ".join(f"{app}: {old}, at {top} {new}." for app, (new, old) in sorted(apps.items()))
     return (f"dcontroller: {up} runs older versions of yours than {top}. {rows} {up} follows {top} "
@@ -136,23 +128,24 @@ def main() -> int:
         return 1
     state, ok = rsc.read_json(path, "venues watch state") or {}, True
     for follower, leader in pairs:
+        was = state.get(follower) if isinstance(state.get(follower), dict) else {}
         try:
-            (there, _), (here, silent) = (versions(rig[v].get("/api/services")) for v in (leader, follower))
+            there, here = (rig[v].get("/api/services") for v in (leader, follower))
+            state[follower], newest, old = compared(was, there, here, now)
         except (*alarms.NOT_READ, TypeError, AttributeError) as exc:
             common.fail(f"{follower} against {leader}: not compared: {type(exc).__name__}: {exc}")
             ok = False
             continue
-        old, was = behind(there, here), state.get(follower) if isinstance(state.get(follower), dict) else {}
-        for app in sorted(set(there) - set(here)):
-            print(f"{follower}: no {app} answers there, at {leader} {max(there[app])[1]}", flush=True)
-        seen = state[follower] = remembered(was, old, there, silent, now)
+        for app, a in sorted(state[follower].items()):
+            if not a["of"]:
+                print(f"{follower}: no {app} there, at {leader} {newest[app]}", flush=True)
         tell = {}
-        for app, (new, rows, ids) in sorted(old.items()):
-            print(f"{follower}: {app} {rows}, at {leader} {new}", flush=True)
+        for app, rows in sorted(old.items()):
+            print(f"{follower}: {app} {told_as(rows)}, at {leader} {newest[app]}", flush=True)
             if app not in owners:
                 print(f"{follower}: {app} is no project's of facts/projects.toml [apps]", flush=True)
-            elif now - min(seen[app]["since"][i] for i in ids) >= STANDS_S and now - seen[app]["told"] >= AGAIN_S:
-                tell.setdefault(owners[app], {})[app] = (new, rows)
+            elif any(on and now - since >= STANDS_S and now - told >= AGAIN_S for _, _, on, (_, since, told) in rows):
+                tell.setdefault(owners[app], {})[app] = (newest[app], told_as(rows))
         try:
             common.write_state(path, state)
             for project, apps in sorted(tell.items()):
@@ -161,7 +154,8 @@ def main() -> int:
                     continue
                 print(f"taken by {project}: {', '.join(sorted(apps))}", flush=True)
                 for app in apps:
-                    seen[app]["told"] = now
+                    for *_, row in old[app]:
+                        row[2] = now
                 common.write_state(path, state)
         except OSError as exc:
             common.fail(f"the state {path} or the pace cannot be written: {exc}")

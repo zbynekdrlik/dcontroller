@@ -108,7 +108,7 @@ def test_what_was_brought_up_is_told_no_more_and_begins_anew_when_it_falls_behin
 
 def test_what_one_venue_does_not_have_and_what_is_nobodys_is_a_line_and_no_message(rig):
     rig.look(1_800_000_000)
-    assert "pp: no wall-songs answers there, at snv 1.4.0" in rig.out
+    assert "pp: no wall-songs there, at snv 1.4.0" in rig.out
     assert "pp: dsync is no project's of facts/projects.toml [apps]" in rig.out
 
 
@@ -141,6 +141,30 @@ def test_the_one_that_was_older_is_silent_and_the_others_are_not(rig):
     assert "vstack" in dict(rig.look(t + DAY))
 
 
+def test_cameras_that_come_on_one_after_another_are_one_message(rig):
+    t, names = 1_800_000_000, ("cam1", "cam4", "cam6", "cam7")
+    rig.at["snv"] = [service("vcapture", "2.4.2")]
+
+    def look(day, on):
+        rig.at["pp"] = [service("vcapture", "2.0.4", c, **({} if c in names[:on] else {"error": "No route to host"})) for c in names]
+        return [text for _, text in rig.look(t + day * DAY)]
+    assert look(0, 1) == []
+    [text] = look(1, 1)
+    assert "vcapture: 2.0.4 on cam1, cam4 (last seen), cam6 (last seen), cam7 (last seen), at SNV 2.4.2." in text
+    assert [len(look(day, on)) for day, on in ((2, 1), (3, 2), (4, 2), (5, 3), (6, 4), (7, 4), (8, 4))] == [0] * 6 + [1]
+
+
+def test_a_release_that_only_a_service_that_is_off_runs_counts_and_going_back_counts_too(rig):
+    t = 1_800_000_000
+    off = service("vcapture", "2.4.2", "cam3", error="No route to host")
+    rig.at.update(snv=[service("vcapture", "2.4.2", "cam2"), off], pp=[service("vcapture", "2.4.1")])
+    assert [len(rig.look(t + n * DAY)) for n in range(2)] == [0, 1]
+    rig.at["snv"] = [service("vcapture", "2.4.1", "cam2"), off]
+    assert [len(rig.look(t + n * DAY)) for n in range(2, 9)] == [0] * 6 + [1], "cam3 has it"
+    rig.at["snv"] = [service("vcapture", "2.4.1", "cam2")]
+    assert rig.look(t + 20 * DAY) == [], "nobody has it any more"
+
+
 def test_a_service_that_is_always_silent_keeps_no_other_ones_time(rig):
     """A camera that is off for good beside those that were brought up."""
     t = 1_800_000_000
@@ -152,6 +176,28 @@ def test_a_service_that_is_always_silent_keeps_no_other_ones_time(rig):
     assert rig.look(t + 3 * DAY) == []
     rig.at["snv"] = [service("vcapture", "2.5.0")]
     assert [len(rig.look(t + n * DAY)) for n in (4, 5)] == [0, 1], "a new release may be on its way there for a day"
+
+
+def test_a_service_that_went_off_while_it_was_older_holds_back_no_message_of_the_others(rig):
+    t = 1_800_000_000
+    pp = lambda version, **more: [service("vcapture", version, "cam1"), service("vcapture", "2.0.4", "cam9", **more)]  # noqa: E731
+    rig.at.update(snv=[service("vcapture", "2.4.2")], pp=pp("2.0.4"))
+    assert [len(rig.look(t + n * DAY)) for n in range(2)] == [0, 1]
+    rig.at["pp"] = pp("2.4.2", error="No route to host")
+    assert [len(rig.look(t + n * DAY)) for n in (2, 3)] == [0, 0]
+    rig.at["snv"] = [service("vcapture", "2.5.0")]
+    assert [len(rig.look(t + n * DAY)) for n in (4, 5)] == [0, 1]
+
+
+@pytest.mark.parametrize("snv, pp", [("2.5.0-dev.1", "2.4.2"), ("2.4.1", "2.4.1")])  # SNV tries a build for days, or went back
+def test_what_was_brought_up_meanwhile_has_a_day_for_the_next_release(rig, snv, pp):
+    t = 1_800_000_000
+    rig.at.update(snv=[service("vcapture", "2.4.2")], pp=[service("vcapture", "2.0.4")])
+    assert [len(rig.look(t + n * DAY)) for n in range(2)] == [0, 1]
+    rig.at.update(snv=[service("vcapture", snv)], pp=[service("vcapture", pp)])
+    assert [len(rig.look(t + n * DAY)) for n in (2, 3)] == [0, 0]
+    rig.at["snv"] = [service("vcapture", "2.5.0")]
+    assert [len(rig.look(t + n * DAY)) for n in (4, 5)] == [0, 1]
 
 
 @pytest.mark.parametrize("snv", [
