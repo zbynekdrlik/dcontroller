@@ -37,13 +37,15 @@ test -f "$src/web/index.html" || { echo "missing $src/web/index.html" >&2; exit 
 swapped=0
 sni_new=""   # the SNI proxy's new config, until it is in place
 at_exit() {
-    trap '' INT TERM HUP
+    # PIPE too: whoever read our words may be gone, and saying the next one
+    # must not end the way back.
+    trap '' INT TERM HUP PIPE
     set +e
     if [ -n "$sni_new" ]; then rm -f "$sni_new"; fi
     move_back
 }
 trap at_exit EXIT
-trap 'exit 1' INT TERM HUP
+trap 'exit 1' INT TERM HUP PIPE
 if move_needed; then move_in; fi
 
 id mcontrol >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin mcontrol
@@ -74,7 +76,7 @@ rollback() {
     [ "$rolled" = 1 ] && exit 1
     rolled=1
     trap - ERR
-    trap '' INT TERM HUP   # finish the restore even if signalled again
+    trap '' INT TERM HUP PIPE   # finish the restore even if signalled again or nobody reads it
     set +e
     echo "install failed; rolling back" >&2
     [ "$moved" = 1 ] && exit 1   # `move_back` does it all
@@ -101,7 +103,7 @@ rollback() {
     rm -rf "$opt/mcontrol.new" "$opt/web.new" "$unit.new"
     exit 1
 }
-trap rollback ERR INT TERM HUP
+trap rollback ERR INT TERM HUP PIPE
 
 if [ ! -f "$cfg" ]; then
     : "${DC_BIND:?set DC_BIND for the first install}" "${DC_IFACE:?set DC_IFACE for the first install}"
@@ -178,7 +180,7 @@ install -m 0644 "$src/mcontrol.service" "$unit.new"
 swapped=1
 rm -rf "$opt/web.old" "$opt/mcontrol.old" "$unit.old"
 if [ "$had_old" = 1 ]; then
-    cp -p "$opt/mcontrol" "$opt/mcontrol.old"
+    ln "$opt/mcontrol" "$opt/mcontrol.old"   # a second name, never half a copy
     if [ -f "$unit" ]; then cp -p "$unit" "$unit.old"; fi
 fi
 if [ -d "$opt/web" ]; then mv "$opt/web" "$opt/web.old"; fi
@@ -191,7 +193,8 @@ systemctl reset-failed mcontrol.service 2>/dev/null || true
 systemctl restart mcontrol.service
 healthy || false
 served=$(curl -fsS -m 2 "http://$bind/api/version")
-trap - ERR INT TERM HUP
+trap - ERR
+trap 'exit 1' INT TERM HUP PIPE
 echo "mcontrol $served active"
 # The rollback needed the previous release only until the new one answered;
 # a move may still go back, so there it stays to the end.

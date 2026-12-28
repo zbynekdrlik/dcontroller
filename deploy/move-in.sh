@@ -29,9 +29,16 @@ was_on=()      # the old units that were enabled
 move_needed() {
     [ -d "/etc/$was" ] && [ ! -e "/etc/$now" ] && return 0
     local dir
-    for dir in "/etc/$was" "/opt/$was" "/var/lib/$was"; do
+    for dir in "/etc/$was" "/opt/$was" "/var/lib/$was" "$units/$was.service" "$units/$was.service.moved"; do
         [ ! -e "$dir" ] || { echo "$dir is there beside an install of $now: look at it first; nothing changed" >&2; exit 1; }
     done
+    return 1
+}
+
+# <unit>: it runs, or it is between two tries (a far bridge without its
+# sender): either way it is one to start again.
+runs() {
+    case $(systemctl show -p ActiveState --value "$1") in active|activating|reloading) return 0 ;; esac
     return 1
 }
 
@@ -56,10 +63,14 @@ move_in() {
     echo "this box has the older install $was: moving it to $now"
     old=$(old_units)
     for u in $old; do
-        if systemctl is-active -q "$u"; then ran+=("$u"); fi
+        if runs "$u"; then ran+=("$u"); fi
         if systemctl is-enabled -q "$u"; then was_on+=("$u"); fi
     done
     moved=1
+    # A signal between a step and the note of its way back would lose that
+    # way: none is heard until the last step is noted (its commands inherit
+    # that). install.sh hears them again from there on.
+    trap '' INT TERM HUP
     # usermod refuses while anything of the user's runs. The proxy is not.
     for u in $old; do
         [ "$u" = "$was-sni.service" ] || systemctl stop "$u"
@@ -100,13 +111,28 @@ move_in() {
         back+=("mv $polkit/50-$was-far.moved $polkit/50-$was-far.rules")
     fi
     systemctl daemon-reload
+    trap 'exit 1' INT TERM HUP PIPE
 }
 
 # The new proxy is about to take :443: the old one lets go of it.
 move_proxy() {
-    [ "$moved" = 1 ] && systemctl is-active -q "$was-sni.service" || return 0
+    [ "$moved" = 1 ] && runs "$was-sni.service" || return 0
     systemctl stop "$was-sni.service"
     systemctl reset-failed "$was-sni.service" 2>/dev/null || true
+}
+
+# The old install answers again and all of its units run, within ~20 s: a
+# unit of `Type=simple` counts as started even when its program ends at once.
+runs_again() {
+    local i u bind up
+    bind=$("/opt/$was/$was" --check-config "/etc/$was/config.toml") || return 1
+    for ((i = 0; i < 40; i++)); do
+        up=1
+        for u in "${ran[@]}"; do runs "$u" || up=0; done
+        if [ "$up" = 1 ] && curl -fsS -m 2 "http://$bind/api/version" >/dev/null 2>&1; then return 0; fi
+        sleep 0.5
+    done
+    return 1
 }
 
 # Everything as it was; says whether it is. `swapped` is install.sh's: the
@@ -141,6 +167,7 @@ move_back() {
         systemctl reset-failed "$u" 2>/dev/null
         systemctl start "$u" || { echo "$u did not start again" >&2; failed=1; }
     done
+    runs_again || { echo "$was does not answer again" >&2; failed=1; }
     if [ "$failed" = 0 ]; then
         echo "moved back: $was runs as before" >&2
     else
