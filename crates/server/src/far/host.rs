@@ -70,7 +70,7 @@ fn connected(t: &ureq::Transport) -> bool {
 /// The most of an error answer's body a reason carries.
 const BODY_WORDS: usize = 200;
 
-/// The host of `sender`'s bridge: the dcontroller server at `base`.
+/// The host of `sender`'s bridge: the mcontrol server at `base`.
 pub struct ServerHost {
     agent: ureq::Agent,
     base: String,
@@ -136,7 +136,7 @@ impl ServerHost {
                     format!(": {}", words.trim())
                 };
                 return Err(HostError::Refused(format!(
-                    "the dcontroller server at {at} answered HTTP {code}{words}"
+                    "the mcontrol server at {at} answered HTTP {code}{words}"
                 )));
             }
             // Reached, but no answer in time: the re-route may have run
@@ -149,24 +149,22 @@ impl ServerHost {
                     ""
                 };
                 return Err(HostError::Refused(format!(
-                    "the dcontroller server at {at} gave no answer ({}){see}",
+                    "the mcontrol server at {at} gave no answer ({}){see}",
                     crate::noanswer::words(&t)
                 )));
             }
             Err(ureq::Error::Transport(t)) => {
                 return Err(HostError::Down(format!(
-                    "the dcontroller server at {at}: {}",
+                    "the mcontrol server at {at}: {}",
                     crate::noanswer::words(&t)
                 )));
             }
         };
         let text = res.into_string().map_err(|e| {
-            HostError::Refused(format!("the dcontroller server's answer not read: {e}"))
+            HostError::Refused(format!("the mcontrol server's answer not read: {e}"))
         })?;
         let reply: api::RenameReply<Vec<String>> = serde_json::from_str(&text).map_err(|e| {
-            HostError::Refused(format!(
-                "the dcontroller server's answer does not parse: {e}"
-            ))
+            HostError::Refused(format!("the mcontrol server's answer does not parse: {e}"))
         })?;
         if reply.ok {
             Ok(reply)
@@ -266,7 +264,7 @@ mod tests {
             panic!("{e:?}")
         };
         assert!(
-            e.starts_with(&format!("the dcontroller server at http://{bind}: ")),
+            e.starts_with(&format!("the mcontrol server at http://{bind}: ")),
             "{e}"
         );
     }

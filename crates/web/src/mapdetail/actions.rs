@@ -63,7 +63,7 @@ fn AbsentDevice(absent: dcontroller_api::Absent) -> impl IntoView {
         <div class="panel absent" data-testid="map-dev-absent">
             {absent.elsewhere.as_ref().map(|e| view! {
                 <p data-testid="map-dev-elsewhere"><b>"Seen on another network"</b>
-                    <span title="Not the Dante network: dcontroller does not control it there.">{format!(" · {} on {}", e.address, e.interface)}</span></p>
+                    <span title="Not the Dante network: mcontrol does not control it there.">{format!(" · {} on {}", e.address, e.interface)}</span></p>
             })}
             <p><b>"Not on the network"</b>{format!(" · last seen {}", map::ago_text(absent.ago_s))}
                 <span class="muted">{format!(" ({})", pages::time_text(absent.last_seen as i64))}</span></p>
@@ -277,7 +277,7 @@ struct Card {
     /// Not on the network: its last record, if this server listed it before
     /// (#122).
     absent: Option<dcontroller_api::Absent>,
-    /// Renamed outside dcontroller, receivers left on the old name (#217):
+    /// Renamed outside mcontrol, receivers left on the old name (#217):
     /// on the card of either name.
     renamed: Option<dcontroller_api::Renamed>,
     /// Two or more devices answer under this name (#169).

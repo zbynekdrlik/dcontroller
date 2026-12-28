@@ -55,7 +55,7 @@ pub const OVER: &str = "over";
 /// Why one ended that was open when the server stopped and is over at the
 /// first look that could judge it: its end is when the server before last
 /// looked at it (that look's time when it never said).
-pub const OVER_WHILE_DOWN: &str = "over while dcontroller was not running";
+pub const OVER_WHILE_DOWN: &str = "over while mcontrol was not running";
 
 #[derive(Debug)]
 struct Held {

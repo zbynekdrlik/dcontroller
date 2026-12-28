@@ -98,8 +98,7 @@ struct Entry {
     watch_until: Option<Instant>,
 }
 
-/// Who a change seen on the network is logged as.
-pub const OUTSIDE: &str = "outside dcontroller";
+pub use dcontroller_api::OUTSIDE;
 
 /// The changes-log kind of a subscription that stopped or started
 /// receiving again.
@@ -161,7 +160,7 @@ pub fn status_changes(
 pub type ChangeSink = Arc<dyn Fn(&[api::ChangeEntry]) + Send + Sync>;
 
 /// What changed on device `device` between two reads, as changes made
-/// outside dcontroller at `unix`: RX subscription sources and labels, TX
+/// outside mcontrol at `unix`: RX subscription sources and labels, TX
 /// labels (by channel number), the configured latency and the sample rate.
 /// Nothing for the first read, or a setting a read did not answer.
 pub fn detect(
@@ -176,7 +175,7 @@ pub fn detect(
         user: OUTSIDE.into(),
         rx_device: device.to_owned(),
         ok: true,
-        message: "seen on the network: changed outside dcontroller".into(),
+        message: "seen on the network: changed outside mcontrol".into(),
         ..api::ChangeEntry::default()
     };
     if let Some(old) = before.0 {
@@ -458,7 +457,7 @@ impl State {
     }
 
     /// As [`State::record`] for a read begun at `started`, returning what it
-    /// shows changed since the last read (made outside dcontroller). A read
+    /// shows changed since the last read (made outside mcontrol). A read
     /// begun before our own last change is dropped whole.
     pub fn record_read(
         &mut self,
@@ -1115,7 +1114,7 @@ pub fn read_channels(c: &mut impl Call) -> Result<api::Channels, ReadError> {
 
 /// Reads the RX channels of the listed device `name` over ARC now, as the
 /// API shows them, without touching the shown state (the periodic read
-/// compares against that to log changes made outside dcontroller). A
+/// compares against that to log changes made outside mcontrol). A
 /// change (`change.rs`) reads before and after on the one socket of its
 /// write instead.
 pub fn read_rx_now(dante: &Shared, name: &str) -> Result<Vec<api::RxChannel>, String> {
@@ -1440,7 +1439,7 @@ fn run(
                 let st = read(state);
                 crate::who::attribute(&mut found, &record, |at| {
                     if at == ip {
-                        return Some("this dcontroller".to_owned());
+                        return Some("this mcontrol".to_owned());
                     }
                     let names = st.names_at(at);
                     (!names.is_empty()).then(|| names.join(", "))
@@ -1450,7 +1449,7 @@ fn run(
                 }
             }
             if !found.is_empty() {
-                info!(device = %device.name, changes = found.len(), "dante: changes made outside dcontroller");
+                info!(device = %device.name, changes = found.len(), "dante: changes made outside mcontrol");
                 sink(&found);
             }
             let flagged = write(state).check_carriage(Instant::now(), unix);

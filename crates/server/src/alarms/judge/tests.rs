@@ -935,7 +935,7 @@ fn most_of_what_answered_going_silent_at_once_is_one_network_alarm() {
         wrongs(&l),
         [(
             "network",
-            "dcontroller hears nothing from 11 of 11",
+            "mcontrol hears nothing from 11 of 11",
             "dcontroller"
         )]
     );

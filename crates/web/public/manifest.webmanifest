@@ -1,7 +1,7 @@
 {
-  "name": "dcontroller",
-  "short_name": "dcontroller",
-  "description": "Web Dante controller",
+  "name": "mcontrol",
+  "short_name": "mcontrol",
+  "description": "The rig: Dante, video, services",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

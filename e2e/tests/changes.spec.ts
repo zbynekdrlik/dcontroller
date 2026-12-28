@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { asPerson, root, routed, nav } from "../env";
 
-// A change made outside dcontroller (here a rename straight over ARC by the
+// A change made outside mcontrol (here a rename straight over ARC by the
 // `arc_rename` helper, through dstack, as Dante Controller or a mixer would)
 // shows in Changes once the next read sees it.
 const DEVICE = "dc-e2e-device";
@@ -19,7 +19,7 @@ const rename = (arc: string, channel: number, label: string) =>
 // The list reads Slovak time, whatever zone the browser is in.
 test.use({ timezoneId: "America/New_York" });
 
-test("a channel renamed outside dcontroller shows in Changes", async ({ page }) => {
+test("a channel renamed outside mcontrol shows in Changes", async ({ page }) => {
   test.setTimeout(120_000);
   // Its record of use is checked (#142): a person's browser (#223).
   await asPerson(page);
@@ -45,10 +45,10 @@ test("a channel renamed outside dcontroller shows in Changes", async ({ page }) 
         },
         { timeout: 45_000, intervals: [2_000] },
       )
-      .toMatchObject({ user: "outside dcontroller", kind: "rename", rx_channel: 3, name_before: "Spare 3", ok: true });
+      .toMatchObject({ user: "outside mcontrol", kind: "rename", rx_channel: 3, name_before: "Spare 3", ok: true });
     await nav(page, "changes");
     const row = page.getByTestId("change-row").filter({ hasText: "Ext 3" }).first();
-    await expect(row).toContainText("outside dcontroller");
+    await expect(row).toContainText("outside mcontrol");
     await expect(row).toContainText(`rename RX 3 @ ${DEVICE}`);
     // The device's name is a link to its place on the Map (#123).
     await expect(row.getByTestId("dev-link")).toHaveAttribute("href", `#map/device/${DEVICE}`);
@@ -128,16 +128,16 @@ test("a subscription changed from another controller names its address", async (
           .then((log: any[]) => log.find((e) => e.kind === "subscription" && e.rx_channel === 4 && e.after?.channel === "Far 1")),
       );
     await expect.poll(entry, { timeout: 45_000, intervals: [2_000] }).toMatchObject({
-      user: "outside dcontroller",
+      user: "outside mcontrol",
       rx_device: DEVICE,
-      message: "seen on the network: changed outside dcontroller",
+      message: "seen on the network: changed outside mcontrol",
     });
     const logged = await entry();
     expect(logged.controller).toMatch(/^10\.199\.0\.6:\d+$/);
     await nav(page, "changes");
     const row = page
       .getByTestId("change-row")
-      .filter({ hasText: "outside dcontroller" })
+      .filter({ hasText: "outside mcontrol" })
       .filter({ hasText: "Far 1" })
       .first();
     await expect(row.getByTestId("change-controller")).toHaveText(`by ${logged.controller}`);

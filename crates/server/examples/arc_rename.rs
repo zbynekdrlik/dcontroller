@@ -8,7 +8,7 @@
 //! back; exits 1 on any error.
 //!
 //! `arc_rename <our ip> <device ARC ip:port> device 0 <name>` renames the
-//! device itself (ARC 0x1001, #217: a rename outside dcontroller) and
+//! device itself (ARC 0x1001, #217: a rename outside mcontrol) and
 //! prints the name read back.
 
 use std::sync::atomic::{AtomicBool, AtomicU16};

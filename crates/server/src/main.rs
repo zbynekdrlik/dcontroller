@@ -272,14 +272,14 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     dcontroller::alarms::start(shared.clone(), Arc::clone(&stop));
     // The boxes' names and pages (#345).
     dcontroller::addresses::start(shared.clone(), Arc::clone(&stop));
-    let router = app(&cfg.web_dir, shared);
+    let router = dcontroller::address::one_address(app(&cfg.web_dir, shared), cfg.tls.as_ref());
     // The same router on the TLS listeners (each request marked by its
     // peer: a LAN client is no Access user and not the box) and on the
     // plain `bind`, the emergency path: a TLS side that does not start
     // never takes it down.
     let tls = match (&cfg.tls, &tls_state) {
         (Some(t), Some(state)) => {
-            info!(name = %t.name, listen = ?t.listen, proxied = ?t.proxied, store = %t.store.display(),
+            info!(name = %t.name, also = ?t.also, listen = ?t.listen, proxied = ?t.proxied, store = %t.store.display(),
                 token_file = %t.token_file.display(), "TLS");
             match dcontroller::tls::start(t, state, router.clone()) {
                 Ok(running) => Some(running),

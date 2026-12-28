@@ -353,6 +353,8 @@ export const SWITCHES = {
 export const TLS = {
   port: 18443,
   name: "dc-e2e.example.org",
+  // The page's older name (`[tls] also`, #197).
+  older: "dc-e2e-old.example.org",
   tokenFile: resolve(run, "no.token"),
   store: resolve(run, "tls"),
   caPem: resolve(run, "tls-ca.pem"),

@@ -59,7 +59,7 @@ pub struct Devices {
     pub same_names: Vec<SameName>,
     /// Devices seen under a new name while listed receivers still
     /// subscribe to the old one (#217: Dante routes by name, a rename
-    /// outside dcontroller leaves them without a source). Shown with a
+    /// outside mcontrol leaves them without a source). Shown with a
     /// confirmed re-route; nothing moves by itself.
     #[serde(default)]
     pub renamed: Vec<Renamed>,
@@ -504,6 +504,24 @@ pub struct MulticastDelete {
 
 /// One logged change (`GET /api/changes`, newest first): a subscription
 /// change, or a rename (`kind` `rename`, the names in `name_*`).
+/// Who a change seen on the network is logged as ([`ChangeEntry::user`]).
+pub const OUTSIDE: &str = "outside mcontrol";
+/// The same in the lines logged before 28.12.2026, when this project was
+/// called dcontroller (#197).
+const OUTSIDE_BEFORE: &str = "outside dcontroller";
+
+impl ChangeEntry {
+    /// The change was seen on the network, nobody made it here.
+    pub fn outside(&self) -> bool {
+        [OUTSIDE, OUTSIDE_BEFORE].contains(&self.user.as_str())
+    }
+
+    /// Who made it, in the words of today.
+    pub fn by(&self) -> &str {
+        if self.outside() { OUTSIDE } else { &self.user }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChangeEntry {
@@ -536,7 +554,7 @@ pub struct ChangeEntry {
     pub after: Option<Source>,
     pub ok: bool,
     pub message: String,
-    /// For a subscription changed outside dcontroller: the controller that
+    /// For a subscription changed outside mcontrol: the controller that
     /// asked for it, `ip:port` as the device recorded it, then the Dante
     /// device at that IP in brackets when one is listed (#175). `None` when
     /// the device keeps no such record (no dstack device, or an older one)
@@ -1275,7 +1293,7 @@ impl DsyncNode {
             return (
                 "bad",
                 format!(
-                    "its status is schema {n}, newer than this dcontroller reads ({DSYNC_SCHEMA}): update dcontroller"
+                    "its status is schema {n}, newer than this mcontrol reads ({DSYNC_SCHEMA}): update mcontrol"
                 ),
             );
         }
@@ -1868,6 +1886,20 @@ pub struct FarReply {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_change_logged_before_the_new_name_is_read_as_the_same() {
+        let by = |user: &str| ChangeEntry {
+            user: user.into(),
+            ..ChangeEntry::default()
+        };
+        for user in ["outside mcontrol", "outside dcontroller"] {
+            let e = by(user);
+            assert!(e.outside() && e.by() == "outside mcontrol", "{user}");
+        }
+        let e = by("lan:10.0.0.7");
+        assert!(!e.outside() && e.by() == "lan:10.0.0.7");
+    }
 
     #[test]
     fn a_dsync_nodes_health_follows_its_alarm_lock_and_phase_error() {

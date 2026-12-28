@@ -7,7 +7,7 @@ use dcontroller_api::{Devices, SameName};
 
 /// What dcontroller cannot see, said with every warning: a duplicate it
 /// does not hear is no all-clear.
-pub const BLIND: &str = "dcontroller hears only devices that answer mDNS on its Dante subnet: \
+pub const BLIND: &str = "mcontrol hears only devices that answer mDNS on its Dante subnet: \
      a device that is off or unreachable, on another subnet or VLAN, with mDNS (5353) blocked \
      or without mDNS is not seen, nor two with the same instance and id on one host. A \
      duplicate shows 30 s to about 2 min after it appears and clears 120 s after one stops \

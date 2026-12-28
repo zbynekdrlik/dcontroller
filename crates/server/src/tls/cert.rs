@@ -1,5 +1,5 @@
 //! What the listeners show (#247, #376): the certificate that wstack keeps
-//! good for the `[tls]` name ([`wstack_https::keep`]: Let's Encrypt by a
+//! good for each `[tls]` name ([`wstack_https::keep`]: Let's Encrypt by a
 //! record at Cloudflare, renewed 30 days before its end), and until there is
 //! one a self-signed certificate of ours, so the port answers from the first
 //! second and the page can be reached by whoever skips the warning.
@@ -9,26 +9,28 @@ use std::sync::Arc;
 
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use wstack_https::{Kept, Store};
+use wstack_https::{ByName, Store};
 
 /// How long the self-signed certificate is valid: a year.
 pub const SELF_SIGNED_SECS: i64 = 365 * 24 * 60 * 60;
 
-/// A self-signed certificate for `name`, valid from a day ago for a year,
+/// A self-signed certificate for `names`, valid from a day ago for a year,
 /// and its end (Unix seconds). It is never stored.
-pub fn self_signed(name: &str) -> Result<(Arc<CertifiedKey>, i64), String> {
+pub fn self_signed(names: &[String]) -> Result<(Arc<CertifiedKey>, i64), String> {
     let now = super::now_secs();
     let until = now + SELF_SIGNED_SECS;
     let at = |secs: i64| {
         time::OffsetDateTime::from_unix_timestamp(secs).map_err(|e| format!("a time: {e}"))
     };
-    let mut params = rcgen::CertificateParams::new(vec![name.to_owned()])
+    let mut params = rcgen::CertificateParams::new(names)
         .map_err(|e| format!("the self-signed certificate: {e}"))?;
     params.not_before = at(now - 24 * 60 * 60)?;
     params.not_after = at(until)?;
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, name);
+    if let Some(name) = names.first() {
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+    }
     let key = rcgen::KeyPair::generate().map_err(|e| format!("a key: {e}"))?;
     let cert = params
         .self_signed(&key)
@@ -40,10 +42,11 @@ pub fn self_signed(name: &str) -> Result<(Arc<CertifiedKey>, i64), String> {
     Ok((Arc::new(shown), until))
 }
 
-/// The certificate of every connection: the kept one, else our own.
+/// The certificate of every connection: the one kept for the name it asks
+/// for, else our own.
 #[derive(Debug)]
 pub struct Shown {
-    pub kept: Kept,
+    pub kept: ByName,
     pub own: Arc<CertifiedKey>,
 }
 

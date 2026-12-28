@@ -114,7 +114,7 @@ impl Changes {
         Ok(out)
     }
 
-    /// Logs changes seen on the network (made outside dcontroller).
+    /// Logs changes seen on the network (made outside mcontrol).
     pub fn log_detected(&self, entries: &[api::ChangeEntry]) {
         for e in entries {
             info!(device = %e.rx_device, kind = %e.kind, what = %e.what, channel = e.rx_channel,

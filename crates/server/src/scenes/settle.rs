@@ -149,7 +149,7 @@ impl Scenes {
     /// Reads every receiver of `scene` back, again while a row is still
     /// being set up ([`settling`]), and gives each row's result. The reads do not
     /// replace the shown state (the background read compares against it
-    /// to log changes made outside dcontroller): the receivers are made
+    /// to log changes made outside mcontrol): the receivers are made
     /// due for it instead.
     pub(super) fn read_back(
         &self,

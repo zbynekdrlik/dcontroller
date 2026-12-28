@@ -20,7 +20,7 @@ pub const SCHEMA: &str = "CREATE TABLE beside (a TEXT NOT NULL, b TEXT NOT NULL,
 /// after about 2 to 4 minutes), and such moments never add up.
 ///
 /// Known limit: a pair stays for good. When one of the two is retired and
-/// the other is later given its name outside dcontroller, the new name
+/// the other is later given its name outside mcontrol, the new name
 /// reads as an app of its own; forgetting the old name clears it.
 const PASSES: i64 = 10;
 

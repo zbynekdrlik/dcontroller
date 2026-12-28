@@ -234,11 +234,11 @@ test("a bridge whose host cannot reach its server says the host is unreachable",
     // The rename stays possible ("Rename only"), with no receivers and why.
     const plan = answer(out, "plan");
     expect(plan).toMatchObject({ ok: true, name: FAR.device, receivers: [] });
-    expect(plan.reason).toMatch(/^the host is unreachable: the dcontroller server at http:\/\/127\.0\.0\.1:9: /);
+    expect(plan.reason).toMatch(/^the host is unreachable: the mcontrol server at http:\/\/127\.0\.0\.1:9: /);
     // Renamed; the re-route says the host is down, not that it refused.
     const renamed = answer(out, "renamed");
     expect(renamed).toMatchObject({ ok: true, name: NEW, rerouted: [] });
-    expect(renamed.reason).toMatch(/^renamed; .*the host is unreachable: the dcontroller server at http:\/\/127\.0\.0\.1:9: /);
+    expect(renamed.reason).toMatch(/^renamed; .*the host is unreachable: the mcontrol server at http:\/\/127\.0\.0\.1:9: /);
     expect(renamed.reason).not.toContain("not re-routed:");
   } finally {
     if (bridge.exitCode === null && bridge.signalCode === null && bridge.pid !== undefined) {
@@ -252,7 +252,7 @@ test("a bridge whose host cannot reach its server says the host is unreachable",
   expect(msgs).toEqual([]);
 });
 
-test("a bridge renamed outside dcontroller is shown, and its receivers move only on the confirmed re-route", async ({ page }) => {
+test("a bridge renamed outside mcontrol is shown, and its receivers move only on the confirmed re-route", async ({ page }) => {
   test.setTimeout(300_000);
   const msgs = watch(page);
   const a = api(page);

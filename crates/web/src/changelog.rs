@@ -227,26 +227,26 @@ fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
     };
     let class = if !e.ok {
         "err"
-    } else if e.user == "outside dcontroller" {
+    } else if e.outside() {
         "ext"
     } else {
         ""
     };
-    let who = if e.user == "outside dcontroller"
+    let who = if e.outside()
         || e.user == "device status"
         || e.user == "flow check"
         || e.user == "switch read"
     {
         // #175: who asked for an outside subscription change, as the
         // device recorded it, or plainly that nobody can tell.
-        let by = (e.user == "outside dcontroller" && e.kind == "subscription").then(|| {
+        let by = (e.outside() && e.kind == "subscription").then(|| {
             let text = e
                 .controller
                 .as_ref()
                 .map_or_else(|| "unknown controller".to_owned(), |c| format!("by {c}"));
             view! { <div class="who-by" data-testid="change-controller">{text}</div> }
         });
-        view! { <span class="chip info">{e.user.clone()}</span>{by} }.into_any()
+        view! { <span class="chip info">{e.by().to_owned()}</span>{by} }.into_any()
     } else {
         e.user.clone().into_any()
     };

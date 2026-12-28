@@ -590,7 +590,7 @@ fn network(entries: &[Entry], r: &Reads, look: &mut Look) {
         return;
     }
     let words = format!(
-        "dcontroller hears nothing from {} of {}",
+        "mcontrol hears nothing from {} of {}",
         deaf.len(),
         deaf.len() + heard
     );

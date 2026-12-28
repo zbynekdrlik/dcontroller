@@ -577,7 +577,7 @@ fn App() -> impl IntoView {
         <div class=move || if menu.get() { "app menu-open" } else { "app" }>
         <div class="scrim" data-testid="menu-scrim" data-use="1" on:click=move |_| menu.set(false)></div>
         <aside class="side" data-testid="menu" aria-hidden=move || (!menu.get()).to_string()>
-            <div class="brand">{logo()}<span>"dcontroller"</span></div>
+            <div class="brand">{logo()}<span>"mcontrol"</span></div>
             <menu::Menu view_now=view_now open=menu/>
             <div class="side-foot">
                 <span class="iface" data-testid="iface">{iface}</span>

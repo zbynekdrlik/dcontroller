@@ -55,8 +55,14 @@ pub struct Config {
     /// loopback peer only.
     #[serde(default)]
     pub proxied: Vec<SocketAddr>,
-    /// The certificate's DNS name, e.g. `dcontroller.newlevel.media`.
+    /// The page's DNS name, e.g. `mcontrol.newlevel.media`, and its
+    /// certificate's.
     pub name: String,
+    /// Its older names (#197): each keeps a certificate of its own, a page
+    /// opened under one is sent on to `name` ([`crate::address`]), and the
+    /// API answers under all.
+    #[serde(default)]
+    pub also: Vec<String>,
     /// The Cloudflare API token (Zone > DNS > Edit on the name's zone),
     /// one line, read at each attempt; never in this file.
     #[serde(default = "default_token_file")]
@@ -82,13 +88,25 @@ pub fn clash(a: SocketAddr, b: SocketAddr) -> bool {
     a.port() == b.port() && (x == y || x.is_unspecified() || y.is_unspecified())
 }
 
+impl Config {
+    /// Every name with a certificate, the page's own first.
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.name).chain(&self.also)
+    }
+}
+
 /// Checks `[tls]` against the plain `bind`: why the server would refuse it.
 pub fn check(cfg: &Config, bind: SocketAddr) -> Result<(), String> {
-    if !wstack_https::is_public(&cfg.name) {
-        return Err(format!(
-            "[tls] name {:?}: a DNS name like dcontroller.example.org",
-            cfg.name
-        ));
+    for (i, name) in cfg.names().enumerate() {
+        let key = if i == 0 { "name" } else { "also" };
+        if !wstack_https::is_public(name) {
+            return Err(format!(
+                "[tls] {key} {name:?}: a DNS name like dcontroller.example.org"
+            ));
+        }
+        if cfg.names().take(i).any(|n| n.eq_ignore_ascii_case(name)) {
+            return Err(format!("[tls] {key} {name:?}: named twice"));
+        }
     }
     if cfg.listen.is_empty() {
         return Err("[tls] listen: at least one ip:port".to_owned());
@@ -170,15 +188,39 @@ pub struct Status {
     /// in memory (it names the store's file then); also why the TLS side did
     /// not start.
     pub error: Option<String>,
+    /// The certificates of the older names (`[tls] also`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<NameStatus>,
+}
+
+/// An older name's certificate in `/healthz`, as [`Status`] says the
+/// page's own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameStatus {
+    pub name: String,
+    pub source: Source,
+    pub not_after: i64,
+    pub days_left: i64,
+    pub error: Option<String>,
+}
+
+/// What wstack said of one name's certificate.
+#[derive(Debug)]
+struct Named {
+    name: String,
+    /// The kept certificate's end, once there is one.
+    until: Option<i64>,
+    error: Option<String>,
+    /// Its keeper said something: a certificate is shown, or why not.
+    spoke: bool,
 }
 
 #[derive(Debug)]
 struct Inner {
-    /// The kept certificate's end, once there is one.
-    until: Option<i64>,
-    /// The self-signed one's.
+    /// [`Config::names`], the page's own first.
+    names: Vec<Named>,
+    /// The self-signed one's end.
     own_until: i64,
-    error: Option<String>,
     listen: Vec<ListenStatus>,
     proxied: Vec<ListenStatus>,
 }
@@ -186,21 +228,24 @@ struct Inner {
 /// What the listeners and wstack's keeper write and `/healthz` reads.
 #[derive(Debug)]
 pub struct State {
-    name: String,
     inner: Mutex<Inner>,
-    /// The keeper said something: a certificate is shown, or why not.
+    /// A keeper said something ([`Named::spoke`]).
     word: Notify,
 }
 
 impl State {
-    /// The state of `cfg`'s name, before anything is served.
+    /// The state of `cfg`'s names, before anything is served.
     pub fn new(cfg: &Config) -> Self {
+        let named = |name: &String| Named {
+            name: name.clone(),
+            until: None,
+            error: None,
+            spoke: false,
+        };
         Self {
-            name: cfg.name.clone(),
             inner: Mutex::new(Inner {
-                until: None,
+                names: cfg.names().map(named).collect(),
                 own_until: 0,
-                error: None,
                 listen: unbound(&cfg.listen),
                 proxied: unbound(&cfg.proxied),
             }),
@@ -217,13 +262,18 @@ impl State {
         self.inner().own_until = until;
     }
 
-    /// What wstack says of the certificate, whenever it changes.
+    /// What wstack says of one name's certificate, whenever it changes.
     pub fn told(&self, https: wstack_https::Https) {
         let said = https.until.is_some() || https.error.is_some();
         {
             let mut inner = self.inner();
-            inner.until = https.until.map(|u| i64::try_from(u).unwrap_or(i64::MAX));
-            inner.error = https.error;
+            let of = |n: &&mut Named| n.name.eq_ignore_ascii_case(&https.name);
+            let Some(named) = inner.names.iter_mut().find(of) else {
+                return;
+            };
+            named.until = https.until.map(|u| i64::try_from(u).unwrap_or(i64::MAX));
+            named.error = https.error;
+            named.spoke |= said;
         }
         if said {
             self.word.notify_one();
@@ -232,16 +282,29 @@ impl State {
 
     /// The TLS side did not start, because of `why`.
     pub fn failed(&self, why: String) {
-        self.inner().error = Some(why);
+        if let Some(own) = self.inner().names.first_mut() {
+            own.error = Some(why);
+        }
     }
 
-    /// Waits for the keeper's first word, at most `bound`.
-    async fn first_word(&self, bound: Duration) {
-        if tokio::time::timeout(bound, self.word.notified())
-            .await
-            .is_err()
-        {
-            tracing::warn!(name = %self.name, "TLS: the stored certificate is not shown yet");
+    /// Waits for the first word of each of `names`' keepers, at most `bound`
+    /// in all.
+    async fn first_words(&self, names: &[String], bound: Duration) {
+        let silent = || -> Vec<String> {
+            let inner = self.inner();
+            let quiet = inner.names.iter().filter(|n| !n.spoke);
+            quiet
+                .map(|n| n.name.clone())
+                .filter(|n| names.contains(n))
+                .collect()
+        };
+        let all = async {
+            while !silent().is_empty() {
+                self.word.notified().await;
+            }
+        };
+        if tokio::time::timeout(bound, all).await.is_err() {
+            tracing::warn!(names = ?silent(), "TLS: the stored certificate is not shown yet");
         }
     }
 
@@ -262,18 +325,30 @@ impl State {
     /// The `tls` part of `/healthz` at `now`.
     pub fn snapshot(&self, now: i64) -> Status {
         let inner = self.inner();
-        let not_after = inner.until.unwrap_or(inner.own_until);
+        let mut names = inner.names.iter().map(|n| {
+            let not_after = n.until.unwrap_or(inner.own_until);
+            NameStatus {
+                name: n.name.clone(),
+                source: match n.until {
+                    Some(_) => Source::Issued,
+                    None => Source::SelfSigned,
+                },
+                not_after,
+                days_left: (not_after - now).div_euclid(24 * 60 * 60),
+                error: n.error.clone(),
+            }
+        });
+        #[allow(clippy::expect_used)] // `Config::names` begins with `name`
+        let own = names.next().expect("the page's own name");
         Status {
-            name: self.name.clone(),
-            source: match inner.until {
-                Some(_) => Source::Issued,
-                None => Source::SelfSigned,
-            },
-            not_after,
-            days_left: (not_after - now).div_euclid(24 * 60 * 60),
+            name: own.name,
+            source: own.source,
+            not_after: own.not_after,
+            days_left: own.days_left,
             listen: inner.listen.clone(),
             proxied: inner.proxied.clone(),
-            error: inner.error.clone(),
+            error: own.error,
+            also: names.collect(),
         }
     }
 }
@@ -302,28 +377,41 @@ pub struct Running {
     pub https: Arc<listen::Https>,
 }
 
-/// Starts the TLS side of `cfg` for `router`: wstack keeps the certificate
+/// Starts the TLS side of `cfg` for `router`: wstack keeps the certificates
 /// for as long as the listeners are there, and each address is bound now or
 /// tried again until it binds. A stored certificate is shown from the first
 /// connection on: the listeners open when wstack has read it. Inside a tokio
 /// runtime.
 pub fn start(cfg: &Config, state: &Arc<State>, router: axum::Router) -> anyhow::Result<Running> {
-    let store = Store::new(&cfg.store).token_in(&cfg.token_file);
-    let stored = cert::stored(&store, &cfg.name);
-    let (own, until) = cert::self_signed(&cfg.name).map_err(anyhow::Error::msg)?;
+    // The page's own certificate lies in the store's folder, each older
+    // name's in a folder of its own inside it.
+    let first = Store::new(&cfg.store).token_in(&cfg.token_file);
+    let names: Vec<String> = cfg.names().cloned().collect();
+    let (own, until) = cert::self_signed(&names).map_err(anyhow::Error::msg)?;
     state.own(until);
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let tell = Arc::clone(state);
-    let kept = wstack_https::keep(
-        cfg.name.clone(),
-        &cert::asker(&host),
-        format!(
-            "no Cloudflare API token: {} is missing",
-            cfg.token_file.display()
-        ),
-        store,
-        move |https| tell.told(https),
-    );
+    let mut stored = Vec::new();
+    let kept = names.iter().enumerate().map(|(i, name)| {
+        let store = match i {
+            0 => first.clone(),
+            _ => first.also(name),
+        };
+        if cert::stored(&store, name) {
+            stored.push(name.clone());
+        }
+        let tell = Arc::clone(state);
+        wstack_https::keep(
+            name.clone(),
+            &cert::asker(&host),
+            format!(
+                "no Cloudflare API token: {} is missing",
+                cfg.token_file.display()
+            ),
+            store,
+            move |https| tell.told(https),
+        )
+    });
+    let kept = wstack_https::ByName(kept.collect());
     let config = wstack_https::config(Arc::new(cert::Shown { kept, own }))?;
     let https = Arc::new(listen::Https::new(config));
     let kinds: Vec<_> = (cfg.listen.iter().map(|a| (*a, listen::Kind::Direct)))
@@ -331,9 +419,7 @@ pub fn start(cfg: &Config, state: &Arc<State>, router: axum::Router) -> anyhow::
         .collect();
     let (serving, state) = (Arc::clone(&https), Arc::clone(state));
     tokio::spawn(async move {
-        if stored {
-            state.first_word(FIRST_WORD).await;
-        }
+        state.first_words(&stored, FIRST_WORD).await;
         for (addr, kind) in kinds {
             listen::bind_and_serve(
                 addr,

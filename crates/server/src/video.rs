@@ -486,7 +486,7 @@ pub fn capture_of(n: &NodeRead) -> Option<Counters> {
 fn schema_ok(schema: Option<u64>) -> Result<(), String> {
     match schema {
         Some(n) if n > u64::from(api::VIDEO_SCHEMA) => Err(format!(
-            "its read is schema {n}, newer than this dcontroller reads ({}): update dcontroller",
+            "its read is schema {n}, newer than this mcontrol reads ({}): update mcontrol",
             api::VIDEO_SCHEMA
         )),
         _ => Ok(()),
@@ -1438,7 +1438,7 @@ mod tests {
         );
         let e = parse_discovery(r#"{"schema": 2, "nodes": []}"#).unwrap_err();
         assert!(
-            e.contains("schema 2, newer than this dcontroller reads (1)"),
+            e.contains("schema 2, newer than this mcontrol reads (1)"),
             "{e}"
         );
         let n = parse_node(NODE).unwrap();

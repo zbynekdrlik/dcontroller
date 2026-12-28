@@ -1,5 +1,6 @@
 //! dcontroller server: serves the built PWA and a small JSON API.
 
+pub mod address;
 pub mod addresses;
 pub mod alarms;
 pub mod asked;
@@ -511,7 +512,7 @@ async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices
 /// What the box remembers beside the devices listed now (`listed`): what
 /// was listed before and is not now (#122: its box stays on the Map), each
 /// marked where it is heard on another network instead (#188); and what
-/// was renamed outside dcontroller with receivers left on the old name
+/// was renamed outside mcontrol with receivers left on the old name
 /// (#217: shown with a confirmed re-route, never moved by itself). One
 /// read of the remembered devices for both. Blocking: the history DB.
 fn remembered(
