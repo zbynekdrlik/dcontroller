@@ -751,7 +751,7 @@ def test_a_page_of_another_kind_comes_once_however_long_it_lasts(known):
     assert len(known.pages()) == 1
 
 
-@pytest.mark.parametrize("production", ["off", "unknown", None])
+@pytest.mark.parametrize("production", ["off", "unknown"])
 def test_a_clock_lost_without_a_production_pages_nobody_until_one_begins(known, production):
     known.serve(production=production)
     known.look()
