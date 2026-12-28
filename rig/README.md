@@ -218,7 +218,7 @@ It takes no minutes: every camera of the venue (`STRIH_CAMERAS`) is cut to for 6
 | `tones` | the painter's two quiet tones, only for this recording (owner, 23.12.2026) |
 | `cuts` | the stream PC free again; both record; the cuts. An event that goes live, somebody else's cut on the strih or a recording of the strih that ends ends the test (`error`) |
 | `clean-up` | below; the lease goes with it, before anything is copied |
-| `load totals` | as the test |
+| `load totals` | as the test; only that no camera has its shading control, so that the active shading made no step, is said and fails nothing |
 | `vswitcher` | over the recording: no camera's `damaged`, `lost`, `repeated`, `dropped`, `offClock`, `tooLate` and no `lost`, `gaps`, `underruns` of the sound rose, and pictures and sound came |
 | `Dante loss` | no count of lost sound of the venue's `loss_devices` rose (its dcontroller's `GET /api/losses`, #340), none started again, sound came all the time |
 | `decode` | both recordings copied here at 200 Mb/s, their hashes checked, decoded before this machine's builds (nice 5). No room (the copies + 10 GB), a copy or a decoder that fails = `error` |
