@@ -614,8 +614,8 @@ class RigRelease(rt.RigTest):
         parts = {side: self.dir / f"{side}.json" for side in here}
         markers, schedule, verdict = self.dir / "markers.csv", self.dir / "schedule.json", self.dir / "verdict.json"
         self._together([
-            lambda end: self._made("the strih's recording", decode.strih_part(program, here["strih"], parts["strih"]),
-                                   DECODE_S, lines, parts["strih"], end=end),
+            lambda end: self._made("the strih's recording", decode.strih_part(
+                program, here["strih"], parts["strih"], self.painter_id), DECODE_S, lines, parts["strih"], end=end),
             lambda end: self._made("the stream PC's recording", decode.stream_part(
                 program, here["stream"], parts["stream"], self.painter_id, markers, schedule), DECODE_S, lines, parts["stream"], end=end)])
         raw = copies / "sound.f32"
