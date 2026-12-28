@@ -26,6 +26,25 @@ fn value_text(kind: &str, n: &Option<String>) -> String {
     }
 }
 
+/// Its values are names or words; any other kind's are sources.
+fn by_name(kind: &str) -> bool {
+    matches!(
+        kind,
+        "rename"
+            | "setting"
+            | "multicast"
+            | "status"
+            | "place"
+            | "scene"
+            | "service"
+            | "port"
+            | "resend"
+            | "addressing"
+            | "tally"
+            | "rig-test"
+    )
+}
+
 /// [`change_target`] with the device's name a link to its place on the Map
 /// (#123), as on every other page.
 fn target_view(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
@@ -196,21 +215,7 @@ async fn fetch_changes() -> Result<Vec<ChangeEntry>, String> {
 /// One logged change or network alarm, as its own row.
 fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
     let when = pages::time_text(e.at as i64);
-    let names = matches!(
-        e.kind.as_str(),
-        "rename"
-            | "setting"
-            | "multicast"
-            | "status"
-            | "place"
-            | "scene"
-            | "service"
-            | "port"
-            | "resend"
-            | "addressing"
-            | "tally"
-            | "rig-test"
-    );
+    let names = by_name(&e.kind);
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {
             value_text(&e.kind, n)
@@ -429,6 +434,18 @@ pub fn ChangeLog() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #406: the plan of events (#386) and the locks are logged in words,
+    /// and the page said "nothing" before, asked and after.
+    #[test]
+    fn the_events_and_the_locks_show_their_words() {
+        for kind in ["event", "lock"] {
+            assert!(by_name(kind), "{kind}");
+            assert_eq!(value_text(kind, &Some("free".into())), "free");
+            assert_eq!(value_text(kind, &None), "\u{2014}");
+        }
+        assert!(!by_name("subscription"));
+    }
     use crate::tests::site;
 
     #[test]
