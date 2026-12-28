@@ -1366,7 +1366,7 @@ fn clocks(r: &Reads, look: &mut Look) {
         .collect();
     let many = lost.len() >= CLOCKS && lost.len() * 2 >= judged.len();
     if many {
-        let names: Vec<&str> = lost.iter().map(api::LostClock::name).collect();
+        let names: Vec<&str> = lost.iter().map(|l| clock_name(l, r)).collect();
         let words = format!(
             "{} clocks lost their lock: {}",
             lost.len(),
@@ -1389,7 +1389,7 @@ fn clocks(r: &Reads, look: &mut Look) {
             let own = l.device.then(|| pc_dsync(l.node, &lost, r)).flatten();
             own.map_or_else(
                 || {
-                    let words = format!("{} clock: {}", l.name(), l.why);
+                    let words = format!("{} clock: {}", clock_name(l, r), l.why);
                     Verdict::Wrong(wrong(words, CLOCK, UNLOCKED))
                 },
                 |node| Verdict::Part(key(false, node)),
@@ -1398,6 +1398,16 @@ fn clocks(r: &Reads, look: &mut Look) {
         judged.insert(key(l.device, l.node), v);
     }
     look.append(&mut judged);
+}
+
+/// What a lost clock is called: a PC's by its machine, as a service there
+/// says it, else as the page names the node.
+fn clock_name<'a>(l: &'a api::LostClock, r: &'a Reads) -> &'a str {
+    let there = r.services.iter().filter(|s| !l.device && s.on_pc(l.node));
+    there
+        .filter_map(|s| s.machine.as_ref().map(|m| m.name.trim()))
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| l.name())
 }
 
 /// The dsync service in `lost` that the Dante device `device` keeps its time
