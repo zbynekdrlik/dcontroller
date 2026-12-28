@@ -133,6 +133,7 @@ class FakePorts(rt.Ports):
         (logins / "rig-cam-login").write_text("stand-in: the runner only checks that it is there\n")
         self.acquire_then = None
         self.hub = "1.9.77"  # the version of the strih's intercom hub; None = no answer
+        self.pictures = {}  # a camera's address -> its whole video status
         self.displays = {}  # a camera's address -> its video status' `display`s, one per read (the last one stays)
 
     def artifact(self, name):
@@ -150,7 +151,10 @@ class FakePorts(rt.Ports):
                 raise OSError("no route")
             return {"version": self.hub}
         if url.endswith(":8896/video.json"):
-            got = self.displays.get(url.split("/")[2].split(":")[0], [])
+            cam = url.split("/")[2].split(":")[0]
+            if cam in self.pictures:
+                return self.pictures[cam]
+            got = self.displays.get(cam, [])
             if not got:
                 raise OSError("no route")
             return {"display": got.pop(0) if len(got) > 1 else got[0]}
@@ -355,6 +359,32 @@ def test_a_camera_that_is_not_ready_gets_no_load(tmp_path):
     assert env["CAMERA_ACTIVE_SET"] == "cam1 cam4 cam6 cam7" and env["PREFLIGHT_EXCLUDED_CAMS"] == "cam4"
     load = next(s for s in report["steps"] if s["step"] == "load")
     assert load["ok"] and load["lines"][0] == "not ready, so without load: cam4"
+
+
+def _sends(black=True, connected=True):
+    return {"black": black, "connections": [{"kind": "jxs", "direction": "out", "connected": connected}]}
+
+
+def test_a_camera_that_is_only_switched_off_gets_the_load_and_fails_the_test(tmp_path):
+    """Its box runs and sends, the picture is black: PP's cameras are on during a service only, when nothing is tested."""
+    ports = FakePorts(tmp_path, reads=[_screens("cam4", "cam6", cam4="idle", cam6="idle")] * 4)
+    ports.pictures = {"10.76.9.64": _sends()}
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1 and report["verdict"] == "fail", "the camera is still not ready"
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["PREFLIGHT_EXCLUDED_CAMS"] == "cam6" and env["E2E_LOAD_DISPLAY_CAMS"] == "cam4"
+    load = next(s for s in report["steps"] if s["step"] == "load")
+    assert load["ok"] and load["lines"][:2] == ["not ready, so without load: cam6", "a black picture, loaded all the same: cam4"]
+
+
+@pytest.mark.parametrize("status", [_sends(black=False), _sends(connected=False), {"black": True}, {"black": True, "connections": 5},
+                                    {"black": True, "connections": []}, [], {}])
+def test_a_camera_whose_box_does_not_send_a_black_picture_gets_no_load(tmp_path, status):
+    ports = FakePorts(tmp_path, reads=[_off("cam4", "health bad")] * 4)
+    ports.pictures = {"10.76.9.64": status}
+    _run(tmp_path, ports)
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["PREFLIGHT_EXCLUDED_CAMS"] == "cam4"
 
 
 def test_a_camera_not_ready_in_any_of_reads_that_disagree_gets_no_load(tmp_path):
