@@ -760,6 +760,17 @@ mod tests {
         );
         let now = heard(&latest, 1, Some(vec![]), &after);
         assert_eq!(now, [(Some("mbc-snv".into()), 40)]);
+        // The receiver may still list the flow when the ports are swapped, or
+        // the new holder of the port sends on: what comes now is its own.
+        let one = |packets, gaps| Some(vec![flow(1, 1, (32, 4456), packets, gaps)]);
+        assert_eq!(
+            heard(&latest, 1, one(900, 40), &after),
+            [(Some("mbc-snv".into()), 40), (Some("smixer-snv".into()), 0)]
+        );
+        assert_eq!(
+            heard(&latest, 1, one(990, 47), &after),
+            [(Some("mbc-snv".into()), 40), (Some("smixer-snv".into()), 7)]
+        );
     }
 
     /// A network that loses packets loses this answer too: the transmitters
