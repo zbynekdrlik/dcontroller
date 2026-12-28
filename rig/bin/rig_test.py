@@ -441,6 +441,8 @@ def read_readiness(ports: Ports, url: str, address: str | None = None, test_came
 
 NO_CAMERA = "no strih camera to load"  # e2e_load_plan's word (rig/lib/e2e-production-load.sh)
 FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it should be
+STRIH_NAME = "strih.lan"  # what every camera box calls its venue's strih
+DARK_FRESH_S = 30  # vcapture looks at its picture every 5 s
 DISAGREED = "the reads did not agree"  # among a readiness step's `unready`
 NOT_JUDGED = "not ready, not judged here: "  # a line of a readiness that passed all the same (the release test)
 
@@ -523,12 +525,13 @@ _NO_STEP = re.compile(r"^shading: no step on (\S+): (.+)")
 _FAILED_ON = re.compile(r"^shading: (\d+) failed on (\S+)")
 
 
-def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()), secs: float = 0) -> Step:
+def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()), secs: float = 0, dark: tuple = ()) -> Step:
     """The load's totals at its stop (the lib's e2e-load.txt): every monitor a frame rate above 0, every phone
     viewer bytes above 0, a phone in the hub's call its pictures over the SECS the load ran at least and one call for
     all of them, the shading panel previews above 0, its active shading at least one step and none failed.
     A generator missing from the totals fails; each camera that got no step is named with its reason. WATCHED: the
-    fails and notes of the cameramen's own monitors."""
+    fails and notes of the cameramen's own monitors. DARK: the cameras that are only switched off; there is nothing to
+    shade on them, so no step is no fault when none was left but them."""
     fails, notes = list(watched[0]), list(watched[1])
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     for cam in monitors:
@@ -571,7 +574,8 @@ def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()
             fails.append(f"the active shading: {failed} of {steps + failed} steps failed" + (f" ({where})" if where else ""))
         if not steps:
             why = ", ".join(f"{x.group(1)}: {x.group(2)}" for x in unshaded) or "no reason in the totals"
-            fails.append(f"the active shading made no step: {why}")
+            only_dark = unshaded and all(x.group(1) in dark for x in unshaded)
+            (notes if only_dark else fails).append(f"the active shading made no step: {why}")
         notes.append(f"shading: {m.group(1)} previews, {m.group(2)} errors, {steps} steps, {failed} failed")
         if steps:
             notes += [x.group(0) for x in unshaded]
@@ -861,11 +865,13 @@ class RigTest:
             [f"a black picture, loaded all the same: {' '.join(self.dark)}"] if self.dark else [])
 
     def _sends_black(self, cam: str) -> bool:
-        """The box of CAM runs and sends, only its camera is off."""
+        """The box of CAM captures and sends to the strih now, only its camera is off."""
         try:
             v = self.ports.http_json(f"http://{self._host(cam)}:{VCAPTURE_PORT}/video.json", READ_TIMEOUT_S)
-            return v.get("black") is True and any(c.get("kind") == "jxs" and c.get("connected") is True for c in v.get("connections") or [])
-        except (OSError, http.client.HTTPException, ValueError, AttributeError, TypeError) as exc:
+            seen, read = (datetime.fromisoformat(v[k]) for k in ("capture_window_at", "read_at"))
+            sinks = [str(c.get("sink")).rsplit(":", 1)[0] for c in v["connections"] if c.get("kind") == "jxs" and c.get("connected") is True]
+            return v["black"] is True and (read - seen).total_seconds() <= DARK_FRESH_S and any(s in (STRIH_NAME, self.boxes["strih_lan"]) for s in sinks)
+        except (OSError, http.client.HTTPException, ValueError, AttributeError, KeyError, TypeError) as exc:
             print(f"rig-test: {cam}'s picture was not read: {type(exc).__name__}: {exc}", file=sys.stderr)
             return False
 
@@ -1298,7 +1304,7 @@ class RigTest:
                 except OSError as exc:
                     text = ""
                     print(f"rig-test: no load totals: {exc}", file=sys.stderr)
-                ok = self.add(load_totals(text, monitors, phones, watched, ran)).ok and ok
+                ok = self.add(load_totals(text, monitors, phones, watched, ran, tuple(self.dark))).ok and ok
             return ok
         except Exception as exc:  # noqa: BLE001 - the report still gets its verdict
             traceback.print_exc()
