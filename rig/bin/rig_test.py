@@ -440,6 +440,7 @@ def read_readiness(ports: Ports, url: str, address: str | None = None, test_came
 
 NO_CAMERA = "no strih camera to load"  # e2e_load_plan's word (rig/lib/e2e-production-load.sh)
 FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it should be
+DISAGREED = "the reads did not agree"  # among a readiness step's `unready`
 
 
 def _agree_key(read: tuple):
@@ -491,7 +492,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
         return Step("readiness", True, [f"{how_many} ready ({reads} reads): {', '.join(ok_names)}"] + off,
                     screens=tuple(screens))
     return Step("readiness", False, lines + bad + off + ([f"ready: {', '.join(ok_names)}"] if ok_names else []),
-                unready=tuple(n for n, s, _ in body if s not in FINE) if agreed else (*seen, "the reads did not agree"),
+                unready=tuple(n for n, s, _ in body if s not in FINE) if agreed else (*seen, DISAGREED),
                 screens=tuple(screens))
 
 
@@ -1178,12 +1179,16 @@ class RigTest:
 
     def _ready(self) -> Step:
         """The step `readiness`: an item not ready fails the test, which goes on."""
-        ready = readiness(self.ports, self.url, self.abort, self.address, self.test_camera)
+        ready = self._judged_ready(readiness(self.ports, self.url, self.abort, self.address, self.test_camera))
         self.screens = ready.screens
         if ready.unready:
             self.unready = ready.unready
             return self.add(ready)
         self.need(ready)
+        return ready
+
+    def _judged_ready(self, ready: Step) -> Step:
+        """What this kind of run makes of a readiness that was read: here every item has to be ready."""
         return ready
 
     def _loaded(self) -> None:
