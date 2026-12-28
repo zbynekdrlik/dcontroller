@@ -1,0 +1,62 @@
+name: release-test
+
+# The release test of the rig (#259, rig/README.md "The release test") for a release of another project:
+#   gh api repos/zbynekdrlik/dcontroller/actions/workflows/release-test.yml/dispatches -f ref=main \
+#     -F return_run_details=true -f "inputs[venue]=snv" -f "inputs[youtube]=true" -f "inputs[caller]=restreamer@1.4.2"
+# The answer's workflow_run_id is the run to wait for.
+# Green = the test passed. The report is the artifact `release-test` (report.json) of the run, whatever its verdict: a caller
+# that blocks on a part of it reads its own steps there.
+#
+# It runs on dev1 (this repository's own runner), which holds the rig's logins, and the repository is public: only
+# workflow_dispatch, which needs write access here, no checkout, no input inside a script's text
+# (rig/tests/test_rig_test_ask_259.py checks it). The program is the installed release's, not this commit's.
+# The runner takes one run at a time, the others wait in its queue: a concurrency group would drop all but the last.
+
+on:
+  workflow_dispatch:
+    inputs:
+      venue:
+        description: "The venue; only one with a test camera has a release test"
+        type: choice
+        options: [snv]
+        default: snv
+      youtube:
+        description: "With YouTube's own recording (about 50 min instead of 30)"
+        type: boolean
+        default: true
+      caller:
+        description: "Who asks: <project>@<version>"
+        required: true
+      wait_min:
+        description: "Minutes to wait for a free rig, 1 to 600"
+        default: "120"
+
+run-name: "release test of ${{ inputs.venue }} for ${{ inputs.caller }}"
+
+permissions: {}
+
+jobs:
+  release-test:
+    runs-on: [self-hosted, linux, camera-lan]
+    # the longest wait for the rig and the test's own limit (rig_test_ask.WAIT_MAX_MIN, TEST_MAX_S)
+    timeout-minutes: 1070
+    steps:
+      - name: Ask for the release test
+        env:
+          VENUE: ${{ inputs.venue }}
+          YOUTUBE: ${{ inputs.youtube }}
+          CALLER: ${{ inputs.caller }}
+          WAIT_MIN: ${{ inputs.wait_min }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/release-test"
+          args=(--venue "$VENUE" --caller "$CALLER" --wait-min "$WAIT_MIN" --out "$RUNNER_TEMP/release-test")
+          if [ "$YOUTUBE" = true ]; then args+=(--youtube); fi
+          /opt/rig-live/current/bin/rig-test-ask "${args[@]}"
+      - name: The report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: release-test
+          path: ${{ runner.temp }}/release-test/report.json
+          if-no-files-found: warn

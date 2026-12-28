@@ -111,7 +111,7 @@ Not in this public repo. dstack holds them in its account at `~/.config/dstack/S
 
 ## Runners
 
-None yet. GitHub-hosted runners cover build and tests. A test on the Dante network needs a runner or a box the owner approves.
+GitHub-hosted runners cover build and tests. The one of our own, `dev1-dcontroller-camera-lan` on dev1 (this account), runs only the release test other projects start (`rig/README.md` "For a release of another project").
 
 ## Backlog
 

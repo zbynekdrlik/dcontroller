@@ -232,6 +232,14 @@ A readiness whose reads did not agree, a fault of `versions`, `tones` or a judge
 
 **What stays**: the two recordings where the machines keep theirs, named in the report. Here the copies go as soon as they are decoded; the windows, the marker log, vstack's partials and verdict lie in `$RIG_RELEASE_DIR/<id>/` (default `~/.cache/rig/release`, the report's `evidence`), gone with a passed run; of the others the newest 3 stay.
 
+**For a release of another project** (`bin/rig-test-ask`, `bin/rig_test_ask.py`; the lane `.github/workflows/release-test.yml` on dev1's own runner): a project's CI starts the test and blocks on it from anywhere GitHub runs, without the rig's logins or the token of a start.
+
+- Start, with a GitHub token that may start a workflow here: `gh api repos/zbynekdrlik/dcontroller/actions/workflows/release-test.yml/dispatches -f ref=main -F return_run_details=true -f "inputs[venue]=snv" -f "inputs[youtube]=true" -f "inputs[caller]=<project>@<version>"`. The answer's `workflow_run_id` is the run to wait for; never look it up by its name, which two starts of one version share. Several wait in the runner's queue, one runs.
+- Result: the run is green for `pass` alone. Its artifact `release-test` holds `report.json`, the report as `GET /rig-test.json` lists it, whenever a test ran; a caller that blocks on one part reads that part's steps (`YouTube` and `video` for what YouTube recorded). The program's own codes: 0 passed, 1 a measured fault, 2 nothing proven (refused, an error of the test or of the program, no report).
+- It waits `wait_min` (120, at most 600) for a venue nobody holds (a dead holder is not waited for: the test's own acquire takes the lease over). It starts nothing while an event runs or begins within 125 minutes, longer than a test may hold the rig (the venue's `GET /api/events`), or while the plan or the lease cannot be read. A test that ended only because somebody took the rig before it could is asked for again, three in all; nothing else is measured twice.
+- It measures what runs on the rig: the caller has its version there first, and holds no part of the rig itself. Versions are read into the report (`versions`), never installed.
+- A cancelled run leaves its test running: the test puts the rig back itself.
+
 ## Boundaries
 
 - The product crates (`crates/`) never read `rig/`, and `rig/` never builds them.
@@ -241,5 +249,5 @@ A readiness whose reads did not agree, a fault of `versions`, `tones` or a judge
 
 ## CI
 
-- `.github/workflows/rig.yml` on GitHub's runners, only for changes under `rig/**`: shellcheck, ruff (`rig/ruff.toml`) and pytest on `rig/tests`, each at a pinned version.
-- The hardware lane goes into its own workflow, `.github/workflows/rig-hw.yml`, on the self-hosted `camera-lan` runner, for a PR that touches `rig/**` and on demand. It is added once that runner serves this repo (zbynekdrlik/airuleset#1485).
+- `.github/workflows/rig.yml` on GitHub's runners, only for changes under `rig/**` or of a workflow: shellcheck, ruff (`rig/ruff.toml`) and pytest on `rig/tests`, each at a pinned version.
+- `.github/workflows/release-test.yml` on this repository's runner on dev1 (`self-hosted, linux, camera-lan`, the `dcontroller` account): the release test for a release of another project (above). The repository is public, so no other workflow of ours runs there, and this one has `workflow_dispatch` alone, no checkout and the installed release's program (`tests/test_rig_test_ask_259.py` checks both). That holds for this tree only: a pull request brings its own workflow files, so what keeps a stranger's off dev1 is the repository's setting that a run from outside waits for an approval, for every outside contributor (set, airuleset keeps it so: zbynekdrlik/airuleset#1543).

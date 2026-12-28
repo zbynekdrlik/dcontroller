@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""dcontroller#259 step 4: a release of another project asks for the release test. The code and its doc: rig_test_ask.py
+beside this file (found through realpath, so a run started through /opt/rig-live/current keeps its own release)."""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+try:
+    import rig_test_ask
+    code = rig_test_ask.cli()
+except Exception:  # noqa: BLE001 - a bug here proves nothing: 2, never the 1 of a measured fault
+    traceback.print_exc()
+    code = 2
+sys.exit(code)

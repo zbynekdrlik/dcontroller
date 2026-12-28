@@ -618,7 +618,7 @@ class Lease:
         held = re.search(r"RIG_LEASE_HELD_BY=(.*)", r.out)
         if r.rc == 1 and held:
             self.refused = True
-            return Step("lease", False, [f"the rig ({self.group}) is held by {held.group(1).strip()}"])
+            return Step("lease", False, [store.held_line(self.group, held.group(1).strip())])
         return Step("lease", False, [f"the lease of {self.group} could not be taken (rc {r.rc})"] + _tail(r.out + r.err))
 
     def beat(self) -> Result:
