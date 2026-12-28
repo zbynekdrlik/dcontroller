@@ -128,8 +128,7 @@ struct Counts {
 #[derive(Debug)]
 struct FlowWindow {
     from: SocketAddrV4,
-    /// The device that had the address when the flow was last read: another
-    /// one may have it by the time the counts are said.
+    /// The device that had the address when these counts were read.
     name: Option<String>,
     asked_again: u16,
     reads: VecDeque<(Instant, Counts)>,
@@ -144,6 +143,9 @@ struct FlowWindows {
     /// The read before; `None`: none of this run yet.
     last: Option<Instant>,
     flows: HashMap<(u8, u32), FlowWindow>,
+    /// Of flows whose address another device took: what came before stays
+    /// the former one's.
+    past: Vec<FlowWindow>,
 }
 
 impl FlowWindows {
@@ -170,30 +172,40 @@ impl FlowWindows {
                 gaps: f.gaps,
                 lost_frames: f.lost_frames,
             };
+            let begin = |read: Option<(Instant, Counts)>| FlowWindow {
+                from: f.transmitter,
+                name: None,
+                asked_again: 0,
+                reads: read.into_iter().collect(),
+            };
             let w = self
                 .flows
                 .entry((f.slot, f.number))
-                .or_insert_with(|| FlowWindow {
-                    from: f.transmitter,
-                    name: None,
-                    asked_again: 0,
-                    reads: last.map(|t| (t, Counts::default())).into_iter().collect(),
-                });
-            w.name = name(f.transmitter).or(w.name.take());
+                .or_insert_with(|| begin(last.map(|t| (t, Counts::default()))));
+            let name = name(f.transmitter);
+            if let (Some(was), Some(is)) = (&w.name, &name)
+                && !was.eq_ignore_ascii_case(is)
+            {
+                let next = begin(w.reads.back().copied());
+                self.past.push(std::mem::replace(w, next));
+            }
+            w.name = name.or(w.name.take());
             w.asked_again = f.loss_asks;
             w.reads.push_back((at, now));
         }
         let old = |t: Instant| at.saturating_duration_since(t).as_secs() > api::RECENT_S;
-        self.flows.retain(|_, w| {
+        let recent = |w: &mut FlowWindow| {
             while w.reads.front().is_some_and(|(t, _)| old(*t)) {
                 w.reads.pop_front();
             }
             !w.reads.is_empty()
-        });
+        };
+        self.flows.retain(|_, w| recent(w));
+        self.past.retain_mut(recent);
         let mut by_slot: Vec<_> = self.flows.iter().collect();
         by_slot.sort_by_key(|(slot, _)| **slot);
         let mut all: Vec<api::FromRecent> = Vec::new();
-        for (_, w) in by_slot {
+        for w in by_slot.into_iter().map(|(_, w)| w).chain(&self.past) {
             let (Some((t, a)), Some((_, b))) = (w.reads.front(), w.reads.back()) else {
                 continue;
             };
