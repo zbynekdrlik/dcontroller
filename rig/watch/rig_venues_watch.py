@@ -3,7 +3,7 @@
 
 The owner, 27.12.2026: what runs at SNV and works there goes to PP too, without a question. So nobody has to remember it:
 this look reads the services of both venues from their dcontrollers (`GET /api/services`, nothing else) and tells the
-project of an app once that its oldest version at the follower has been behind the newest one at the leader for STANDS_S,
+project of an app once that a service of it at the follower has been behind the newest release at the leader for STANDS_S,
 and again every AGAIN_S while it stays so. Which venue follows which is `follows` in rig/facts/venues.toml, whose app is
 whose `[apps]` in rig/facts/projects.toml.
 
@@ -12,9 +12,9 @@ nobody. A trial build ("1.3.0-dev.1") is older than its release and never what t
 does not answer or says no version that reads is left out (that it is silent is the alarms' to say), and since when it is older
 stays known: PP's cameras are off on most days. What is not seen here is the tuning of a PC.
 
-The state: {follower: {app: {"since": {service: when it was first seen older}, "told": when, "new": the leader's newest
-release then}}}. It is written before the first send and after each one taken. Exit 1, with one ERROR line per cause, when the
-facts cannot be read, a venue does not answer or the state cannot be written.
+The state: {follower: {app: {"new": the leader's newest release, "of": {service: [first seen older, last told]}}}}. It is
+written before the first send and after each one taken. Exit 1, with one ERROR line per cause, when the facts cannot be read, a
+venue does not answer or the state cannot be written.
 
 Environment (the defaults are dev1's; the tests set their own):
   RIG_ALARM_WATCH_VENUES     the venues, default this release's facts/venues.toml
@@ -54,14 +54,14 @@ def number(version) -> tuple | None:
 
 
 def versions(services: list) -> tuple:
-    """-> ({app: [((what is compared, a release), version, where it runs, its service)]} of the services that say one, the
-    services that do not)"""
-    out, silent = {}, set()
+    """-> ({app: [((what is compared, a release), version, where it runs, its service)]} of the services that say one,
+    {service: its app} of those that do not)"""
+    out, silent = {}, {}
     for s in services:
         if not s.get("app"):
             continue
         if s.get("error") or (n := number(s.get("version"))) is None:
-            silent.add(s.get("id"))
+            silent[s.get("id")] = s["app"]
             continue
         where = (s.get("machine") or {}).get("name") or s.get("id")
         out.setdefault(s["app"], []).append((n[:2], n[2], common.plain(str(where), 40), s.get("id")))
@@ -88,18 +88,20 @@ def behind(leader: dict, follower: dict) -> dict:
     return out
 
 
-def remembered(was: dict, old: dict, there: dict, silent: set, now: int) -> dict:
-    """The state of a follower after a look: WAS before it, OLD = behind(). A service that is SILENT stays as it was, and
-    all of an app of which the leader shows nothing as new as before: a trial build there, or the newest one is off."""
+def remembered(was: dict, there: tuple, here: tuple, now: int) -> dict:
+    """The state of a follower after a look: WAS before it, THERE and HERE = versions() of the leader and of the follower.
+    A service that is silent stays as it was. What counts as new is no less than before while a service of the leader is
+    silent or runs a trial build; a leader that went back to an older release counts as it is."""
     out = {}
-    for app in {*was, *old}:
-        before = was.get(app) or {"since": {}, "told": 0, "new": ""}
-        top, said = newest(there.get(app, []))
-        less = bool(before["new"]) and number(before["new"])[:2] > top
-        since = {i: t for i, t in before["since"].items() if less or i in silent}
-        since |= {i: before["since"].get(i, now) for i in (old[app][2] if app in old else [])}
-        if since:
-            out[app] = {"since": since, "told": before["told"], "new": before["new"] if less else said}
+    for app in {*was, *there[0]}:
+        before, rows = was.get(app) or {"new": "", "of": {}}, there[0].get(app, [])
+        top, said = newest(rows)
+        if before["new"] and (app in there[1].values() or not all(r[0][1] for r in rows)):
+            top, said = max((top, said), (number(before["new"])[:2], before["new"]))
+        of = {i: x for i, x in before["of"].items() if i in here[1]}
+        of |= {i: before["of"].get(i, [now, 0]) for n, _, _, i in here[0].get(app, []) if n < top}
+        if of:
+            out[app] = {"new": said, "of": of}
     return out
 
 
@@ -137,21 +139,21 @@ def main() -> int:
     state, ok = rsc.read_json(path, "venues watch state") or {}, True
     for follower, leader in pairs:
         try:
-            (there, _), (here, silent) = (versions(rig[v].get("/api/services")) for v in (leader, follower))
+            there, here = (versions(rig[v].get("/api/services")) for v in (leader, follower))
         except (*alarms.NOT_READ, TypeError, AttributeError) as exc:
             common.fail(f"{follower} against {leader}: not compared: {type(exc).__name__}: {exc}")
             ok = False
             continue
-        old, was = behind(there, here), state.get(follower) if isinstance(state.get(follower), dict) else {}
-        for app in sorted(set(there) - set(here)):
-            print(f"{follower}: no {app} answers there, at {leader} {max(there[app])[1]}", flush=True)
-        seen = state[follower] = remembered(was, old, there, silent, now)
+        old, was = behind(there[0], here[0]), state.get(follower) if isinstance(state.get(follower), dict) else {}
+        for app in sorted(set(there[0]) - set(here[0])):
+            print(f"{follower}: no {app} answers there, at {leader} {max(there[0][app])[1]}", flush=True)
+        seen = state[follower] = remembered(was, there, here, now)
         tell = {}
         for app, (new, rows, ids) in sorted(old.items()):
             print(f"{follower}: {app} {rows}, at {leader} {new}", flush=True)
             if app not in owners:
                 print(f"{follower}: {app} is no project's of facts/projects.toml [apps]", flush=True)
-            elif now - min(seen[app]["since"][i] for i in ids) >= STANDS_S and now - seen[app]["told"] >= AGAIN_S:
+            elif any(now - since >= STANDS_S and now - told >= AGAIN_S for since, told in (seen[app]["of"][i] for i in ids)):
                 tell.setdefault(owners[app], {})[app] = (new, rows)
         try:
             common.write_state(path, state)
@@ -161,7 +163,8 @@ def main() -> int:
                     continue
                 print(f"taken by {project}: {', '.join(sorted(apps))}", flush=True)
                 for app in apps:
-                    seen[app]["told"] = now
+                    for i in old[app][2]:
+                        seen[app]["of"][i][1] = now
                 common.write_state(path, state)
         except OSError as exc:
             common.fail(f"the state {path} or the pace cannot be written: {exc}")

@@ -403,10 +403,11 @@ class RigRelease(rt.RigTest):
                 raise cuts.Moved(last["program"])
         self._wait(cuts.TAIL_S, "cuts")
         self._recorded()
+        sent = [f"{rt.OBS_NAME}: {self.sent_said}"] if self.youtube else []
         self.add(rt.Step("cuts", True, [
             f"{len(self.made)} windows of {cuts.SEGMENT_S} s: {', '.join(cam for cam, _ in self.made)}",
             f"the strih recorded {self.files['strih']}, the stream PC {self.files['stream']}",
-            f"{STRIH}: {last['missed']} pictures of the program not made in time since it started"] + notes))
+            f"{STRIH}: {last['missed']} pictures of the program not made in time since it started"] + sent + notes))
 
     def _record(self) -> None:
         """Both record; the stream PC first, so the strih's file lies within its own."""
@@ -437,9 +438,9 @@ class RigRelease(rt.RigTest):
         self.window = (self.window[0], self.ports.time_ns() / 1e9)
         if self.youtube:
             with self._step("cuts", rt.OBS_NAME):
-                said = self._again(self._off_air, 2)
+                self.sent_said = self._again(self._off_air, 2)
                 if self.sent[1] is None:
-                    raise box.NoAnswer(f"{said}: the stream to YouTube ended by itself")
+                    raise box.NoAnswer(f"{self.sent_said}: the stream to YouTube ended by itself")
             with self._step("cuts", rt.RESTREAMER):
                 self._again(self._session_ended)
         with self._step("cuts", self.test_camera):

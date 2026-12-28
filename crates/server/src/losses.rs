@@ -128,8 +128,10 @@ struct Counts {
 #[derive(Debug)]
 struct FlowWindow {
     from: SocketAddrV4,
-    /// The device that had the address when these counts were read.
+    /// The device that had the address when these counts were read, by name
+    /// and id: a renamed one is the same.
     name: Option<String>,
+    id: Option<[u8; 8]>,
     asked_again: u16,
     reads: VecDeque<(Instant, Counts)>,
 }
@@ -149,16 +151,10 @@ struct FlowWindows {
 }
 
 impl FlowWindows {
-    /// The read `l` made at `at`, `name` = the device at an address now: by
-    /// transmitter, what came and was lost in the window. A flow begins with
-    /// counts of 0, so one that is new since the read before has lost all it
-    /// counts.
-    fn add(
-        &mut self,
-        l: &FlowLosses,
-        at: Instant,
-        name: impl Fn(SocketAddrV4) -> Option<String>,
-    ) -> Vec<api::FromRecent> {
+    /// The read `l` made at `at` with `devices` listed: by transmitter, what
+    /// came and was lost in the window. A flow begins with counts of 0, so
+    /// one that is new since the read before has lost all it counts.
+    fn add(&mut self, l: &FlowLosses, at: Instant, devices: &[Device]) -> Vec<api::FromRecent> {
         if self.run != l.run_start_unix_ms {
             *self = FlowWindows {
                 run: l.run_start_unix_ms,
@@ -175,6 +171,7 @@ impl FlowWindows {
             let begin = |read: Option<(Instant, Counts)>| FlowWindow {
                 from: f.transmitter,
                 name: None,
+                id: None,
                 asked_again: 0,
                 reads: read.into_iter().collect(),
             };
@@ -182,14 +179,16 @@ impl FlowWindows {
                 .flows
                 .entry((f.slot, f.number))
                 .or_insert_with(|| begin(last.map(|t| (t, Counts::default()))));
-            let name = name(f.transmitter);
-            if let (Some(was), Some(is)) = (&w.name, &name)
-                && !was.eq_ignore_ascii_case(is)
-            {
-                let next = begin(w.reads.back().copied());
-                self.past.push(std::mem::replace(w, next));
+            if let Some(d) = at_flow_control(devices, f.transmitter) {
+                let same = |was: &String| {
+                    was.eq_ignore_ascii_case(&d.name) || (w.id.is_some() && w.id == d.device_id)
+                };
+                if w.name.as_ref().is_some_and(|was| !same(was)) {
+                    let next = begin(w.reads.back().copied());
+                    self.past.push(std::mem::replace(w, next));
+                }
+                (w.name, w.id) = (Some(d.name.clone()), d.device_id);
             }
-            w.name = name.or(w.name.take());
             w.asked_again = f.loss_asks;
             w.reads.push_back((at, now));
         }
@@ -202,6 +201,13 @@ impl FlowWindows {
         };
         self.flows.retain(|_, w| recent(w));
         self.past.retain_mut(recent);
+        for w in self.flows.values_mut().chain(&mut self.past) {
+            let mut now = devices.iter().filter(|d| d.device_id == w.id);
+            let only = now.next().filter(|_| now.next().is_none());
+            if let Some(d) = only.filter(|_| w.id.is_some()) {
+                w.name = Some(d.name.clone());
+            }
+        }
         let mut by_slot: Vec<_> = self.flows.iter().collect();
         by_slot.sort_by_key(|(slot, _)| **slot);
         let mut all: Vec<api::FromRecent> = Vec::new();
@@ -251,11 +257,11 @@ impl FlowWindows {
 
 /// The listed device whose flow control is at `at`: by its record, else
 /// the only one at that address.
-fn at_flow_control(devices: &[Device], at: SocketAddrV4) -> Option<String> {
+fn at_flow_control(devices: &[Device], at: SocketAddrV4) -> Option<&Device> {
     let named = devices.iter().find(|d| d.dbc == Some(at));
     let mut there = devices.iter().filter(|d| d.arc.ip() == at.ip());
     let only = there.next().filter(|_| there.next().is_none());
-    named.or(only).map(|d| d.name.clone())
+    named.or(only)
 }
 
 /// One read as the API gives it.
@@ -404,7 +410,7 @@ fn heard_from(
             n.flows = match flows {
                 Some(l) => {
                     let w = all.flows.entry(key.clone()).or_default();
-                    Some(w.add(&l, at, |a| at_flow_control(&devices, a)))
+                    Some(w.add(&l, at, &devices))
                 }
                 None => {
                     let w = all.flows.get(&key);
@@ -638,7 +644,6 @@ mod tests {
         let is = |of: &[(&str, u64, u64)]| -> Vec<(String, u64, u64)> {
             of.iter().map(|&(a, g, s)| (a.to_owned(), g, s)).collect()
         };
-        let nobody = |_| None;
         // The first read of a run: nobody knows when its counts came.
         let first = vec![
             flow(1, 1, RACK, 1000, 0),
@@ -646,7 +651,7 @@ mod tests {
             flow(3, 3, BAND, 1000, 0),
         ];
         assert_eq!(
-            gaps(&w.add(&flows(1, first), at(0), nobody)),
+            gaps(&w.add(&flows(1, first), at(0), &[])),
             is(&[(rack, 0, 0), (band, 0, 0)])
         );
         let second = vec![
@@ -655,7 +660,7 @@ mod tests {
             flow(3, 3, BAND, 9000, 0),
         ];
         assert_eq!(
-            gaps(&w.add(&flows(1, second), at(5), nobody)),
+            gaps(&w.add(&flows(1, second), at(5), &[])),
             is(&[(rack, 1200, 5), (band, 0, 5)])
         );
         // Slot 2 asked for again (a new number, counts from 0): what it lost
@@ -667,19 +672,19 @@ mod tests {
             again,
             flow(3, 3, BAND, 17_000, 0),
         ];
-        let r = w.add(&flows(1, third), at(10), nobody);
+        let r = w.add(&flows(1, third), at(10), &[]);
         assert_eq!(gaps(&r), is(&[(rack, 1203, 10), (band, 0, 10)]));
         assert_eq!(r[0].asked_again, 1, "asked for again once");
         // Five minutes later the lossy flow is out of the window.
         let late = vec![flow(1, 1, RACK, 90_000, 0), flow(2, 9, RACK, 80_000, 3)];
         assert_eq!(
-            gaps(&w.add(&flows(1, late), at(306), nobody)),
+            gaps(&w.add(&flows(1, late), at(306), &[])),
             is(&[(rack, 0, 296), (band, 0, 296)])
         );
         // The device started again: a new count.
         let new = vec![flow(1, 1, RACK, 10, 5)];
         assert_eq!(
-            gaps(&w.add(&flows(2, new), at(311), nobody)),
+            gaps(&w.add(&flows(2, new), at(311), &[])),
             is(&[(rack, 0, 0)])
         );
     }
@@ -833,7 +838,7 @@ mod tests {
         let t = Instant::now();
         let at = |s| t + Duration::from_secs(s);
         assert!(!w.stands(0, at(0)), "nothing was said yet");
-        w.add(&flows(1, vec![]), at(0), |_| None);
+        w.add(&flows(1, vec![]), at(0), &[]);
         assert!(w.stands(1, at(30)) && !w.stands(1, at(31)) && !w.stands(2, at(1)));
     }
 
@@ -855,7 +860,7 @@ mod tests {
             dev("stage-rack-snv", 16, 4440, None),
         ];
         let at = |last: u8, port| SocketAddrV4::new([10, 77, 7, last].into(), port);
-        let named = |a| at_flow_control(&all, a);
+        let named = |a| at_flow_control(&all, a).map(|d| d.name.clone());
         assert_eq!(named(at(32, 4458)).as_deref(), Some("smixer-snv"));
         assert_eq!(named(at(16, 4455)).as_deref(), Some("stage-rack-snv"));
         assert_eq!(named(at(32, 4999)), None, "one of two: nobody knows which");
