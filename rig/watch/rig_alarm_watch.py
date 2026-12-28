@@ -209,27 +209,28 @@ class Look:
 
     def page(self, on: list) -> None:
         for name, v in self.venues.items():
-            for r in v.records:
-                page = decision.page_of(r, on)
-                if page is None or time.monotonic() >= self.until:
-                    continue
-                check = f"{page.kind}-{name}"
+            now = common.clock()
+            for page, lasting in decision.pages_due(v, on, now):
+                if time.monotonic() >= self.until:
+                    return
+                check, what = f"{page.kind}-{name}", f"{name} {', '.join(r.key for r in lasting)}"
                 if not common.take_try(f"the owner's phone: {check}"):
-                    print(f"the page of {name} {r.key} waits: {common.TOO_OFTEN}", flush=True)
+                    print(f"the page of {what} waits: {common.TOO_OFTEN}", flush=True)
                     continue
-                word, why = common.notify("--body", decision.page_text(name, r, page, self.rig[name].page(name)),
-                                          "--dedup-key", f"page:{check}:{r.start}")
+                word, why = common.notify("--body", decision.page_text(name, lasting, page, self.rig[name].page(name)),
+                                          "--dedup-key", f"page:{check}:{lasting[0].start}")
                 if word == "dedup":  # one page per check in 10 minutes: another alarm of this kind had it
-                    print(f"the page of {name} {r.key} waits: {check} paged within 10 minutes", flush=True)
+                    print(f"the page of {what} waits: {check} paged within 10 minutes", flush=True)
                 elif word in ("sent", "suppressed"):
-                    r.paged = True
+                    for r in lasting:
+                        r.paged_at = now
                     self.save()
                     if word == "sent":
-                        print(f"the owner's phone has {name} {r.key}", flush=True)
+                        print(f"the owner's phone has {what}", flush=True)
                     else:
-                        self.fail(f"the page of {name} {r.key} was suppressed: airuleset's policy does not let it out")
+                        self.fail(f"the page of {what} was suppressed: airuleset's policy does not let it out")
                 else:
-                    self.fail(f"the page of {name} {r.key} did not go out: {why or f'notify said {word or chr(63)}'}")
+                    self.fail(f"the page of {what} did not go out: {why or f'notify said {word or chr(63)}'}")
 
 
 def _names(items: list) -> str:

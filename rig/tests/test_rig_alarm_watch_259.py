@@ -132,7 +132,9 @@ class Rig:
             for own in ("wrong", "well"):
                 v[own] = {k: t - seconds for k, t in v.get(own, {}).items()}
             for r in v["records"]:
-                r["gone"] = r["gone"] and r["gone"] - seconds
+                for at in ("gone", "paged_at"):
+                    if r.get(at):
+                        r[at] -= seconds
         self.state.write_text(json.dumps(state))
         if self.pace.exists():
             pace = json.loads(self.pace.read_text())
@@ -708,7 +710,7 @@ def test_no_alarm_pages_while_no_page_is_switched_on(known):
 
 
 def test_only_the_kinds_switched_on_page_once_with_their_own_key(known):
-    known.serve(open=[alarm(k) for k in (*KEYS, "silent:strih-snv", "clock:cam2", "lost:x")])
+    known.serve(open=[alarm(k) for k in (*KEYS, "silent:strih-snv", "clockwork:cam2", "lost:x")])
     on = {"RIG_ALARM_WATCH_PAGES": "stream-box clocks"}
     assert known.look(**on).returncode == 0 and known.look(**on).returncode == 0
     start = known.docs["snv"]["open"][0]["start"]
@@ -716,6 +718,66 @@ def test_only_the_kinds_switched_on_page_once_with_their_own_key(known):
     text = dict(known.pages())[f"page:stream-box-snv:{start}"]
     assert text.startswith("Rig SNV, od ") and "streamovací počítač neodpovedá" in text and "pictures" not in text
     assert known.receivers() == ["obs"], "the session is told all the same"
+
+
+@pytest.mark.parametrize("key, words, who", [
+    ("clock:cam2", "cam2 clock: follower not locked", "cam2"),
+    ("clock-service:10.0.0.5:8898", "strih clock: PTP not locked (mode ACQ)", "strih"),
+    ("clocks", "3 clocks lost their lock: cam2, cam3, strih", "cam2, cam3, strih")])
+def test_a_clock_lost_in_a_production_pages_by_its_name_again_and_again_while_it_lasts(known, key, words, who):
+    # The owner's rule of 13.9.2026: told of it over and over.
+    a = dict(alarm(key), words=words, last=words)
+    known.start(a)
+    on = {"RIG_ALARM_WATCH_PAGES": "clocks"}
+    known.look(**on)
+    known.look(**on)
+    assert len(known.pages()) == 1
+    assert f"stratené spoločné hodiny ({who})" in known.pages()[0][1]
+    known.later(601)
+    known.look(**on)
+    known.look(**on)
+    assert len(known.pages()) == 2
+    known.end(a)
+    known.later(601)
+    known.look(**on)
+    assert len(known.pages()) == 2
+
+
+def test_two_clocks_lost_are_one_page_that_names_both_and_so_is_the_next_one(known):
+    # airuleset lets one page of a check out in ten minutes: a page of its own for the second would never go.
+    on = {"RIG_ALARM_WATCH_PAGES": "clocks"}
+    lost = [dict(alarm(f"clock:{who}", ago=20 - n), last=f"{who} clock: follower not locked")
+            for n, who in enumerate(("cam2", "cam5", "strih"))]
+    known.serve(open=[lost[1], lost[0]])
+    known.look(**on)
+    assert [text.partition("(")[2].partition(")")[0] for _, text in known.pages()] == ["cam2, cam5"]
+    known.start(lost[2])
+    for _ in range(5):
+        known.look(**on)
+    assert len(known.pages()) == 1, "it waits its ten minutes without a try"
+    known.later(601)
+    known.look(**on)
+    assert [text.partition("(")[2].partition(")")[0] for _, text in known.pages()] == ["cam2, cam5", "cam2, cam5, strih"]
+
+
+def test_a_page_of_another_kind_comes_once_however_long_it_lasts(known):
+    known.start(alarm("silent:stream-snv"))
+    for _ in range(2):
+        known.look(RIG_ALARM_WATCH_PAGES="stream-box")
+        known.later(601)
+    assert len(known.pages()) == 1
+
+
+@pytest.mark.parametrize("production", ["off", "unknown"])
+def test_a_clock_lost_without_a_production_pages_nobody_until_one_begins(known, production):
+    known.serve(production=production)
+    known.look()
+    known.start(alarm("clock:cam2"))
+    known.look(RIG_ALARM_WATCH_PAGES="clocks")
+    assert (known.pages(), len(known.told())) == ([], 1), "its session is told"
+    known.serve(production="on")
+    known.look(RIG_ALARM_WATCH_PAGES="clocks")
+    assert len(known.pages()) == 1
 
 
 def test_an_ended_alarm_never_pages(known):
