@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use tracing::{info, warn};
 
 use super::{SceneError, Scenes, listed, live, log_scene, preview_with};

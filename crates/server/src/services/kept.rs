@@ -1,6 +1,6 @@
 //! What the services' reader keeps on disk across restarts and deploys:
 //! one JSON file per thing kept, beside the server's other state (the
-//! history DB's directory: `/var/lib/dcontroller/` on a box). Read once at
+//! history DB's directory: `/var/lib/mcontrol/` on a box). Read once at
 //! start, written whole. A file that cannot be read or written is said in
 //! the log by its owner; the memory still holds for this run.
 
@@ -51,7 +51,7 @@ mod tests {
 
     use super::super::Services;
     use super::super::tests::fake::{Fake, serve};
-    use dcontroller_api::service as svc;
+    use mcontrol_api::service as svc;
 
     /// songs-snv's own status (contract v2), `version` of it.
     fn songs(version: &str, addresses: &[&str]) -> String {
@@ -69,7 +69,7 @@ mod tests {
         s.snapshot(Instant::now()).remove(0)
     }
 
-    /// SNV 25.12.2026 (#345): songs-snv was off when dcontroller started
+    /// SNV 25.12.2026 (#345): songs-snv was off when mcontrol started
     /// again, and the Map called it `10.77.9.26:8940`.
     #[test]
     fn a_pc_that_is_off_when_the_server_starts_keeps_its_name_and_nothing_of_its_state() {

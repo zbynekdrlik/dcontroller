@@ -1,11 +1,11 @@
 //! A device that announces itself although its PC's mDNS hub runs (#307,
 //! dstack's `dmdns`, dstack#612): an amber trouble of its box (its row in
 //! a PC box) and the Network tile's, by the rule the server's judge shares
-//! ([`dcontroller_api::service::past_hub`]). A hub that is silent or bad is
+//! ([`mcontrol_api::service::past_hub`]). A hub that is silent or bad is
 //! its own row's trouble instead. Pure.
 
-use dcontroller_api::Devices;
-use dcontroller_api::service::{Service, past_hub};
+use mcontrol_api::Devices;
+use mcontrol_api::service::{Service, past_hub};
 
 /// What its row and the strip say.
 pub const PAST_HUB: &str = "mDNS not through the PC's hub: restart the application";
@@ -32,7 +32,7 @@ pub fn past<'a>(d: &'a Devices, services: &[Service]) -> Vec<&'a str> {
 mod tests {
     use super::*;
     use crate::map::{self, Span, State, testkit};
-    use dcontroller_api::Device;
+    use mcontrol_api::Device;
 
     fn hub() -> Service {
         Service {

@@ -11,7 +11,7 @@ use crate::mappage::{MapCtl, load_links, put_place, send_leave_out};
 /// last seen, what it was, and the way to forget it once it is gone for
 /// good (an explicit, confirmed, logged action).
 #[component]
-fn AbsentDevice(absent: dcontroller_api::Absent) -> impl IntoView {
+fn AbsentDevice(absent: mcontrol_api::Absent) -> impl IntoView {
     let m = expect_context::<MapCtl>();
     let name = StoredValue::new(absent.device.name.clone());
     let note = RwSignal::new(String::new());
@@ -32,7 +32,7 @@ fn AbsentDevice(absent: dcontroller_api::Absent) -> impl IntoView {
             return;
         }
         spawn_local(async move {
-            let req = dcontroller_api::Forget {
+            let req = mcontrol_api::Forget {
                 device: device.clone(),
             };
             let res = async {
@@ -152,7 +152,7 @@ fn PlaceEdit(
         }
     });
     let save = move |_| {
-        let req = dcontroller_api::Place {
+        let req = mcontrol_api::Place {
             device: dev.get_value(),
             place: text.get_untracked().trim().to_owned(),
             before: None,
@@ -273,19 +273,19 @@ pub(super) struct Drawn {
 /// itself, how many seconds ago an absent one was heard).
 #[derive(Clone, Default, PartialEq)]
 struct Card {
-    found: Option<dcontroller_api::Device>,
+    found: Option<mcontrol_api::Device>,
     /// Not on the network: its last record, if this server listed it before
     /// (#122).
-    absent: Option<dcontroller_api::Absent>,
+    absent: Option<mcontrol_api::Absent>,
     /// Renamed outside mcontrol, receivers left on the old name (#217):
     /// on the card of either name.
-    renamed: Option<dcontroller_api::Renamed>,
+    renamed: Option<mcontrol_api::Renamed>,
     /// Two or more devices answer under this name (#169).
-    twins: Option<dcontroller_api::SameName>,
+    twins: Option<mcontrol_api::SameName>,
 }
 
 impl Card {
-    fn of(d: &dcontroller_api::Devices, name: &str) -> Self {
+    fn of(d: &mcontrol_api::Devices, name: &str) -> Self {
         let mut found = d
             .devices
             .iter()
@@ -453,7 +453,7 @@ pub(super) fn actions(d: Detail) -> AnyView {
         map::Sel::Machine { name } => view! {
             {place}
             <crate::machine::NameEdit name=name.clone() all=d.all/>
-            <crate::mapshow::ShowEdit device=dcontroller_api::machine_key(&name)/>
+            <crate::mapshow::ShowEdit device=mcontrol_api::machine_key(&name)/>
             // Its services, each switched on or off here (#260 step 3).
             <crate::svcswitch::Switches machine=name all=d.all/>
         }
@@ -562,16 +562,16 @@ fn device(d: Detail, name: &str, place: AnyView) -> AnyView {
 #[cfg(test)]
 mod tests {
     use super::Card;
-    use dcontroller_api::{Absent, Device, Devices};
+    use mcontrol_api::{Absent, Device, Devices};
 
     #[test]
     fn a_card_is_the_same_while_only_time_passes() {
         let dev = |name: &str| Device {
             name: name.into(),
             read_at: Some(100),
-            clock: Some(dcontroller_api::Clock {
+            clock: Some(mcontrol_api::Clock {
                 frequency_ppb: -1200,
-                ..dcontroller_api::Clock::default()
+                ..mcontrol_api::Clock::default()
             }),
             ..Device::default()
         };

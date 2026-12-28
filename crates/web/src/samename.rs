@@ -3,9 +3,9 @@
 //! (`Discovery::same_names`, dstack#527); nothing here decides who is a
 //! duplicate.
 
-use dcontroller_api::{Devices, SameName};
+use mcontrol_api::{Devices, SameName};
 
-/// What dcontroller cannot see, said with every warning: a duplicate it
+/// What mcontrol cannot see, said with every warning: a duplicate it
 /// does not hear is no all-clear.
 pub const BLIND: &str = "mcontrol hears only devices that answer mDNS on its Dante subnet: \
      a device that is off or unreachable, on another subnet or VLAN, with mDNS (5353) blocked \
@@ -58,7 +58,7 @@ pub fn of<'a>(d: &'a Devices, name: &str) -> Option<&'a SameName> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::SameNameDevice;
+    use mcontrol_api::SameNameDevice;
 
     fn dev(instance: &str, ip: &str) -> SameNameDevice {
         SameNameDevice {

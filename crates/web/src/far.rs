@@ -1,7 +1,7 @@
 //! The far senders' bridges on the Network page (#190): pure helpers for
 //! the part's state, each row's figures and the confirm question.
 
-use dcontroller_api::{Far, FarBridge};
+use mcontrol_api::{Far, FarBridge};
 
 /// The part's state: the worst bridge's (`idle` counts as `ok`: a bridge
 /// waiting for its sender is no trouble); `none` before the first read.
@@ -80,7 +80,7 @@ pub fn title(action: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::FarCounts;
+    use mcontrol_api::FarCounts;
 
     fn b(state: &str, running: bool, playing: bool) -> FarBridge {
         FarBridge {

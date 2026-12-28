@@ -238,8 +238,8 @@ mod tests {
     use super::super::paths::bezier;
     use super::super::testkit::{dev, rig};
     use super::super::*;
-    use dcontroller_api::service::Service;
-    use dcontroller_api::{Devices, VideoConn, VideoNode, VideoReport};
+    use mcontrol_api::service::Service;
+    use mcontrol_api::{Devices, VideoConn, VideoNode, VideoReport};
 
     fn at(g: &Graph, name: &str) -> usize {
         g.nodes
@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn a_loop_is_broken_by_name_the_same_every_time() {
-        let pair = |devices: Vec<dcontroller_api::Device>| {
+        let pair = |devices: Vec<mcontrol_api::Device>| {
             let mut g = build(
                 &Devices {
                     devices,

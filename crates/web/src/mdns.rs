@@ -4,7 +4,7 @@
 //! that refreshes Dante records every 96 s (dstack #319) and a dstack peer
 //! below the network floor (dstack #321).
 
-use dcontroller_api::{BelowFloor, Mdns, MdnsBrowser, MdnsSender};
+use mcontrol_api::{BelowFloor, Mdns, MdnsBrowser, MdnsSender};
 
 /// A sender as `address (devices) n/s`.
 pub fn sender_text(s: &MdnsSender) -> String {
@@ -170,7 +170,7 @@ pub fn trouble(m: &Mdns) -> Option<(String, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::MdnsMinute;
+    use mcontrol_api::MdnsMinute;
 
     fn sender(source: &str, devices: &[&str], per_s: f64) -> MdnsSender {
         MdnsSender {

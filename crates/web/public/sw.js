@@ -1,7 +1,7 @@
-// dcontroller service worker: network-first, so a deploy is visible at once.
+// mcontrol service worker: network-first, so a deploy is visible at once.
 // The cache answers only when the network is down or the tunnel/origin fails
 // (5xx), and never for /api/: device state must not be shown stale.
-const CACHE = "dcontroller-v1";
+const CACHE = "mcontrol-v1";
 
 self.addEventListener("install", () => self.skipWaiting());
 

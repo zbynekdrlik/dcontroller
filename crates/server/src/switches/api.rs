@@ -4,7 +4,7 @@
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use dcontroller_api::switch::{NetDevice, NetDevices, Port, PortHistory, Switch, Switches};
+use mcontrol_api::switch::{NetDevice, NetDevices, Port, PortHistory, Switch, Switches};
 use serde::Deserialize;
 use tracing::error;
 
@@ -209,7 +209,7 @@ pub async fn devices_route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::switch::Plug;
+    use mcontrol_api::switch::Plug;
 
     fn d(name: &str, fcs: u64, now: bool, peak: u64) -> NetDevice {
         NetDevice {

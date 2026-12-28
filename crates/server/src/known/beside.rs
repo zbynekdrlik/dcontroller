@@ -2,12 +2,12 @@
 //! side. A device is never on the network beside its own new name, so one
 //! of the two that goes off is off, not renamed to the other, whatever
 //! their channels are named (at SNV two apps of the songs PC have the same
-//! inputs). Kept in the store, because a restart of dcontroller comes
+//! inputs). Kept in the store, because a restart of mcontrol comes
 //! while one of them is off.
 
 use std::collections::HashSet;
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use rusqlite::{Connection, params};
 
 use super::{port, same_box};
@@ -66,7 +66,7 @@ pub fn read(db: &Connection) -> rusqlite::Result<Beside> {
     Ok(Beside(rows.collect::<rusqlite::Result<_>>()?))
 }
 
-/// Drops every pair of `name`: forgotten, or renamed by dcontroller.
+/// Drops every pair of `name`: forgotten, or renamed by mcontrol.
 pub fn forget(db: &Connection, name: &str) -> rusqlite::Result<usize> {
     let name = name.to_ascii_lowercase();
     db.execute("DELETE FROM beside WHERE a = ?1 OR b = ?1", params![name])

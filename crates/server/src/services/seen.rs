@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
-use dcontroller_api::service as svc;
+use mcontrol_api::service as svc;
 
 use super::{Services, kept};
 

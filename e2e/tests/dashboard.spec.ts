@@ -89,7 +89,7 @@ test.describe("dashboard", () => {
     expect(reloaded?.fromServiceWorker()).toBe(true);
     await expect(page.getByTestId("version")).toHaveText(online!);
     const cachedPaths = await page.evaluate(async () => {
-      const c = await caches.open("dcontroller-v1");
+      const c = await caches.open("mcontrol-v1");
       return (await c.keys()).map((r) => new URL(r.url).pathname);
     });
     expect(cachedPaths).toContain("/");

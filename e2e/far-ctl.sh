@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # systemd's stand-in for the E2E suite (#190): `far-ctl.sh <action> <sender>`
-# starts, stops or restarts `dcontroller far-bridge <config> <sender>` as
-# systemctl does `dcontroller-far@<sender>.service`. The config is the
+# starts, stops or restarts `mcontrol far-bridge <config> <sender>` as
+# systemctl does `mcontrol-far@<sender>.service`. The config is the
 # suite's (`e2e/.run/config.toml`); the bridge's pid and log stay there.
 set -euo pipefail
 action=$1
@@ -23,7 +23,7 @@ start() {
     if [ -f "$pid" ] && kill -0 "$(cat "$pid")" 2>/dev/null; then
         return 0
     fi
-    setsid "$here/../target/debug/dcontroller" far-bridge "$run/config.toml" "$sender" \
+    setsid "$here/../target/debug/mcontrol" far-bridge "$run/config.toml" "$sender" \
         >>"$run/far-$sender.log" 2>&1 </dev/null &
     echo $! >"$pid"
     sleep 0.5

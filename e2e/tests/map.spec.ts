@@ -829,7 +829,7 @@ test("a device switched off keeps its box on the map until it is forgotten", asy
     await expect(page).toHaveURL(new RegExp(`#map/device/${OFF}$`));
     const detail = page.getByTestId("map-dev-absent");
     await expect(detail).toContainText("Not on the network");
-    await expect(detail).toContainText("dcontroller-e2e off-box");
+    await expect(detail).toContainText("mcontrol-e2e off-box");
     await expect(page.getByTestId("place-input")).toHaveValue("Backstage");
     // Forgotten: asked first, then gone from the Map, its place with it.
     page.once("dialog", (d) => d.accept());

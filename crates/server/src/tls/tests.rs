@@ -142,7 +142,7 @@ pub(super) fn cfg() -> Config {
             "127.0.0.1:8443".parse().unwrap(),
         ],
         proxied: Vec::new(),
-        name: "dcontroller.example.org".into(),
+        name: "mcontrol.example.org".into(),
         also: Vec::new(),
         token_file: default_token_file(),
         store: default_store(),
@@ -172,7 +172,7 @@ fn each_box_asks_under_a_word_of_its_own() {
     assert_eq!(asker("companion-a"), words[0]);
     assert!(words[0] != words[1] && words[1] != words[2], "{words:?}");
     for w in &words {
-        let id = w.strip_prefix("dcontroller-").unwrap();
+        let id = w.strip_prefix("mcontrol-").unwrap();
         assert_eq!(id.len(), 8, "{w}");
         assert!(id.bytes().all(|b| b.is_ascii_hexdigit()), "{w}");
     }
@@ -608,7 +608,7 @@ async fn the_router_answers_over_tls_and_marks_its_peer() {
     let page = get_over(
         connect(addr, NAME, &ca.pem).await.unwrap(),
         "/who",
-        "cf-access-authenticated-user-email: op@example.org\r\nx-dcontroller-lan: 1.2.3.4\r\n",
+        "cf-access-authenticated-user-email: op@example.org\r\nx-mcontrol-lan: 1.2.3.4\r\n",
     )
     .await;
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
@@ -673,17 +673,14 @@ async fn an_address_that_does_not_bind_is_shown_and_tried_again() {
 fn tls_config_defaults_and_its_check() {
     let bind: SocketAddr = "127.0.0.1:8080".parse().unwrap();
     let text =
-        "listen = [\"10.77.9.25:8443\", \"127.0.0.1:8443\"]\nname = \"dcontroller.example.org\"\n";
+        "listen = [\"10.77.9.25:8443\", \"127.0.0.1:8443\"]\nname = \"mcontrol.example.org\"\n";
     let parsed: Config = toml::from_str(text).unwrap();
     assert_eq!(parsed, cfg());
     assert_eq!(
         parsed.token_file,
-        std::path::Path::new("/etc/dcontroller/acme.token")
+        std::path::Path::new("/etc/mcontrol/acme.token")
     );
-    assert_eq!(
-        parsed.store,
-        std::path::Path::new("/var/lib/dcontroller/tls")
-    );
+    assert_eq!(parsed.store, std::path::Path::new("/var/lib/mcontrol/tls"));
     assert_eq!(check(&parsed, bind), Ok(()));
     assert!(
         toml::from_str::<Config>("name = \"a.example.org\"\n").is_err(),
@@ -706,7 +703,7 @@ fn tls_config_defaults_and_its_check() {
     refused(&|c| c.name = "dc.example.org.".into(), "a DNS name");
     refused(&|c| c.name = "*.example.org".into(), "a DNS name");
     refused(&|c| c.also = vec!["old".into()], "also \"old\": a DNS name");
-    let twice = |c: &mut Config| c.also = vec!["DController.example.org".into()];
+    let twice = |c: &mut Config| c.also = vec!["MControl.example.org".into()];
     refused(&twice, "named twice");
     refused(&|c| c.listen.clear(), "at least one ip:port");
     refused(
@@ -764,7 +761,7 @@ fn the_status_reports_the_certificate_and_what_happened() {
     let state = State::new(&cfg());
     let now = 1_000_000_000;
     let empty = state.snapshot(now);
-    assert_eq!(empty.name, "dcontroller.example.org");
+    assert_eq!(empty.name, "mcontrol.example.org");
     assert_eq!(empty.source, Source::SelfSigned);
     assert_eq!(
         empty.listen,
@@ -789,7 +786,7 @@ fn the_status_reports_the_certificate_and_what_happened() {
         Some("binding 10.77.9.25:8443: Cannot assign requested address".into()),
     );
     let told = |until: Option<i64>, error: Option<&str>| wstack_https::Https {
-        name: "dcontroller.example.org".into(),
+        name: "mcontrol.example.org".into(),
         until: until.map(|u| u.try_into().unwrap()),
         error: error.map(str::to_owned),
     };

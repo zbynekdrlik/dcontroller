@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use dcontroller_api::switch::{NetDevice, PortHistory, PortMac, Stint};
+use mcontrol_api::switch::{NetDevice, PortHistory, PortMac, Stint};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::plugs::{Act, Open};
@@ -116,7 +116,7 @@ impl Tier {
 /// The tier a chart of `span_s` reads, starting `age_s` ago, and its
 /// bucket: 10 s up to 6 h, minutes up to 7 days, hours beyond, never a
 /// tier that already dropped the start; at most
-/// [`dcontroller_api::HISTORY_POINTS`] buckets of whole units.
+/// [`mcontrol_api::HISTORY_POINTS`] buckets of whole units.
 pub fn plan(span_s: i64, age_s: i64) -> (Tier, i64) {
     let span = span_s.clamp(10, KEEP_HOURS * 2);
     let tier = if span <= 6 * 3600 && age_s <= KEEP_SECONDS {
@@ -128,7 +128,7 @@ pub fn plan(span_s: i64, age_s: i64) -> (Tier, i64) {
     };
     (
         tier,
-        crate::tiers::step(span, tier.unit_s(), dcontroller_api::HISTORY_POINTS),
+        crate::tiers::step(span, tier.unit_s(), mcontrol_api::HISTORY_POINTS),
     )
 }
 
@@ -632,7 +632,7 @@ impl Store {
             };
             let is_now = d.stints.is_empty() && !closed;
             if is_now {
-                d.now = Some(dcontroller_api::switch::Plug {
+                d.now = Some(mcontrol_api::switch::Plug {
                     switch: switch.clone(),
                     port: name.clone(),
                     speed_mbit: own.speed_mbit.unwrap_or(0),

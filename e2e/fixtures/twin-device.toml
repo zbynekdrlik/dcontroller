@@ -2,7 +2,7 @@
 # on the namespace's third and fourth addresses (so two device ids).
 # state_file is appended by the spec.
 name = "dc-e2e-twin"
-manufacturer = "dcontroller-e2e"
+manufacturer = "mcontrol-e2e"
 model = "twin-box"
 sample_rate = 48000
 encoding = 24

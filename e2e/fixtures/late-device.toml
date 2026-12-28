@@ -2,7 +2,7 @@
 # after (#252): the scene is set on it then. state_file is appended by the
 # spec.
 name = "dc-e2e-late"
-manufacturer = "dcontroller-e2e"
+manufacturer = "mcontrol-e2e"
 model = "late-box"
 sample_rate = 48000
 encoding = 24

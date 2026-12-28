@@ -2,8 +2,8 @@
 //! service are one program, so one row, with SNV's status answers of
 //! 20.12.2026.
 
-use dcontroller_api::service::{Service, ServiceMachine};
-use dcontroller_api::{Devices, VideoConn, VideoNode, VideoReport};
+use mcontrol_api::service::{Service, ServiceMachine};
+use mcontrol_api::{Devices, VideoConn, VideoNode, VideoReport};
 use serde_json::Value;
 
 use super::super::testkit;

@@ -62,7 +62,7 @@ test("two devices with one name are an alarm on every page, on the map and in th
     expect(new Set(s.devices.map((d: any) => d.device_id)).size).toBe(2);
 
     // An alarm on this page and on another, naming the name and both
-    // addresses, with what dcontroller cannot see.
+    // addresses, with what mcontrol cannot see.
     const alarm = page.getByTestId("same-name-alarm");
     await expect(alarm).toContainText(`“${TWIN}`, { timeout: 15_000 });
     await expect(alarm).toHaveAttribute("role", "alert");

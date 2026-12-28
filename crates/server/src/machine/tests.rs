@@ -1,6 +1,6 @@
 //! The machine joins' store, their moves and their log entries (#260).
 
-use dcontroller_api::{self as api, MachineJoin};
+use mcontrol_api::{self as api, MachineJoin};
 
 use super::{Joined, Kept, entries, validate};
 use crate::history::Store;

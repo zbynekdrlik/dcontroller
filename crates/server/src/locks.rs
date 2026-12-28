@@ -4,14 +4,14 @@
 //! person takes a lock at once and gives it back; a program takes one for
 //! some minutes and gives it back by its lease; the plan of events holds
 //! them all by itself. Who comes before whom is pure in
-//! `dcontroller_api::locks`.
+//! `mcontrol_api::locks`.
 //!
 //! A read that fails is an error, never a free lock.
 
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use dcontroller_api as api;
+use mcontrol_api as api;
 use rusqlite::{Connection, OptionalExtension, params};
 use tracing::{info, warn};
 

@@ -142,7 +142,7 @@ pub const TALLY_WANTED: &str = "wanted";
 /// kept on its disk, also while the light is off (#246, camera-box issue
 /// 1587): `{"A": "cambox", "B": "wifi"}`.
 pub const TALLY_DRIVERS: &str = "drivers";
-/// Who drives a light that refuses a number from dcontroller: a cambox
+/// Who drives a light that refuses a number from mcontrol: a cambox
 /// sets it over USB (#246).
 pub const DRIVEN_BY_CAMBOX: &str = "cambox";
 
@@ -175,7 +175,7 @@ pub struct TallyLight {
 }
 
 impl TallyLight {
-    /// Whether dcontroller may set its number: not a light a cambox drives
+    /// Whether mcontrol may set its number: not a light a cambox drives
     /// (it refuses one and keeps its cambox's camera).
     pub fn settable(&self) -> bool {
         self.driven_by.as_deref() != Some(DRIVEN_BY_CAMBOX)

@@ -3,7 +3,7 @@
 # the E2E namespace's second address. state_file is appended by
 # global-setup.ts.
 name = "dc-e2e-bridge"
-manufacturer = "dcontroller-e2e"
+manufacturer = "mcontrol-e2e"
 model = "bridge-box"
 sample_rate = 48000
 encoding = 24

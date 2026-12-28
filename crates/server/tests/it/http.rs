@@ -1,7 +1,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use dcontroller::{Config, Health, VERSION, app};
 use http_body_util::BodyExt;
+use mcontrol::{Config, Health, VERSION, app};
 use tower::ServiceExt;
 
 use crate::common::{off, post_as_op, web};
@@ -65,14 +65,14 @@ async fn healthz_carries_the_certificate_state_with_tls() {
         "web_dir = \"d\"\n[tls]\nlisten = [\"10.0.0.5:8443\", \"127.0.0.1:8443\"]\nname = \"dc.example.org\"\n",
     )
     .unwrap();
-    let state = std::sync::Arc::new(dcontroller::tls::State::new(c.tls.as_ref().unwrap()));
+    let state = std::sync::Arc::new(mcontrol::tls::State::new(c.tls.as_ref().unwrap()));
     state.own(4_000_000_000);
     state.told(wstack_https::Https {
         name: "dc.example.org".into(),
         until: None,
-        error: Some("no Cloudflare API token: /etc/dcontroller/acme.token is missing".into()),
+        error: Some("no Cloudflare API token: /etc/mcontrol/acme.token is missing".into()),
     });
-    let shared = dcontroller::Shared {
+    let shared = mcontrol::Shared {
         tls: Some(state),
         ..off()
     };
@@ -91,7 +91,7 @@ async fn healthz_carries_the_certificate_state_with_tls() {
     assert_eq!(t["not_after"], 4_000_000_000_i64);
     assert_eq!(
         t["error"],
-        "no Cloudflare API token: /etc/dcontroller/acme.token is missing"
+        "no Cloudflare API token: /etc/mcontrol/acme.token is missing"
     );
     assert_eq!(t["listen"][0]["addr"], "10.0.0.5:8443");
     assert_eq!(t["listen"][0]["bound"], false);
@@ -108,17 +108,17 @@ const BIND: &str = "100.64.0.9:8080";
 /// connection's ends `(peer, local)` (`tls::peer::by_peer`).
 async fn as_peer(
     dir: &std::path::Path,
-    shared: dcontroller::Shared,
+    shared: mcontrol::Shared,
     (remote, local): (&str, &str),
     req: Request<Body>,
 ) -> (StatusCode, String) {
     use axum::extract::connect_info::MockConnectInfo;
-    let peer = dcontroller::tls::peer::Peer {
+    let peer = mcontrol::tls::peer::Peer {
         remote: remote.parse().unwrap(),
         local: Some(local.parse().unwrap()),
     };
     let res = app(dir, shared)
-        .layer(axum::middleware::from_fn(dcontroller::tls::peer::by_peer))
+        .layer(axum::middleware::from_fn(mcontrol::tls::peer::by_peer))
         .layer(MockConnectInfo(peer))
         .oneshot(req)
         .await
@@ -156,7 +156,7 @@ async fn a_lan_peer_cannot_forge_the_access_user_or_pass_for_the_box() {
         Request::get("/api/changes").body(Body::empty()).unwrap(),
     )
     .await;
-    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_str(&log).unwrap();
+    let log: Vec<mcontrol_api::ChangeEntry> = serde_json::from_str(&log).unwrap();
     let entry = log
         .iter()
         .find(|e| e.rx_device == "e2e-nobody")
@@ -177,7 +177,7 @@ async fn a_lan_peer_cannot_forge_the_access_user_or_pass_for_the_box() {
         Request::get("/api/changes").body(Body::empty()).unwrap(),
     )
     .await;
-    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_str(&log).unwrap();
+    let log: Vec<mcontrol_api::ChangeEntry> = serde_json::from_str(&log).unwrap();
     let entry = log.iter().find(|e| e.rx_device == "e2e-nobody-2").unwrap();
     assert_eq!(entry.user, "boss@example.org");
     // The far bridge's host route refuses a LAN peer even without any
@@ -267,7 +267,7 @@ async fn the_video_report_names_the_cameras_whose_tally_may_run_on_wifi() {
             .is_empty()
     );
     let d = web();
-    let shared = dcontroller::Shared {
+    let shared = mcontrol::Shared {
         tally_wifi: std::sync::Arc::new(c.tally_wifi),
         ..off()
     };
@@ -277,7 +277,7 @@ async fn the_video_report_names_the_cameras_whose_tally_may_run_on_wifi() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let body = res.into_body().collect().await.unwrap().to_bytes();
-    let v: dcontroller_api::VideoReport = serde_json::from_slice(&body).unwrap();
+    let v: mcontrol_api::VideoReport = serde_json::from_slice(&body).unwrap();
     assert_eq!(v.tally_wifi, ["cam1", "cam3", "cam4"]);
     assert!(v.wifi_tally("CAM3") && !v.wifi_tally("cam6"));
 }
@@ -285,11 +285,11 @@ async fn the_video_report_names_the_cameras_whose_tally_may_run_on_wifi() {
 #[tokio::test]
 async fn the_links_mark_the_senders_whose_late_packets_are_accepted() {
     // #351: a site list in the box's config.
-    use dcontroller::history::{FlowInfo, Sample, unix_now};
+    use mcontrol::history::{FlowInfo, Sample, unix_now};
     let c = Config::parse("web_dir = \"d\"\nlate_accepted = [\"foh-send-snv\"]").unwrap();
     assert_eq!(c.late_accepted, ["foh-send-snv"]);
     let d = web();
-    let shared = dcontroller::Shared {
+    let shared = mcontrol::Shared {
         late_accepted: std::sync::Arc::new(c.late_accepted),
         ..off()
     };
@@ -318,7 +318,7 @@ async fn the_links_mark_the_senders_whose_late_packets_are_accepted() {
         .await
         .unwrap();
     let body = res.into_body().collect().await.unwrap().to_bytes();
-    let l: dcontroller_api::Links = serde_json::from_slice(&body).unwrap();
+    let l: mcontrol_api::Links = serde_json::from_slice(&body).unwrap();
     let mut marks: Vec<_> = l
         .links
         .iter()
@@ -380,7 +380,7 @@ async fn api_devices_without_a_dante_interface_is_an_empty_off_list() {
     let (status, body, cache) = get(dir.path(), "/api/devices").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cache.as_deref(), Some("no-store"));
-    let d: dcontroller_api::Devices = serde_json::from_str(&body).unwrap();
+    let d: mcontrol_api::Devices = serde_json::from_str(&body).unwrap();
     assert!(!d.enabled);
     assert!(d.devices.is_empty());
     assert_eq!(d.interface, None);
@@ -391,7 +391,7 @@ async fn api_levels_answers_one_report_per_listed_device() {
     let dir = web();
     let (status, body, _) = get(dir.path(), "/api/levels?devices=a,b,,A").await;
     assert_eq!(status, StatusCode::OK);
-    let r: Vec<dcontroller_api::MeterReport> = serde_json::from_str(&body).unwrap();
+    let r: Vec<mcontrol_api::MeterReport> = serde_json::from_str(&body).unwrap();
     let names: Vec<&str> = r.iter().map(|m| m.device.as_str()).collect();
     assert_eq!(names, vec!["a", "b"]);
     // Discovery is off: nothing is listed, so each says why it has no levels.
@@ -427,7 +427,7 @@ async fn a_subscription_change_needs_json_and_a_listed_device() {
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     let (status, text) = post(dir.path(), "/api/subscription", "application/json", body).await;
     assert_eq!(status, StatusCode::OK);
-    let r: dcontroller_api::ChangeResult = serde_json::from_str(&text).unwrap();
+    let r: mcontrol_api::ChangeResult = serde_json::from_str(&text).unwrap();
     assert!(!r.ok);
     assert!(r.message.contains("not listed"), "{}", r.message);
 }
@@ -440,7 +440,7 @@ async fn a_device_rename_carries_along_or_is_refused_in_words() {
     let body = r#"{"device":"mics","target":"device","name":"wireless-mics"}"#;
     let (status, text) = post(dir.path(), "/api/rename", json, body).await;
     assert_eq!(status, StatusCode::OK);
-    let r: dcontroller_api::ChangeResult = serde_json::from_str(&text).unwrap();
+    let r: mcontrol_api::ChangeResult = serde_json::from_str(&text).unwrap();
     assert!(!r.ok);
     assert!(
         r.message.contains("/api/rename/device/plan"),
@@ -453,7 +453,7 @@ async fn a_device_rename_carries_along_or_is_refused_in_words() {
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     let (status, text) = post(dir.path(), "/api/rename/device/plan", json, body).await;
     assert_eq!(status, StatusCode::OK);
-    let r: dcontroller_api::RenameReply<dcontroller_api::RenamePlan> =
+    let r: mcontrol_api::RenameReply<mcontrol_api::RenamePlan> =
         serde_json::from_str(&text).unwrap();
     assert!(!r.ok && r.value.is_none());
     assert_eq!(
@@ -463,7 +463,7 @@ async fn a_device_rename_carries_along_or_is_refused_in_words() {
     let plan = r#"{"device":"mics","name":"wireless-mics","subscriptions":[]}"#;
     let (status, text) = post(dir.path(), "/api/rename/device", json, plan).await;
     assert_eq!(status, StatusCode::OK);
-    let r: dcontroller_api::RenameReply<dcontroller_api::RenameResult> =
+    let r: mcontrol_api::RenameReply<mcontrol_api::RenameResult> =
         serde_json::from_str(&text).unwrap();
     assert!(!r.ok);
     assert!(r.message.contains("not listed"), "{}", r.message);
@@ -475,7 +475,7 @@ async fn api_changes_is_a_json_list() {
     let (status, body, cache) = get(dir.path(), "/api/changes").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cache.as_deref(), Some("no-store"));
-    let list: Vec<dcontroller_api::ChangeEntry> = serde_json::from_str(&body).unwrap();
+    let list: Vec<mcontrol_api::ChangeEntry> = serde_json::from_str(&body).unwrap();
     assert!(list.is_empty());
 }
 
@@ -488,9 +488,9 @@ async fn an_extreme_history_range_answers_small_and_does_not_hang() {
     ] {
         let (s, body, _) = get(d.path(), &format!("/api/history/desk?{q}")).await;
         assert_eq!(s, StatusCode::OK, "{q}");
-        let h: dcontroller_api::History = serde_json::from_str(&body).unwrap();
+        let h: mcontrol_api::History = serde_json::from_str(&body).unwrap();
         assert!(
-            h.t.len() as i64 <= dcontroller_api::HISTORY_POINTS + 1,
+            h.t.len() as i64 <= mcontrol_api::HISTORY_POINTS + 1,
             "{q}: {}",
             h.t.len()
         );
@@ -543,8 +543,7 @@ async fn scenes_list_empty_and_refuse_unknown_or_unlisted() {
     .await;
     // A refusal is an answer the page shows, not an HTTP error.
     assert_eq!(status, StatusCode::OK);
-    let r: dcontroller_api::SceneReply<dcontroller_api::Scene> =
-        serde_json::from_str(&text).unwrap();
+    let r: mcontrol_api::SceneReply<mcontrol_api::Scene> = serde_json::from_str(&text).unwrap();
     assert!(!r.ok && r.value.is_none());
     assert!(r.message.contains("stage"), "{}", r.message);
     let (status, _) = post(
@@ -568,7 +567,7 @@ async fn services_answer_an_empty_list_and_refuse_an_unknown_one_in_words() {
     // a 4xx as a console error).
     let (s, body, _) = get(d.path(), "/api/services/cam%3A8790/config").await;
     assert_eq!(s, StatusCode::OK);
-    let f: dcontroller_api::service::ServiceForm = serde_json::from_str(&body).unwrap();
+    let f: mcontrol_api::service::ServiceForm = serde_json::from_str(&body).unwrap();
     assert!(
         !f.ok && f.message == "cam:8790 is not a configured service",
         "{}",
@@ -585,7 +584,7 @@ fn config_takes_services_as_host_and_port_and_refuses_a_bad_one() {
     .unwrap();
     assert_eq!(c.services.len(), 2);
     assert_eq!(
-        dcontroller::services::check(&c.services).unwrap(),
+        mcontrol::services::check(&c.services).unwrap(),
         vec!["cam2:8790", "cam3:80"]
     );
     for bad in [
@@ -611,12 +610,12 @@ async fn switches_without_the_section_are_off_and_list_nothing() {
     let d = web();
     let (s, body, _) = get(d.path(), "/api/switches?secs=300").await;
     assert_eq!(s, StatusCode::OK);
-    let r: dcontroller_api::switch::Switches = serde_json::from_str(&body).unwrap();
+    let r: mcontrol_api::switch::Switches = serde_json::from_str(&body).unwrap();
     assert!(!r.enabled && r.switches.is_empty());
     assert_eq!(r.secs, 300);
     let (s, body, _) = get(d.path(), "/api/switches/devices").await;
     assert_eq!(s, StatusCode::OK);
-    let n: dcontroller_api::switch::NetDevices = serde_json::from_str(&body).unwrap();
+    let n: mcontrol_api::switch::NetDevices = serde_json::from_str(&body).unwrap();
     assert!(n.devices.is_empty());
     assert_eq!(n.secs, 3600);
     // A port never read: empty buckets, no error.
@@ -626,7 +625,7 @@ async fn switches_without_the_section_are_off_and_list_nothing() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    let h: dcontroller_api::switch::PortHistory = serde_json::from_str(&body).unwrap();
+    let h: mcontrol_api::switch::PortHistory = serde_json::from_str(&body).unwrap();
     assert_eq!((h.switch.as_str(), h.port.as_str()), ("sw", "ether1"));
     assert!(h.in_bps.iter().all(Option::is_none));
 }
@@ -660,7 +659,7 @@ fn config_takes_a_switches_community_and_refuses_the_dante_leg() {
 }
 
 /// A POST as a process on the box sends it: no Access user.
-async fn post_local(shared: dcontroller::Shared, uri: &str, body: &str) -> String {
+async fn post_local(shared: mcontrol::Shared, uri: &str, body: &str) -> String {
     let dir = web();
     let res = app(dir.path(), shared)
         .oneshot(
@@ -678,7 +677,7 @@ async fn post_local(shared: dcontroller::Shared, uri: &str, body: &str) -> Strin
 
 #[tokio::test]
 async fn a_far_bridges_host_asks_only_from_the_box_and_for_a_configured_sender() {
-    type Reply = dcontroller_api::RenameReply<Vec<String>>;
+    type Reply = mcontrol_api::RenameReply<Vec<String>>;
     let dir = web();
     let json = "application/json";
     let plan = r#"{"sender":"nb","old":"nb-bridge","new":"nb-studio"}"#;
@@ -695,8 +694,8 @@ async fn a_far_bridges_host_asks_only_from_the_box_and_for_a_configured_sender()
     assert_eq!(r.message, "nb is not a configured far sender");
     // A configured sender with discovery off: the server cannot tell.
     let mut shared = off();
-    shared.far = std::sync::Arc::new(dcontroller::FarSetup {
-        bridges: vec![dcontroller::far::BridgeConfig {
+    shared.far = std::sync::Arc::new(mcontrol::FarSetup {
+        bridges: vec![mcontrol::far::BridgeConfig {
             sender: "nb".into(),
             sender_ip: "192.0.2.50".parse().unwrap(),
             stream: "100.64.0.1:4790".parse().unwrap(),
@@ -705,7 +704,7 @@ async fn a_far_bridges_host_asks_only_from_the_box_and_for_a_configured_sender()
             clock: None,
             dante_rate: None,
         }],
-        ..dcontroller::FarSetup::default()
+        ..mcontrol::FarSetup::default()
     });
     let r: Reply = serde_json::from_str(&post_local(shared, "/api/far/plan", plan).await).unwrap();
     assert!(!r.ok);
@@ -732,7 +731,7 @@ async fn a_reroute_of_a_rename_the_server_does_not_see_is_refused_and_logged() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let r: dcontroller_api::RenameReply<Vec<String>> = serde_json::from_slice(&text).unwrap();
+    let r: mcontrol_api::RenameReply<Vec<String>> = serde_json::from_slice(&text).unwrap();
     assert!(!r.ok);
     assert_eq!(
         r.message,
@@ -744,7 +743,7 @@ async fn a_reroute_of_a_rename_the_server_does_not_see_is_refused_and_logged() {
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let log: Vec<mcontrol_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
     let e = log
         .iter()
         .find(|e| e.kind == "rename" && e.what == "reroute")
@@ -767,8 +766,8 @@ async fn a_devices_map_setting_is_stored_answered_with_the_places_and_logged() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
-    assert_eq!(p.show_of("dsg"), dcontroller_api::MapShow::WhenOn);
+    let p: mcontrol_api::Places = serde_json::from_str(&text).unwrap();
+    assert_eq!(p.show_of("dsg"), mcontrol_api::MapShow::WhenOn);
     // The places' read carries it too: the page gets it with the places.
     let dir = web();
     let res = app(dir.path(), shared.clone())
@@ -776,8 +775,8 @@ async fn a_devices_map_setting_is_stored_answered_with_the_places_and_logged() {
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let p: dcontroller_api::Places = serde_json::from_slice(&text).unwrap();
-    assert_eq!(p.show_of("DSG"), dcontroller_api::MapShow::WhenOn);
+    let p: mcontrol_api::Places = serde_json::from_slice(&text).unwrap();
+    assert_eq!(p.show_of("DSG"), mcontrol_api::MapShow::WhenOn);
     // Back to always.
     let (status, text) = post_as_op(
         shared.clone(),
@@ -786,7 +785,7 @@ async fn a_devices_map_setting_is_stored_answered_with_the_places_and_logged() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    let p: mcontrol_api::Places = serde_json::from_str(&text).unwrap();
     assert!(p.shows.is_empty());
     // A name no device can have, or a word no setting has: refused.
     let (status, _) = post_as_op(
@@ -812,7 +811,7 @@ async fn a_devices_map_setting_is_stored_answered_with_the_places_and_logged() {
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let log: Vec<mcontrol_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
     let shows: Vec<_> = log
         .iter()
         .filter(|e| e.kind == "place" && e.what == "show")
@@ -859,7 +858,7 @@ async fn a_far_request_cloudflared_forwarded_is_refused_even_without_a_user() {
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let r: dcontroller_api::RenameReply<Vec<String>> = serde_json::from_slice(&text).unwrap();
+    let r: mcontrol_api::RenameReply<Vec<String>> = serde_json::from_slice(&text).unwrap();
     assert_eq!(r.message, "only a far bridge on this box asks this");
 }
 
@@ -881,7 +880,7 @@ async fn a_resend_switch_of_a_device_not_listed_is_refused_in_words_and_logged()
     // A refusal is an answer (the browser logs no error), never a 4xx.
     assert_eq!(res.status(), StatusCode::OK);
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let r: dcontroller_api::resend::ResendReply = serde_json::from_slice(&text).unwrap();
+    let r: mcontrol_api::resend::ResendReply = serde_json::from_slice(&text).unwrap();
     assert!(!r.ok);
     assert_eq!(
         r.message,
@@ -892,7 +891,7 @@ async fn a_resend_switch_of_a_device_not_listed_is_refused_in_words_and_logged()
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let log: Vec<mcontrol_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
     let e = log
         .iter()
         .find(|e| e.kind == "resend")
@@ -923,7 +922,7 @@ async fn a_resend_switch_of_a_device_not_listed_is_refused_in_words_and_logged()
     // The links and the history carry the resend parts (empty here).
     let (status, text, _) = get(dir.path(), "/api/links").await;
     assert_eq!(status, StatusCode::OK);
-    let l: dcontroller_api::Links = serde_json::from_str(&text).unwrap();
+    let l: mcontrol_api::Links = serde_json::from_str(&text).unwrap();
     assert!(l.resend.is_empty() && l.resend_devices.is_empty());
     let (status, text, _) = get(dir.path(), "/api/history/stream-obs").await;
     assert_eq!(status, StatusCode::OK);
@@ -945,9 +944,9 @@ async fn an_automated_browsers_uses_are_not_recorded() {
         async move { svc.oneshot(req).await.unwrap().status() }
     };
     let ev = r#"{"view":"map","control":"map-range","value":"1 h","kind":"click"}"#;
-    let used = |s: &dcontroller::Shared| {
+    let used = |s: &mcontrol::Shared| {
         s.history
-            .usage(dcontroller::history::unix_now(), None)
+            .usage(mcontrol::history::unix_now(), None)
             .unwrap()
     };
     assert_eq!(
@@ -993,7 +992,7 @@ async fn an_addressing_set_or_a_reboot_of_a_device_not_listed_is_refused_in_word
         r#"{"device":"amp","port":0,"addressing":{"mode":"static","ip":"10.77.7.10","netmask":"255.255.255.0","gateway":"10.77.7.1","dns":"10.77.7.1"}}"#,
     )
     .await;
-    let set: dcontroller_api::netcfg::NetReply = serde_json::from_str(&set).unwrap();
+    let set: mcontrol_api::netcfg::NetReply = serde_json::from_str(&set).unwrap();
     assert!(!set.ok);
     assert!(
         set.message
@@ -1010,7 +1009,7 @@ async fn an_addressing_set_or_a_reboot_of_a_device_not_listed_is_refused_in_word
     .await;
     assert!(bad.contains("the address is not an IPv4 address"), "{bad}");
     let reboot = post_local(shared.clone(), "/api/reboot", r#"{"device":"amp"}"#).await;
-    let reboot: dcontroller_api::netcfg::NetReply = serde_json::from_str(&reboot).unwrap();
+    let reboot: mcontrol_api::netcfg::NetReply = serde_json::from_str(&reboot).unwrap();
     assert!(!reboot.ok);
     assert!(
         reboot.message.ends_with("no reboot sent"),

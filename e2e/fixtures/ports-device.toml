@@ -2,7 +2,7 @@
 # it with examples/ports_device on the namespace's third address (it starts
 # redundant), then stops and forgets it. state_file is appended by the spec.
 name = "dc-e2e-ports"
-manufacturer = "dcontroller-e2e"
+manufacturer = "mcontrol-e2e"
 model = "ports-box"
 sample_rate = 48000
 encoding = 24

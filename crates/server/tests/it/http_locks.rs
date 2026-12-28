@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use dcontroller::history::{Store, unix_now};
-use dcontroller::{Config, Shared, app};
-use dcontroller_api as api;
 use http_body_util::BodyExt;
+use mcontrol::history::{Store, unix_now};
+use mcontrol::{Config, Shared, app};
+use mcontrol_api as api;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -313,7 +313,7 @@ async fn before_the_first_look_at_the_production_no_lock_is_free() {
     )
     .unwrap();
     let s = Shared {
-        alarms: Arc::new(dcontroller::alarms::Alarms::new(cfg.alarms, None)),
+        alarms: Arc::new(mcontrol::alarms::Alarms::new(cfg.alarms, None)),
         ..hall()
     };
     assert_eq!(read(&s).await.0, StatusCode::INTERNAL_SERVER_ERROR);

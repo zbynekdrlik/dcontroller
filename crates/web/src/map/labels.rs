@@ -303,7 +303,7 @@ mod tests {
     use super::super::testkit::{dev, sum};
     use super::super::{Show, Span, build, layout, svg, svg_with};
     use super::*;
-    use dcontroller_api::{Devices, Links};
+    use mcontrol_api::{Devices, Links};
 
     /// A label in the drawing.
     const LABEL: &str = r#" data-testid="map-label""#;

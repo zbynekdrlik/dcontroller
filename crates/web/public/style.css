@@ -1,4 +1,4 @@
-/* dcontroller: one design system for every page. Tokens first; components
+/* mcontrol: one design system for every page. Tokens first; components
    below use only the tokens. Dark by design (a control room). */
 :root {
   color-scheme: dark;

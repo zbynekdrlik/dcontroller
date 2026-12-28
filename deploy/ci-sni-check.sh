@@ -4,33 +4,33 @@ set -Eeuo pipefail
 # is installed as a systemd service (root via sudo, apt, network
 # namespaces). Not for a rig box: it installs and breaks things on purpose.
 #
-# [sni]: the box's SNI proxy (HAProxy, dcontroller-sni.service)
-# sends dcontroller's name to its [tls] proxied listener and every
+# [sni]: the box's SNI proxy (HAProxy, mcontrol-sni.service)
+# sends mcontrol's name to its [tls] proxied listener and every
 # other name (and none) to a stand-in for presenter: a second
-# dcontroller that reads PROXY v2 on 127.0.0.1:4443 and serves TLS
+# mcontrol that reads PROXY v2 on 127.0.0.1:4443 and serves TLS
 # for presenter.example.org. The LAN client is a network namespace
 # with its own address; both apps must name it from the header.
 # A failed check says where, with the proxy's and the server's state.
 on_error() {
   local status=$? line=$1
   echo "ci-sni-check: exit $status at line $line: $BASH_COMMAND" >&2
-  sudo systemctl status --no-pager dcontroller-sni.service >&2 || true
-  sudo journalctl -u dcontroller-sni.service -n 40 --no-pager >&2 || true
-  sudo journalctl -u dcontroller.service -n 20 --no-pager >&2 || true
+  sudo systemctl status --no-pager mcontrol-sni.service >&2 || true
+  sudo journalctl -u mcontrol-sni.service -n 40 --no-pager >&2 || true
+  sudo journalctl -u mcontrol.service -n 20 --no-pager >&2 || true
 }
 trap 'on_error $LINENO' ERR
 
-bundle=${1:?usage: ci-sni-check.sh <dcontroller-<version>.tar.gz>}
+bundle=${1:?usage: ci-sni-check.sh <mcontrol-<version>.tar.gz>}
 dir=$(mktemp -d)
 tar -xzf "$bundle" -C "$dir"
-rel=$(echo "$dir"/dcontroller-*)
-cfg=/etc/dcontroller/config.toml
+rel=$(echo "$dir"/mcontrol-*)
+cfg=/etc/mcontrol/config.toml
 had_haproxy=no
 if dpkg -s haproxy >/dev/null 2>&1; then had_haproxy=yes; fi
 # Without [sni] nothing of the proxy is installed or touched.
 sudo "$rel/install.sh"
-test ! -e /etc/dcontroller/sni.cfg
-test ! -e /etc/systemd/system/dcontroller-sni.service
+test ! -e /etc/mcontrol/sni.cfg
+test ! -e /etc/systemd/system/mcontrol-sni.service
 now=no
 if dpkg -s haproxy >/dev/null 2>&1; then now=yes; fi
 test "$now" = "$had_haproxy"
@@ -45,7 +45,7 @@ sudo ip netns exec lanns ip link set lan0p up
 sb=$(mktemp -d)
 cat > "$sb/config.toml" <<EOF
 bind = "127.0.0.1:8792"
-web_dir = "/opt/dcontroller/web"
+web_dir = "/opt/mcontrol/web"
 changes_log = "$sb/changes.jsonl"
 history_db = "$sb/history.db"
 
@@ -56,7 +56,7 @@ name = "presenter.example.org"
 store = "$sb/tls"
 token_file = "$sb/none.token"
 EOF
-( setsid /opt/dcontroller/dcontroller "$sb/config.toml" > "$sb/log" 2>&1 < /dev/null & )
+( setsid /opt/mcontrol/mcontrol "$sb/config.toml" > "$sb/log" 2>&1 < /dev/null & )
 
 sudo tee -a "$cfg" >/dev/null <<'EOF'
 
@@ -75,13 +75,13 @@ address = "127.0.0.1:2054"
 send_proxy_v2 = true
 EOF
 sudo "$rel/install.sh"
-systemctl is-active -q dcontroller-sni.service
-systemctl is-enabled -q dcontroller-sni.service
+systemctl is-active -q mcontrol-sni.service
+systemctl is-enabled -q mcontrol-sni.service
 if systemctl is-enabled -q haproxy.service; then echo "the distro's haproxy.service is enabled"; exit 1; fi
 if systemctl is-active -q haproxy.service; then echo "the distro's haproxy.service runs"; exit 1; fi
-sudo /opt/dcontroller/dcontroller --sni-config "$cfg" | sudo cmp - /etc/dcontroller/sni.cfg
-sudo /usr/sbin/haproxy -c -f /etc/dcontroller/sni.cfg
-left=$(sudo find /etc/dcontroller -maxdepth 1 -name '.sni.cfg.*')
+sudo /opt/mcontrol/mcontrol --sni-config "$cfg" | sudo cmp - /etc/mcontrol/sni.cfg
+sudo /usr/sbin/haproxy -c -f /etc/mcontrol/sni.cfg
+left=$(sudo find /etc/mcontrol -maxdepth 1 -name '.sni.cfg.*')
 if [ -n "$left" ]; then echo "a temporary sni.cfg is left: $left"; exit 1; fi
 for port in 2054 4443; do
   for _ in $(seq 1 40); do grep -q "127.0.0.1:$port " <<<"$(ss -ltn)" && break; sleep 0.5; done
@@ -103,7 +103,7 @@ for host in 10.96.7.2 127.0.0.1; do
   [[ "$(cert "$host" -servername presenter.example.org)" == *"CN = presenter.example.org"* ]]
   [[ "$(cert "$host" -noservername)" == *"CN = presenter.example.org"* ]]
 done
-# dcontroller's proxied port closes a client without the header.
+# mcontrol's proxied port closes a client without the header.
 if timeout 15 openssl s_client -connect 127.0.0.1:2054 -servername dcontroller.newlevel.media </dev/null 2>/dev/null | grep -q 'BEGIN CERTIFICATE'; then
   echo "the proxied listener served TLS without a PROXY header"; exit 1
 fi
@@ -120,7 +120,7 @@ grep -q 'ci-sni is not a configured far sender' <<<"$box"
 grep -q '"ok":false' <<<"$(lan dcontroller.newlevel.media /api/rename '{"device":"ci-sni-device","target":"device","name":"ci-sni-x"}')"
 logged=""
 for _ in $(seq 1 20); do
-  journal=$(sudo journalctl -u dcontroller.service --no-pager)
+  journal=$(sudo journalctl -u mcontrol.service --no-pager)
   logged=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$journal" | grep 'ci-sni-device' || true)
   [ -n "$logged" ] && break
   sleep 0.5
@@ -135,7 +135,7 @@ for want in 'sni=dcontroller.newlevel.media backend=dcontroller.newlevel.media c
             'sni=- backend=default client=10.96.7.9:' \
             'sni=dcontroller.newlevel.media backend=dcontroller.newlevel.media client=127.0.0.1:'; do
   for _ in $(seq 1 20); do
-    log=$(sudo journalctl -u dcontroller-sni.service --no-pager)
+    log=$(sudo journalctl -u mcontrol-sni.service --no-pager)
     grep -qF "$want" <<<"$log" && break
     sleep 0.5
   done
@@ -143,14 +143,14 @@ for want in 'sni=dcontroller.newlevel.media backend=dcontroller.newlevel.media c
 done
 
 # An unchanged proxy keeps running across an install.
-pid=$(systemctl show -p MainPID --value dcontroller-sni.service)
+pid=$(systemctl show -p MainPID --value mcontrol-sni.service)
 sudo "$rel/install.sh"
-test "$(systemctl show -p MainPID --value dcontroller-sni.service)" = "$pid"
+test "$(systemctl show -p MainPID --value mcontrol-sni.service)" = "$pid"
 
-# A config haproxy refuses changes nothing: not the proxy, not dcontroller.
-sudo cp /etc/dcontroller/sni.cfg "$dir/sni.cfg.keep"
+# A config haproxy refuses changes nothing: not the proxy, not mcontrol.
+sudo cp /etc/mcontrol/sni.cfg "$dir/sni.cfg.keep"
 bad="$dir/bad-sni" && cp -r "$rel" "$bad"
-cat > "$bad/dcontroller" <<'SH'
+cat > "$bad/mcontrol" <<'SH'
 #!/bin/sh
 case "$1" in
   --check-config) echo 127.0.0.1:8790 ;;
@@ -158,12 +158,12 @@ case "$1" in
   *) exit 3 ;;
 esac
 SH
-chmod +x "$bad/dcontroller"
+chmod +x "$bad/mcontrol"
 if sudo "$bad/install.sh"; then echo "a config haproxy refuses was installed"; exit 1; fi
-sudo cmp "$dir/sni.cfg.keep" /etc/dcontroller/sni.cfg
-cmp "$rel/dcontroller" /opt/dcontroller/dcontroller
-test "$(systemctl show -p MainPID --value dcontroller-sni.service)" = "$pid"
-left=$(sudo find /etc/dcontroller -maxdepth 1 -name '.sni.cfg.*')
+sudo cmp "$dir/sni.cfg.keep" /etc/mcontrol/sni.cfg
+cmp "$rel/mcontrol" /opt/mcontrol/mcontrol
+test "$(systemctl show -p MainPID --value mcontrol-sni.service)" = "$pid"
+left=$(sudo find /etc/mcontrol -maxdepth 1 -name '.sni.cfg.*')
 if [ -n "$left" ]; then echo "a temporary sni.cfg is left: $left"; exit 1; fi
 
 # A proxy that cannot bind gets its previous config back.
@@ -171,17 +171,17 @@ sudo cp "$cfg" "$dir/config.keep"
 sudo sed -i 's/^listen = \["10.96.7.2:443", "127.0.0.1:443"\]$/listen = ["10.96.8.2:443"]/' "$cfg"
 sudo grep -q '^listen = \["10.96.8.2:443"\]$' "$cfg"
 if sudo "$rel/install.sh"; then echo "a proxy that cannot bind was installed"; exit 1; fi
-sudo cmp "$dir/sni.cfg.keep" /etc/dcontroller/sni.cfg
-systemctl is-active -q dcontroller-sni.service
+sudo cmp "$dir/sni.cfg.keep" /etc/mcontrol/sni.cfg
+systemctl is-active -q mcontrol-sni.service
 [[ "$(cert 10.96.7.2 -servername dcontroller.newlevel.media)" == *"CN = dcontroller.newlevel.media"* ]]
 # A first proxy that cannot bind is stopped, disabled and removed.
-sudo systemctl disable --now dcontroller-sni.service
-sudo rm /etc/dcontroller/sni.cfg /etc/systemd/system/dcontroller-sni.service
+sudo systemctl disable --now mcontrol-sni.service
+sudo rm /etc/mcontrol/sni.cfg /etc/systemd/system/mcontrol-sni.service
 sudo systemctl daemon-reload
 if sudo "$rel/install.sh"; then echo "a first proxy that cannot bind was installed"; exit 1; fi
-test ! -e /etc/dcontroller/sni.cfg
-test ! -e /etc/systemd/system/dcontroller-sni.service
-if systemctl is-active -q dcontroller-sni.service; then echo "the failed first proxy runs"; exit 1; fi
+test ! -e /etc/mcontrol/sni.cfg
+test ! -e /etc/systemd/system/mcontrol-sni.service
+if systemctl is-active -q mcontrol-sni.service; then echo "the failed first proxy runs"; exit 1; fi
 # Back to the good config: the proxy runs again.
 sudo cp "$dir/config.keep" "$cfg"
 sudo "$rel/install.sh"

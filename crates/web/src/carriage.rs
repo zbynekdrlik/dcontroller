@@ -3,7 +3,7 @@
 //! still not carried after both devices were read again. Pure: the alarm on
 //! every page, the RX row's words and the counts the Map and the tiles show.
 
-use dcontroller_api::{Carriage, Devices, RxChannel};
+use mcontrol_api::{Carriage, Devices, RxChannel};
 
 /// Every flagged subscription, as (receiver, its check).
 pub fn flagged(d: &Devices) -> Vec<(&str, &Carriage)> {
@@ -64,7 +64,7 @@ pub fn on_link<'a>(to_checks: &'a [Carriage], from: &str) -> Vec<&'a Carriage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::{Device, Source};
+    use mcontrol_api::{Device, Source};
 
     fn check(rx: u16, state: &str, flagged: bool) -> Carriage {
         Carriage {

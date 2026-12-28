@@ -1,5 +1,5 @@
 //! Why an HTTP ask got no answer, in the words every reader keeps and the
-//! page judges ([`dcontroller_api::service::no_host`]): one wording, so a
+//! page judges ([`mcontrol_api::service::no_host`]): one wording, so a
 //! switched-off PC reads the same whoever asks (#345). And how long an ask
 //! waits for it ([`agent`]).
 
@@ -71,7 +71,7 @@ mod tests {
         // Connected, and no answer comes.
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let silent = said(&format!("http://{}/", l.local_addr().unwrap()));
-        assert!(!dcontroller_api::service::no_host(&silent), "{silent}");
+        assert!(!mcontrol_api::service::no_host(&silent), "{silent}");
     }
 
     #[test]
@@ -84,7 +84,7 @@ mod tests {
             panic!("{t:?}");
         };
         let said = words(&t);
-        assert!(dcontroller_api::service::no_host(&said), "{said}");
+        assert!(mcontrol_api::service::no_host(&said), "{said}");
     }
 
     /// The video reader's client stood 30 s an ask in the trial of

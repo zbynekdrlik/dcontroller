@@ -582,70 +582,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
-name = "dcontroller"
-version = "1.19.0"
-dependencies = [
- "anyhow",
- "axum",
- "axum-server",
- "buildver",
- "bytes",
- "csnmp",
- "dcontroller-api",
- "dlink",
- "dstack",
- "dstack-far",
- "hickory-resolver",
- "http-body-util",
- "hyper-util",
- "if-addrs 0.15.0",
- "ppp",
- "rcgen",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "time",
- "tokio",
- "tokio-rustls",
- "toml 0.9.12+spec-1.1.0",
- "tower",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "tungstenite",
- "ureq",
- "wstack-https",
- "x509-parser",
-]
-
-[[package]]
-name = "dcontroller-api"
-version = "1.19.0"
-dependencies = [
- "serde",
- "serde_json",
- "time",
-]
-
-[[package]]
-name = "dcontroller-web"
-version = "1.19.0"
-dependencies = [
- "buildver",
- "console_error_panic_hook",
- "dcontroller-api",
- "gloo-net",
- "js-sys",
- "leptos",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "der-parser"
 version = "10.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1838,6 +1774,70 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "mcontrol"
+version = "1.19.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "axum-server",
+ "buildver",
+ "bytes",
+ "csnmp",
+ "dlink",
+ "dstack",
+ "dstack-far",
+ "hickory-resolver",
+ "http-body-util",
+ "hyper-util",
+ "if-addrs 0.15.0",
+ "mcontrol-api",
+ "ppp",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "toml 0.9.12+spec-1.1.0",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "tungstenite",
+ "ureq",
+ "wstack-https",
+ "x509-parser",
+]
+
+[[package]]
+name = "mcontrol-api"
+version = "1.19.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "time",
+]
+
+[[package]]
+name = "mcontrol-web"
+version = "1.19.0"
+dependencies = [
+ "buildver",
+ "console_error_panic_hook",
+ "gloo-net",
+ "js-sys",
+ "leptos",
+ "mcontrol-api",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
+]
 
 [[package]]
 name = "mdns-sd"

@@ -4,7 +4,7 @@
 
 use super::super::*;
 use crate::mappage::MapCtl;
-use dcontroller_api::Links;
+use mcontrol_api::Links;
 
 /// What kind of connection a chip speaks of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -97,10 +97,7 @@ pub(crate) fn leg_of(
     m: MapCtl,
     service: &str,
     id: &str,
-) -> Option<(
-    dcontroller_api::service::Service,
-    dcontroller_api::service::Link,
-)> {
+) -> Option<(mcontrol_api::service::Service, mcontrol_api::service::Link)> {
     m.services.with(|s| {
         let s = s
             .as_ref()?
@@ -114,7 +111,7 @@ pub(crate) fn leg_of(
 }
 
 /// A video connection's words: what it carries and who reports it.
-pub(crate) fn video_of(m: MapCtl, id: &str) -> Option<dcontroller_api::VideoConn> {
+pub(crate) fn video_of(m: MapCtl, id: &str) -> Option<mcontrol_api::VideoConn> {
     m.video.with(|v| {
         v.as_ref()
             .and_then(|r| r.as_ref().ok())
@@ -161,7 +158,7 @@ pub(crate) struct Row {
     title: String,
     lost: Option<String>,
     chip: (&'static str, String),
-    sum: Option<dcontroller_api::LinkSummary>,
+    sum: Option<mcontrol_api::LinkSummary>,
     /// A bridge's own way: no packet history, its underruns as the loss.
     bridge: bool,
 }
@@ -334,7 +331,7 @@ mod tests {
         use crate::map::testkit::{dev, sum};
         // The desk's three connections: `late` of the hour on each line.
         let said = |a: u64, b: u64, accepted: bool| {
-            let mut links = dcontroller_api::Links {
+            let mut links = mcontrol_api::Links {
                 links: vec![
                     sum("mics", "desk", 1000, 400, a, a),
                     sum("player", "desk", 1000, 400, b, b),
@@ -343,7 +340,7 @@ mod tests {
                 ..Default::default()
             };
             links.links[1].late_accepted = accepted;
-            let net = dcontroller_api::Devices {
+            let net = mcontrol_api::Devices {
                 devices: vec![
                     dev("desk", 0, &[Some("mics"), Some("player"), Some("stage")]),
                     dev("mics", 1, &[]),
@@ -390,11 +387,11 @@ mod tests {
         use crate::map::testkit::{dev, sum};
         let mut s = sum("desk", "amp", 1000, 400, late, late);
         s.late_accepted = true;
-        let links = dcontroller_api::Links {
+        let links = mcontrol_api::Links {
             links: vec![s],
             ..Default::default()
         };
-        let net = dcontroller_api::Devices {
+        let net = mcontrol_api::Devices {
             devices: vec![dev("amp", 0, &[Some("desk")]), dev("desk", 1, &[])],
             ..Default::default()
         };

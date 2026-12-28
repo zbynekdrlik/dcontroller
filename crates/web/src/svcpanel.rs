@@ -10,9 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dcontroller_api::service::{self as svc, Changed, ServiceForm, ServiceSave, ServiceSaved};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::service::{self as svc, Changed, ServiceForm, ServiceSave, ServiceSaved};
 use serde_json::Value;
 
 use crate::mappage::MapCtl;
@@ -324,7 +324,7 @@ fn legs(
     s: &svc::Service,
     chosen: Option<&str>,
     only: bool,
-    video: Option<&dcontroller_api::VideoReport>,
+    video: Option<&mcontrol_api::VideoReport>,
     services: &[svc::Service],
 ) -> Option<impl IntoView + use<>> {
     let all: Vec<svc::Link> = s

@@ -4,18 +4,18 @@
 //! off, or given back to its weekday; each change is confirmed, logged by
 //! the server in Changes, and told to every project of the rig by the
 //! rig's event watch. What a day has is worked out in
-//! `dcontroller_api::events`, on the server.
+//! `mcontrol_api::events`, on the server.
 //!
 //! The state is [`EvCtl`] (a context), read every [`POLL`] while the page
 //! shows; the page is mounted outside the device poll, and the editor keeps
 //! its own draft, so a read never takes away what is being typed.
 
-use dcontroller_api::{
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use mcontrol_api::{
     Event, EventDay, EventSet, EventSlot, EventTimes, Events, date_of, event_words, slot_events,
     weekday_words,
 };
-use leptos::prelude::*;
-use leptos::task::spawn_local;
 
 use crate::pages;
 
@@ -457,7 +457,7 @@ fn Editor(on_dates: bool) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::events_at;
+    use mcontrol_api::events_at;
 
     fn eight() -> EventTimes {
         EventTimes {

@@ -2,7 +2,7 @@
 //! box, row or line (#294).
 
 use super::*;
-use dcontroller_api::ReadyRead;
+use mcontrol_api::ReadyRead;
 
 fn item(name: &str, state: ReadyState, why: &str, kind: ReadKind, target: &str) -> ReadyItem {
     ReadyItem {

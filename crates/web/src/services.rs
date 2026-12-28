@@ -3,8 +3,8 @@
 //! the Map has one; a line per leg its status reports (#198), from its box
 //! to what the leg reaches. Pure, so it is tested on the host.
 
-use dcontroller_api::service::{Lamp, Link, MACHINE_APP, Service, programs};
-use dcontroller_api::{Devices, VideoReport};
+use mcontrol_api::service::{Lamp, Link, MACHINE_APP, Service, programs};
+use mcontrol_api::{Devices, VideoReport};
 
 use crate::map::{self, Edge, Graph, LegLine, Node, NodeKind, Sel, State};
 
@@ -390,10 +390,10 @@ pub fn drawn(video: Option<&VideoReport>, services: &[Service], s: &Service, l: 
     let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     if s.app
         .as_deref()
-        .is_some_and(|a| is(a, dcontroller_api::VSWITCHER))
+        .is_some_and(|a| is(a, mcontrol_api::VSWITCHER))
         && v.nodes.iter().any(|n| {
             s.machine.as_ref().is_some_and(|m| is(&m.name, &n.name))
-                && n.cuts() != Some(dcontroller_api::VSWITCHER)
+                && n.cuts() != Some(mcontrol_api::VSWITCHER)
         })
     {
         return Drawn::Nothing;
@@ -406,7 +406,7 @@ pub fn drawn(video: Option<&VideoReport>, services: &[Service], s: &Service, l: 
     let port =
         s.id.rsplit_once(':')
             .and_then(|(_, p)| p.parse::<u16>().ok());
-    let at_host: Vec<&dcontroller_api::VideoNode> = v
+    let at_host: Vec<&mcontrol_api::VideoNode> = v
         .nodes
         .iter()
         .filter(|n| {
@@ -576,7 +576,7 @@ fn on_node(n: &mut Node, s: &Service) {
 /// all the boxes a leg may reach are there. A service that is the program
 /// of a video node with a box of its own (#259, `service::programs`: an
 /// OBS's) gets none: what it says is on the node's box (`Node.program`),
-/// the same rule as the machines' parts (`dcontroller_api::machines`).
+/// the same rule as the machines' parts (`mcontrol_api::machines`).
 pub fn with_services(
     g: &mut Graph,
     services: &[Service],
@@ -663,7 +663,7 @@ fn of_the_pc(s: &Service, words: &str) -> String {
 mod tests {
     use super::*;
     use crate::map::{self, Sel};
-    use dcontroller_api::Device;
+    use mcontrol_api::Device;
 
     fn svc(id: &str, health: &str) -> Service {
         Service {
@@ -830,7 +830,7 @@ mod tests {
     fn vcapture(id: &str, machine: Option<&str>, links: serde_json::Value) -> Service {
         let mut s = svc(id, "ok");
         s.app = Some("vcapture".into());
-        s.machine = machine.map(|m| dcontroller_api::service::ServiceMachine {
+        s.machine = machine.map(|m| mcontrol_api::service::ServiceMachine {
             name: m.into(),
             addresses: vec![id.rsplit_once(':').unwrap().0.into()],
         });
@@ -850,8 +850,8 @@ mod tests {
 
     /// The strih's receive records (#289): cam2 by NDI (listed first) and
     /// by JPEG XS, cam3 by JPEG XS, cam4 by JPEG XS with no figure yet.
-    fn strih_video() -> dcontroller_api::VideoReport {
-        use dcontroller_api::{VideoConn, VideoNode, VideoReport};
+    fn strih_video() -> mcontrol_api::VideoReport {
+        use mcontrol_api::{VideoConn, VideoNode, VideoReport};
         let node = |name: &str, kind: &str| VideoNode {
             name: name.into(),
             kind: kind.into(),
@@ -887,7 +887,7 @@ mod tests {
     }
 
     /// The graph as the page builds it: video lines, then the services.
-    fn video_rig(v: &dcontroller_api::VideoReport, services: &[Service]) -> Graph {
+    fn video_rig(v: &mcontrol_api::VideoReport, services: &[Service]) -> Graph {
         let d = Devices::default();
         let mut g = map::build(&d, None, map::Span::default());
         map::with_video(&mut g, v, map::Span::H1);
@@ -960,7 +960,7 @@ mod tests {
         };
         let mut s = svc("10.77.9.22:8780", "ok");
         s.app = Some("vswitcher".into());
-        s.machine = Some(dcontroller_api::service::ServiceMachine {
+        s.machine = Some(mcontrol_api::service::ServiceMachine {
             name: "strih-snv".into(),
             addresses: vec![],
         });
@@ -972,7 +972,7 @@ mod tests {
         let mut v = strih_video();
         v.nodes[4].kind = "vswitcher".into();
         const PGM: &str = "jxs:stream-snv:JXS PGM src";
-        v.connections.push(dcontroller_api::VideoConn {
+        v.connections.push(mcontrol_api::VideoConn {
             id: PGM.into(),
             node: "stream-snv".into(),
             sink: "stream-snv".into(),
@@ -980,7 +980,7 @@ mod tests {
             kind: "jxs".into(),
             direction: "in".into(),
             latency_ms: Some(893.0),
-            ..dcontroller_api::VideoConn::default()
+            ..mcontrol_api::VideoConn::default()
         });
         let g = video_rig(&v, std::slice::from_ref(&s));
         assert_eq!(legs_of(&g, "10.77.9.22:8780"), 0, "no second line");
@@ -1017,7 +1017,7 @@ mod tests {
         let on = |id: &str, app: &str, pc: &str, links: serde_json::Value| {
             let mut s = svc(id, "ok");
             s.app = Some(app.into());
-            s.machine = Some(dcontroller_api::service::ServiceMachine {
+            s.machine = Some(mcontrol_api::service::ServiceMachine {
                 name: pc.into(),
                 addresses: vec![],
             });
@@ -1499,14 +1499,14 @@ mod tests {
             svc("presenter-snv.lan:80", "ok"),
             svc("10.0.9.26:8940", "ok"),
         ];
-        let page = |on: &str, url: &str, local: &str| dcontroller_api::Page {
+        let page = |on: &str, url: &str, local: &str| mcontrol_api::Page {
             on: on.into(),
             url: url.into(),
             local: vec![local.into()],
-            ..dcontroller_api::Page::default()
+            ..mcontrol_api::Page::default()
         };
         let (mut g, d) = graph();
-        g.sites = map::address::sites(&dcontroller_api::Addresses {
+        g.sites = map::address::sites(&mcontrol_api::Addresses {
             pages: vec![
                 // Its Dante device has the page too: the line is the service's.
                 page(
@@ -1721,7 +1721,7 @@ mod tests {
     /// the stage displays; red when an event needs it).
     #[test]
     fn a_wall_not_connected_is_grey_until_an_event_needs_it() {
-        use dcontroller_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
+        use mcontrol_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
         let wall = |health: &str| {
             let mut s = presenter();
             s.status["walls"] = serde_json::json!({
@@ -1794,7 +1794,7 @@ mod tests {
         ]);
         let on = |id: &str, name: &str, app: &str| Service {
             app: Some(app.into()),
-            machine: Some(dcontroller_api::service::ServiceMachine {
+            machine: Some(mcontrol_api::service::ServiceMachine {
                 name: name.into(),
                 addresses: vec![id.rsplit_once(':').unwrap().0.into()],
             }),
@@ -1839,7 +1839,7 @@ mod tests {
     /// The event needs that TV: then it is red, on its own box.
     #[test]
     fn an_event_makes_red_the_stage_tv_it_names() {
-        use dcontroller_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
+        use mcontrol_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
         let (mut g, d) = graph();
         with_services(&mut g, &[presenter()], &d, None);
         let set = |due| Readiness {

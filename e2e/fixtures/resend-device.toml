@@ -5,7 +5,7 @@
 # loses packets to it (netem) and switches its link off and on,
 # then stops and forgets it. state_file is appended by the spec.
 name = "dc-e2e-resend"
-manufacturer = "dcontroller-e2e"
+manufacturer = "mcontrol-e2e"
 model = "resend-box"
 sample_rate = 48000
 encoding = 24

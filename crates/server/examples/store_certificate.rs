@@ -16,7 +16,7 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("usage: store_certificate <store> <ca.pem> <name> [<older name>...]");
     };
     let ca = test_ca::TestCa::new();
-    let now = dcontroller::tls::now_secs();
+    let now = mcontrol::tls::now_secs();
     let first = wstack_https::Store::new(Path::new(store));
     for (i, name) in names.iter().enumerate() {
         let (chain, key) = ca.leaf(&[name], now - DAY, now + 90 * DAY);

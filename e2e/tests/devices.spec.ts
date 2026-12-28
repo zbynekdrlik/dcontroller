@@ -19,7 +19,7 @@ test.describe("devices", () => {
     await page.goto("/#map/devices");
     const row = page.locator(`[data-testid="map-device-row"][data-name="${DEVICE}"]`);
     await expect(row).toContainText("4 TX · 4 RX", { timeout: 30_000 });
-    // Found in discovery's first sweep: it was there when dcontroller started.
+    // Found in discovery's first sweep: it was there when mcontrol started.
     await expect(row).toContainText(/there at start \(/);
     const api = await page.evaluate(() => fetch("/api/devices").then((r) => r.json()));
     type D = { name: string; seen_at: number };
@@ -81,7 +81,7 @@ test.describe("devices", () => {
     });
     // Its product info (UDP 8700) and encoding (TX channels) come from the same config.
     expect(dev.info).toMatchObject({
-      manufacturer: "dcontroller-e2e",
+      manufacturer: "mcontrol-e2e",
       model: "test-box",
       encoding_bits: 24,
     });
@@ -91,7 +91,7 @@ test.describe("devices", () => {
     await expect(row("Sample rate")).toHaveText("48000 Hz");
     await expect(row("Encoding")).toHaveText("PCM 24 bit");
     await expect(row("Latency, active")).toHaveText("10.00 ms");
-    await expect(row("Manufacturer")).toHaveText("dcontroller-e2e");
+    await expect(row("Manufacturer")).toHaveText("mcontrol-e2e");
     await expect(row("Model")).toHaveText("test-box");
     // Each version the device reports is shown as the server read it.
     for (const [key, name] of [

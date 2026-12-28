@@ -11,7 +11,7 @@
 //! whose status names `set_number` (strih-tally) also takes a tally light's
 //! number over its WebSocket (`tally.rs`, #246).
 //!
-//! dcontroller judges nothing: a service's health is its own `health`.
+//! mcontrol judges nothing: a service's health is its own `health`.
 //! A refusal (412 stale, 400 a field) reaches the page in the service's own
 //! words as `ok: false`, never as an HTTP error the browser would log.
 
@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use dcontroller_api as api;
-use dcontroller_api::service as svc;
+use mcontrol_api as api;
+use mcontrol_api::service as svc;
 use serde::Deserialize;
 use serde_json::Value;
 use tracing::{debug, info, warn};
@@ -66,7 +66,7 @@ pub struct Entry {
     pub address: String,
     /// The file holding the bearer token its `PUT /api/state` sends
     /// (#260, contract v2 §5): an absolute path, a file others may not
-    /// read (`root:dcontroller 0640`), from the secret store. Read at each
+    /// read (`root:mcontrol 0640`), from the secret store. Read at each
     /// switch; never logged, never sent to the browser. The services a
     /// machine service lists send the token of the entry they were found
     /// through (one rig token).
@@ -386,9 +386,9 @@ impl Slot {
 }
 
 /// What every request to a service says it comes from (vdisplay logs it
-/// with each PUT): `dcontroller/<version>`.
+/// with each PUT): `mcontrol/<version>`.
 pub fn user_agent() -> String {
-    format!("dcontroller/{}", env!("CARGO_PKG_VERSION"))
+    format!("mcontrol/{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// The services, their newest reads, and the locks that run each one's

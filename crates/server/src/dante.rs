@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dcontroller_api as api;
 use dstack::arc::client::{Exchange, REPLY_TIMEOUT, ReadError, Udp, read_directory};
 use dstack::arc::control::{self, Call};
 use dstack::arc::flows::{Flows, ListForm};
@@ -21,6 +20,7 @@ use dstack::discover::{Change, Device, Discovery};
 use dstack::info::client::{
     self as info_client, Board, ClockStatus, NetInterface, Product, SampleRate,
 };
+use mcontrol_api as api;
 use tracing::{debug, info, warn};
 
 use crate::{carriage, samename};
@@ -77,7 +77,7 @@ struct Entry {
     error: Option<String>,
     /// When the next read is due; `None` = now.
     due: Option<Instant>,
-    /// When dcontroller itself last changed the device: a read begun
+    /// When mcontrol itself last changed the device: a read begun
     /// before that is dropped (it would log our change back as foreign).
     own_at: Option<Instant>,
     /// RX channels whose subscription stopped receiving (logged), so its
@@ -98,7 +98,7 @@ struct Entry {
     watch_until: Option<Instant>,
 }
 
-pub use dcontroller_api::OUTSIDE;
+pub use mcontrol_api::OUTSIDE;
 
 /// The changes-log kind of a subscription that stopped or started
 /// receiving again.
@@ -425,7 +425,7 @@ impl State {
         self.alive = Some(Instant::now());
     }
 
-    /// Marks that dcontroller itself is changing `device` now: a read begun
+    /// Marks that mcontrol itself is changing `device` now: a read begun
     /// before this is dropped, so our change is never logged back as one
     /// made outside.
     pub fn own_change(&mut self, device: &Device) {
@@ -1714,7 +1714,7 @@ mod tests {
             now,
             1,
         );
-        // dcontroller's own change re-reads the device: the stop is kept...
+        // mcontrol's own change re-reads the device: the stop is kept...
         s.record(
             &d,
             Ok(at(rxs("pending", "Unresolved", Some("mics")))),
@@ -1995,7 +1995,7 @@ mod tests {
     }
 
     #[test]
-    fn changes_between_two_reads_are_named_as_made_outside_dcontroller() {
+    fn changes_between_two_reads_are_named_as_made_outside_mcontrol() {
         let before = chans(
             &["Mix L", "Mix R"],
             vec![rx(1, "Vox", Some(("Mix L", "desk"))), rx(2, "Gtr", None)],

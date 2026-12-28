@@ -4,9 +4,9 @@
 //! it shows (#224): a read that changes the device list reads the changes
 //! again in place, so its filter, rows shown and scroll hold.
 
-use dcontroller_api::{ChangeEntry, Source, chan};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::{ChangeEntry, Source, chan};
 
 use crate::{ChangesOnly, Ctl, changes, map, pages, source_text};
 
@@ -150,7 +150,7 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
 /// How often each view and thing was opened (#142): what the design
 /// should serve first.
 #[component]
-fn UsageTable(usage: RwSignal<Option<Result<dcontroller_api::Usage, String>>>) -> impl IntoView {
+fn UsageTable(usage: RwSignal<Option<Result<mcontrol_api::Usage, String>>>) -> impl IntoView {
     move || {
         match usage.get() {
         None => view! { <p class="status">"Reading…"</p> }.into_any(),
@@ -344,7 +344,7 @@ pub fn ChangeLog() -> impl IntoView {
     // 0: everything, 1: changes made, 2: what devices did, 3: what is
     // opened in the app (#142).
     let filter = RwSignal::new(0u8);
-    let usage = RwSignal::new(None::<Result<dcontroller_api::Usage, String>>);
+    let usage = RwSignal::new(None::<Result<mcontrol_api::Usage, String>>);
     Effect::new(move |_| {
         if filter.get() == 3 {
             spawn_local(async move { usage.set(Some(pages::get_json("/api/usage").await)) });

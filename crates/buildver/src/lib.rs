@@ -1,4 +1,4 @@
-//! The one version string of a dcontroller build, computed at build time from
+//! The one version string of a mcontrol build, computed at build time from
 //! git so the server's `/api/version` and the dashboard label never drift.
 //!
 //! Format: `v<pkg>` on a commit tagged `v<pkg>`, else `v<pkg>-dev.<n>`, where

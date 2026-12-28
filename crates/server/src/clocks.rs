@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use dcontroller_api as api;
 use dstack::info::ClockFigures;
 use dstack::info::client;
 use dstack::info::clock_figures::{TimeSource, poll_code, waiting_code};
+use mcontrol_api as api;
 use tracing::{info, warn};
 
 use crate::dante::Shared;

@@ -228,7 +228,7 @@ fn a_start_is_refused_for_an_unknown_sender_or_a_taken_name() {
 fn the_control_command_names_the_unit_and_says_how_it_went() {
     assert_eq!(
         command(&default_control(), "restart", "nb"),
-        ["systemctl", "restart", "dcontroller-far@nb.service"]
+        ["systemctl", "restart", "mcontrol-far@nb.service"]
     );
     let ok = ["true".to_owned()];
     let (reply, entry) = act(

@@ -17,8 +17,8 @@
 //! read inside it, and a change where the config lacks it fills the item
 //! from the schema first ([`put`]).
 
-use dcontroller_api::service as svc;
-use dcontroller_api::service::schema::{hidden, members, one_value, text, types, unnull};
+use mcontrol_api::service as svc;
+use mcontrol_api::service::schema::{hidden, members, one_value, text, types, unnull};
 use serde_json::Value;
 
 pub mod groups;

@@ -1,11 +1,11 @@
-//! An RX label renamed through dcontroller (#164): a saved scene keeps each
+//! An RX label renamed through mcontrol (#164): a saved scene keeps each
 //! receiver channel's label (`SceneRow.rx_label`), which the scene's
 //! preview compares with the live one ("the channel is labelled … now")
 //! and #251's rename evidence reads. So a rename's label, as the device
 //! reads it back, goes into every row of that channel, all or nothing, and
 //! is logged. Nothing subscribes by an RX label: the rows' sources stay.
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use rusqlite::params;
 use tracing::{info, warn};
 

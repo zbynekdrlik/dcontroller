@@ -6,7 +6,7 @@
 //! the rig runs pinned builds, and a release turned every one of them
 //! amber (owner, 17.12.2026). Pure.
 
-use dcontroller_api::Device;
+use mcontrol_api::Device;
 
 /// A device's dstack version and, when it is not the pinned one, the words
 /// its box says: `dstack 0.6.280, pinned 0.6.298`.
@@ -25,7 +25,7 @@ pub fn of(dev: &Device) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::Devices;
+    use mcontrol_api::Devices;
 
     fn dev(name: &str, v: Option<&str>, pin: Option<&str>) -> Device {
         Device {

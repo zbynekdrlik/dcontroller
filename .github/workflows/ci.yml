@@ -61,7 +61,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo clippy -p dcontroller-web --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy -p mcontrol-web --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --workspace
 
   e2e:
@@ -120,7 +120,7 @@ jobs:
         working-directory: crates/web
         run: trunk build
       - name: Build server
-        run: cargo build -p dcontroller -p dstack --bin dcontroller --bin dstack-dev --example arc_rename --example arc_subscribe --example bridge_device --example far_send --example ports_device --example store_certificate
+        run: cargo build -p mcontrol -p dstack --bin mcontrol --bin dstack-dev --example arc_rename --example arc_subscribe --example bridge_device --example far_send --example ports_device --example store_certificate
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -146,6 +146,9 @@ jobs:
         run: ./isolated.sh npx playwright test --shard=${{ matrix.shard }}/5
 
   package:
+    permissions:
+      contents: read
+      actions: read   # the older release's bundle, for the move (#197)
     # The rig boxes' release (Ubuntu 24.04: its glibc, its HAProxy 2.8 for
     # the SNI proxy, #247); ubuntu-latest is 26.04 with HAProxy 3.2.
     runs-on: ubuntu-24.04
@@ -211,17 +214,27 @@ jobs:
           path=$(deploy/package.sh)
           test -f "$path"
           echo "path=$path" >> "$GITHUB_OUTPUT"
+      # Before anything of ours is on the runner. Goes with deploy/move-in.sh
+      # once both venues' boxes are moved: the run's artifact is kept 90 days.
+      - name: An install under the older name moves to the new one, or back whole (#197)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          gh run download 52400273923 -R "$GITHUB_REPOSITORY" -n dcontroller-bundle -D "$dir"   # main, v1.19.0
+          deploy/ci-move-check.sh "$dir/dcontroller-1.19.0.tar.gz" "${{ steps.bundle.outputs.path }}"
       - name: Install the bundle as a systemd service and check it
         run: |
           set -euo pipefail
           dir=$(mktemp -d)
           tar -xzf "${{ steps.bundle.outputs.path }}" -C "$dir"
-          rel=$(echo "$dir"/dcontroller-*)
+          rel=$(echo "$dir"/mcontrol-*)
           url=http://127.0.0.1:8790
           sudo DC_BIND=127.0.0.1:8790 DC_IFACE=lo "$rel/install.sh"
           ver=$(curl -fsS "$url/api/version")
           echo "served: $ver"
-          test "$(sudo stat -c %U:%a /var/lib/dcontroller)" = dcontroller:750   # changes log dir
+          test "$(sudo stat -c %U:%a /var/lib/mcontrol)" = mcontrol:750   # changes log dir
           [[ "$ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?\ \([0-9a-f]{7}\)$ ]]
           # A build of main is a release: its version has no -dev suffix.
           if [ "${{ github.event_name }}" = push ] && [ "${{ github.ref }}" = refs/heads/main ]; then
@@ -229,18 +242,18 @@ jobs:
           fi
           curl -fsS -o "$dir/index.html" "$url/"
           grep -q 'manifest.webmanifest' "$dir/index.html"
-          pid=$(systemctl show -p MainPID --value dcontroller)
-          test "$(stat -c %U "/proc/$pid")" = dcontroller
-          test "$(sudo stat -c '%a %U %G' /etc/dcontroller/config.toml)" = "640 root dcontroller"
-          cfg_sum=$(sudo sha256sum /etc/dcontroller/config.toml)
+          pid=$(systemctl show -p MainPID --value mcontrol)
+          test "$(stat -c %U "/proc/$pid")" = mcontrol
+          test "$(sudo stat -c '%a %U %G' /etc/mcontrol/config.toml)" = "640 root mcontrol"
+          cfg_sum=$(sudo sha256sum /etc/mcontrol/config.toml)
 
           # Update path: keeps the config, really restarts, still serves.
           sudo "$rel/install.sh"
           test "$(curl -fsS "$url/api/version")" = "$ver"
-          test "$(systemctl show -p MainPID --value dcontroller)" != "$pid"
-          test "$(sudo sha256sum /etc/dcontroller/config.toml)" = "$cfg_sum"
+          test "$(systemctl show -p MainPID --value mcontrol)" != "$pid"
+          test "$(sudo sha256sum /etc/mcontrol/config.toml)" = "$cfg_sum"
           # A good install leaves no rollback copy behind (dstack#321, #91).
-          for old in /opt/dcontroller/dcontroller.old /opt/dcontroller/web.old /etc/systemd/system/dcontroller.service.old; do
+          for old in /opt/mcontrol/mcontrol.old /opt/mcontrol/web.old /etc/systemd/system/mcontrol.service.old; do
             if sudo test -e "$old"; then echo "left behind: $old"; exit 1; fi
           done
 
@@ -248,35 +261,35 @@ jobs:
           bad="$dir/bad-bin" && cp -r "$rel" "$bad"
           # It answers the installer's config questions as the real one (no
           # [sni]: no proxy config) and serves nothing.
-          printf '#!/bin/sh\n[ "$1" = --check-config ] && { echo 127.0.0.1:8790; exit 0; }\n[ "$1" = --sni-config ] && exit 0\nexit 3\n' > "$bad/dcontroller"
-          chmod +x "$bad/dcontroller"
+          printf '#!/bin/sh\n[ "$1" = --check-config ] && { echo 127.0.0.1:8790; exit 0; }\n[ "$1" = --sni-config ] && exit 0\nexit 3\n' > "$bad/mcontrol"
+          chmod +x "$bad/mcontrol"
           if sudo "$bad/install.sh"; then echo "broken binary installed"; exit 1; fi
           test "$(curl -fsS "$url/api/version")" = "$ver"
-          cmp "$rel/dcontroller" /opt/dcontroller/dcontroller
-          diff -r "$rel/web" /opt/dcontroller/web
+          cmp "$rel/mcontrol" /opt/mcontrol/mcontrol
+          diff -r "$rel/web" /opt/mcontrol/web
 
           # Rollback 2: a unit that cannot start the service.
           bad="$dir/bad-unit" && cp -r "$rel" "$bad"
-          sed -i 's|^ExecStart=.*|ExecStart=/nonexistent/dcontroller|' "$bad/dcontroller.service"
+          sed -i 's|^ExecStart=.*|ExecStart=/nonexistent/mcontrol|' "$bad/mcontrol.service"
           if sudo "$bad/install.sh"; then echo "broken unit installed"; exit 1; fi
           test "$(curl -fsS "$url/api/version")" = "$ver"
-          cmp "$rel/dcontroller.service" /etc/systemd/system/dcontroller.service
+          cmp "$rel/mcontrol.service" /etc/systemd/system/mcontrol.service
 
           # A config the new version refuses is never trusted.
-          sudo cp /etc/dcontroller/config.toml "$dir/config.keep"
-          echo 'typo = 1' | sudo tee -a /etc/dcontroller/config.toml >/dev/null
+          sudo cp /etc/mcontrol/config.toml "$dir/config.keep"
+          echo 'typo = 1' | sudo tee -a /etc/mcontrol/config.toml >/dev/null
           if sudo "$rel/install.sh"; then echo "refused config accepted"; exit 1; fi
-          sudo cp "$dir/config.keep" /etc/dcontroller/config.toml
+          sudo cp "$dir/config.keep" /etc/mcontrol/config.toml
 
           # Failed first install leaves nothing behind.
-          sudo systemctl disable --now dcontroller.service
-          sudo rm -rf /opt/dcontroller /etc/dcontroller /etc/systemd/system/dcontroller.service
+          sudo systemctl disable --now mcontrol.service
+          sudo rm -rf /opt/mcontrol /etc/mcontrol /etc/systemd/system/mcontrol.service
           sudo systemctl daemon-reload
           if sudo DC_BIND=127.0.0.1:8790 DC_IFACE=lo "$dir/bad-bin/install.sh"; then echo "broken first install"; exit 1; fi
-          test ! -e /opt/dcontroller/dcontroller
-          test ! -e /etc/systemd/system/dcontroller.service
-          test ! -e /etc/dcontroller/config.toml
-          if systemctl is-enabled -q dcontroller.service 2>/dev/null; then echo "unit left enabled"; exit 1; fi
+          test ! -e /opt/mcontrol/mcontrol
+          test ! -e /etc/systemd/system/mcontrol.service
+          test ! -e /etc/mcontrol/config.toml
+          if systemctl is-enabled -q mcontrol.service 2>/dev/null; then echo "unit left enabled"; exit 1; fi
       - name: Dante NIC guard loads dstack's generic Dante-leg filter
         run: |
           # dstack #264: one generic filter on every PC's Dante leg, the file
@@ -290,13 +303,13 @@ jobs:
             "https://raw.githubusercontent.com/zbynekdrlik/dstack/$tag/tools/linux/dante-leg.nft"
           diff "$dir/pinned.nft" deploy/dante-leg.nft
           tar -xzf "${{ steps.bundle.outputs.path }}" -C "$dir"
-          rel=$(echo "$dir"/dcontroller-*)
+          rel=$(echo "$dir"/mcontrol-*)
           sudo ip link add dante0 type dummy
           sudo ip addr add 10.99.7.2/24 dev dante0
           sudo ip link set dante0 up
           # A box upgraded from 0.1.60: the old table and its file are there.
           sudo nft add table inet dante_guard
-          sudo install -d /etc/dcontroller && echo old | sudo tee /etc/dcontroller/dante-guard.nft >/dev/null
+          sudo install -d /etc/mcontrol && echo old | sudo tee /etc/mcontrol/dante-guard.nft >/dev/null
           # avahi: a config with a [server] section and no deny-interfaces.
           sudo install -d /etc/avahi
           [ -f /etc/avahi/avahi-daemon.conf ] || printf '[server]\nuse-ipv4=yes\n' | sudo tee /etc/avahi/avahi-daemon.conf >/dev/null
@@ -308,7 +321,7 @@ jobs:
           systemctl is-enabled -q dante-guard.service
           test "$(sudo nft list tables | grep -c 'inet dstack_dante_leg')" = 1
           if sudo nft list table inet dante_guard 2>/dev/null; then echo "the old per-box table is left"; exit 1; fi
-          test ! -e /etc/dcontroller/dante-guard.nft
+          test ! -e /etc/mcontrol/dante-guard.nft
           sudo cmp "$rel/dante-leg.nft" /etc/dstack/dante-leg.nft
           grep -q 'iifname != "dante0" accept' <<<"$(sudo nft list chain inet dstack_dante_leg in)"
           test "$(sysctl -n net.ipv4.conf.dante0.arp_ignore)" = 1
@@ -320,10 +333,10 @@ jobs:
           # An update from 0.1.60: install.sh drops guard_users from the
           # config (the generic filter names no user) and reloads the filter.
           sudo DC_BIND=127.0.0.1:8790 DC_IFACE=dante0 "$rel/install.sh"
-          echo 'guard_users = ["presenter"]' | sudo tee -a /etc/dcontroller/config.toml >/dev/null
+          echo 'guard_users = ["presenter"]' | sudo tee -a /etc/mcontrol/config.toml >/dev/null
           sudo nft delete table inet dstack_dante_leg
           sudo "$rel/install.sh"
-          if sudo grep -q guard_users /etc/dcontroller/config.toml; then echo "guard_users kept"; exit 1; fi
+          if sudo grep -q guard_users /etc/mcontrol/config.toml; then echo "guard_users kept"; exit 1; fi
           curl -fsS http://127.0.0.1:8790/api/version
           sudo nft list table inet dstack_dante_leg >/dev/null
           # Other interfaces are untouched.
@@ -341,7 +354,7 @@ jobs:
           set -euo pipefail
           dir=$(mktemp -d)
           tar -xzf "${{ steps.bundle.outputs.path }}" -C "$dir"
-          rel=$(echo "$dir"/dcontroller-*)
+          rel=$(echo "$dir"/mcontrol-*)
           sudo ip netns add dante1ns
           sudo ip link add dante1 type veth peer name dante1p
           sudo ip link set dante1p netns dante1ns
@@ -395,7 +408,7 @@ jobs:
           # dotted sysctl key reads as a path separator.
           dir=$(mktemp -d)
           tar -xzf "${{ steps.bundle.outputs.path }}" -C "$dir"
-          rel=$(echo "$dir"/dcontroller-*)
+          rel=$(echo "$dir"/mcontrol-*)
           sudo ip link add link dante1 name dante1.70 type vlan id 70
           sudo ip addr add 10.97.7.2/24 dev dante1.70
           sudo ip link set dante1.70 up
@@ -408,7 +421,7 @@ jobs:
         run: deploy/ci-sni-check.sh "${{ steps.bundle.outputs.path }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: dcontroller-bundle
+          name: mcontrol-bundle
           path: ${{ steps.bundle.outputs.path }}
           if-no-files-found: error
 

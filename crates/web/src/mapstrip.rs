@@ -17,7 +17,7 @@ const FIRST: usize = 6;
 /// for the view shown and each view's button counts.
 pub fn by_view(
     all: &map::Graph,
-    video: Option<&dcontroller_api::VideoReport>,
+    video: Option<&mcontrol_api::VideoReport>,
 ) -> Vec<(map::Layer, Vec<Problem>)> {
     map::Layer::ALL
         .into_iter()
@@ -140,7 +140,7 @@ mod tests {
     use super::{by_view, calm};
     use crate::map::testkit::{machine_rig, rig};
     use crate::map::{Graph, Layer, State, only};
-    use dcontroller_api::VideoReport;
+    use mcontrol_api::VideoReport;
 
     #[test]
     fn each_view_counts_its_own_troubles_and_the_video_network_not_seen() {

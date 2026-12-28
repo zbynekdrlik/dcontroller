@@ -1,14 +1,14 @@
 //! A tally service's lights on the Map (#246, owner 11.12.2026: in its
 //! box's panel, no table page of its own): one line per letter (camera
-//! now, wanted, driven by, board · fw). A light dcontroller may set (none
+//! now, wanted, driven by, board · fw). A light mcontrol may set (none
 //! a cambox drives) has a change button; its dialog (mounted once in
 //! `App`, its state the [`TallyCtl`] context) takes a number 1-99 and sets
 //! it only on its confirm. The server sends it, reads it back and logs
 //! it; its words show under the lights.
 
-use dcontroller_api::service::{self as svc, TallyLight, TallySet, TallySetReply};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::service::{self as svc, TallyLight, TallySet, TallySetReply};
 
 use crate::mappage::MapCtl;
 
@@ -138,7 +138,7 @@ fn url(id: &str) -> String {
     )
 }
 
-/// One light's line; a light dcontroller may set has its change button.
+/// One light's line; a light mcontrol may set has its change button.
 fn row(t: TallyCtl, id: String, l: TallyLight) -> impl IntoView {
     let change = l.settable().then(|| {
         let light = l.clone();

@@ -1,4 +1,4 @@
-//! dcontroller server: serves the built PWA and a small JSON API.
+//! mcontrol server: serves the built PWA and a small JSON API.
 
 pub mod address;
 pub mod addresses;
@@ -64,7 +64,7 @@ use scenes::http::{
 /// This build's version, the same string the dashboard shows.
 pub const VERSION: &str = env!("DC_VERSION");
 
-/// Server settings, from `~/.config/dcontroller/config.toml` (private, never in the repo).
+/// Server settings, from `~/.config/mcontrol/config.toml` (private, never in the repo).
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -105,7 +105,7 @@ pub struct Config {
     #[serde(default)]
     pub other_networks: Vec<String>,
     /// The far senders' bridges this box hosts (#190), one process each
-    /// (`dcontroller-far@<sender>.service`). Site facts: in the box's config.
+    /// (`mcontrol-far@<sender>.service`). Site facts: in the box's config.
     #[serde(default)]
     pub far_bridges: Vec<far::BridgeConfig>,
     /// Where each bridge writes its status and keeps its Dante settings.
@@ -144,7 +144,7 @@ pub struct Config {
     /// the page's addresses on the rig's own network where `on` is no rig
     /// service (a service is asked for them). Site facts.
     #[serde(default)]
-    pub pages: Vec<dcontroller_api::Page>,
+    pub pages: Vec<mcontrol_api::Page>,
     /// The cameras whose tally light may run on WiFi (#292, owner
     /// 18.12.2026: "niektore tally budu cez wifi cam1 cam3 a cam4"),
     /// `tally_wifi = ["cam1", ...]`: a WiFi light is no warning for them.
@@ -181,15 +181,15 @@ pub struct Config {
     /// machine`, a set of the hall's sound computer. Site facts: in the
     /// box's config. Without one there is nothing to lock.
     #[serde(default)]
-    pub lock: Vec<dcontroller_api::LockSpec>,
+    pub lock: Vec<mcontrol_api::LockSpec>,
 }
 
 fn default_history_db() -> PathBuf {
-    PathBuf::from("/var/lib/dcontroller/history.db")
+    PathBuf::from("/var/lib/mcontrol/history.db")
 }
 
 fn default_changes_log() -> PathBuf {
-    PathBuf::from("/var/lib/dcontroller/changes.jsonl")
+    PathBuf::from("/var/lib/mcontrol/changes.jsonl")
 }
 
 fn default_bind() -> SocketAddr {
@@ -216,7 +216,7 @@ impl Config {
                 .check(&service_ids)
                 .map_err(anyhow::Error::msg)?;
         }
-        dcontroller_api::check_locks(&cfg.lock).map_err(anyhow::Error::msg)?;
+        mcontrol_api::check_locks(&cfg.lock).map_err(anyhow::Error::msg)?;
         dstackver::check(&cfg.dstack_pins).map_err(anyhow::Error::msg)?;
         addresses::check(&cfg.pages).map_err(anyhow::Error::msg)?;
         if let Some(sw) = &cfg.switches {
@@ -334,13 +334,11 @@ pub struct Shared {
     /// The venue's alarms as the box judges them (#259 step 5).
     pub alarms: std::sync::Arc<alarms::Alarms>,
     /// What only one works in at a time (#406, config `[[lock]]`).
-    pub locks: std::sync::Arc<Vec<dcontroller_api::LockSpec>>,
+    pub locks: std::sync::Arc<Vec<mcontrol_api::LockSpec>>,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
-async fn services_now(
-    State(s): State<Shared>,
-) -> axum::Json<Vec<dcontroller_api::service::Service>> {
+async fn services_now(State(s): State<Shared>) -> axum::Json<Vec<mcontrol_api::service::Service>> {
     axum::Json(s.services.snapshot(std::time::Instant::now()))
 }
 
@@ -349,7 +347,7 @@ async fn services_now(
 async fn service_form(
     State(s): State<Shared>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<axum::Json<dcontroller_api::service::ServiceForm>, StatusCode> {
+) -> Result<axum::Json<mcontrol_api::service::ServiceForm>, StatusCode> {
     tokio::task::spawn_blocking(move || s.services.form(&id))
         .await
         .map(axum::Json)
@@ -365,8 +363,8 @@ async fn service_save(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::Json(req): axum::Json<dcontroller_api::service::ServiceSave>,
-) -> Result<axum::Json<dcontroller_api::service::ServiceSaved>, StatusCode> {
+    axum::Json(req): axum::Json<mcontrol_api::service::ServiceSave>,
+) -> Result<axum::Json<mcontrol_api::service::ServiceSaved>, StatusCode> {
     let who = user(&headers);
     tokio::task::spawn_blocking(move || s.services.save(&id, &req, &who, &s.changes))
         .await
@@ -384,8 +382,8 @@ async fn service_tally(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::Json(req): axum::Json<dcontroller_api::service::TallySet>,
-) -> Result<axum::Json<dcontroller_api::service::TallySetReply>, StatusCode> {
+    axum::Json(req): axum::Json<mcontrol_api::service::TallySet>,
+) -> Result<axum::Json<mcontrol_api::service::TallySetReply>, StatusCode> {
     let who = user(&headers);
     tokio::task::spawn_blocking(move || s.services.set_tally(&id, &req, &who, &s.changes))
         .await
@@ -403,8 +401,8 @@ async fn service_state(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::Json(req): axum::Json<dcontroller_api::service::StateSet>,
-) -> Result<axum::Json<dcontroller_api::service::StateReply>, StatusCode> {
+    axum::Json(req): axum::Json<mcontrol_api::service::StateSet>,
+) -> Result<axum::Json<mcontrol_api::service::StateReply>, StatusCode> {
     let who = user(&headers);
     tokio::task::spawn_blocking(move || s.services.set_state(&id, &req, &who, &s.changes))
         .await
@@ -425,9 +423,7 @@ pub struct FarSetup {
 }
 
 /// `GET /api/far`: every configured far sender's bridge (#190).
-async fn far_report(
-    State(s): State<Shared>,
-) -> Result<axum::Json<dcontroller_api::Far>, StatusCode> {
+async fn far_report(State(s): State<Shared>) -> Result<axum::Json<mcontrol_api::Far>, StatusCode> {
     tokio::task::spawn_blocking(move || {
         s.far
             .watch
@@ -446,8 +442,8 @@ async fn far_report(
 async fn far_action(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::FarAction>,
-) -> Result<axum::Json<dcontroller_api::FarReply>, StatusCode> {
+    axum::Json(req): axum::Json<mcontrol_api::FarAction>,
+) -> Result<axum::Json<mcontrol_api::FarReply>, StatusCode> {
     let who = user(&headers);
     tokio::task::spawn_blocking(move || {
         let snap = dante::snapshot(&s.dante);
@@ -463,7 +459,7 @@ async fn far_action(
             .map_or_else(|| req.sender.clone(), |b| far::name_now(&s.far.dir, b));
         if let Some(why) = far::refusal(&s.far.bridges, &s.far.dir, &req, &snap.devices, leg) {
             tracing::warn!(sender = %req.sender, action = %req.action, %why, "far bridge: refused");
-            s.changes.log_made(&dcontroller_api::ChangeEntry {
+            s.changes.log_made(&mcontrol_api::ChangeEntry {
                 at: u64::try_from(history::unix_now()).unwrap_or(0),
                 user: who,
                 kind: "far-bridge".to_owned(),
@@ -471,9 +467,9 @@ async fn far_action(
                 rx_device: device,
                 ok: false,
                 message: format!("refused: {why}"),
-                ..dcontroller_api::ChangeEntry::default()
+                ..mcontrol_api::ChangeEntry::default()
             });
-            return dcontroller_api::FarReply {
+            return mcontrol_api::FarReply {
                 ok: false,
                 message: why,
             };
@@ -490,7 +486,7 @@ async fn far_action(
     })
 }
 
-async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices> {
+async fn devices(State(s): State<Shared>) -> axum::Json<mcontrol_api::Devices> {
     let mut d = dante::snapshot(&s.dante);
     let listed = d.devices.clone();
     let shared = s.clone();
@@ -517,8 +513,8 @@ async fn devices(State(s): State<Shared>) -> axum::Json<dcontroller_api::Devices
 /// read of the remembered devices for both. Blocking: the history DB.
 fn remembered(
     s: &Shared,
-    listed: &[dcontroller_api::Device],
-) -> (Vec<dcontroller_api::Absent>, Vec<dcontroller_api::Renamed>) {
+    listed: &[mcontrol_api::Device],
+) -> (Vec<mcontrol_api::Absent>, Vec<mcontrol_api::Renamed>) {
     let (mut absent, renamed) = known::absent_and_renamed(&s.history, listed, history::unix_now());
     othernet::mark(
         &mut absent,
@@ -529,7 +525,7 @@ fn remembered(
 
 /// The devices as `GET /api/devices` gives them: those listed now and
 /// what the box remembers ([`remembered`]). Blocking: the history DB.
-pub fn devices_now(s: &Shared) -> dcontroller_api::Devices {
+pub fn devices_now(s: &Shared) -> mcontrol_api::Devices {
     let mut d = dante::snapshot(&s.dante);
     let listed = d.devices.clone();
     (d.absent, d.renamed) = remembered(s, &listed);
@@ -541,7 +537,7 @@ pub fn devices_now(s: &Shared) -> dcontroller_api::Devices {
 async fn forget(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::Forget>,
+    axum::Json(req): axum::Json<mcontrol_api::Forget>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let who = user(&headers);
     if req.device.is_empty() || req.device.chars().count() > 64 {
@@ -563,7 +559,7 @@ async fn forget(
     let name = req.device.clone();
     tokio::task::spawn_blocking(move || {
         let done = s.history.forget(&req.device);
-        s.changes.log_made(&dcontroller_api::ChangeEntry {
+        s.changes.log_made(&mcontrol_api::ChangeEntry {
             at: u64::try_from(history::unix_now()).unwrap_or(0),
             user: who,
             kind: "place".to_owned(),
@@ -575,7 +571,7 @@ async fn forget(
                 Ok(false) => "not known: nothing to forget".to_owned(),
                 Err(e) => format!("not forgotten: {e}"),
             },
-            ..dcontroller_api::ChangeEntry::default()
+            ..mcontrol_api::ChangeEntry::default()
         });
         done
     })
@@ -600,7 +596,7 @@ async fn forget(
 async fn leave_out(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::LeaveOut>,
+    axum::Json(req): axum::Json<mcontrol_api::LeaveOut>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let who = user(&headers);
     if req.node.is_empty() || req.node.chars().count() > 64 {
@@ -611,7 +607,7 @@ async fn leave_out(
         let done = s.history.set_left_out(&req.node, req.out, at, &who);
         let what = if req.out { "leave out of the Map" } else { "put back on the Map" };
         tracing::info!(node = %req.node, out = req.out, user = %who, result = ?done, "video: {what}");
-        s.changes.log_made(&dcontroller_api::ChangeEntry {
+        s.changes.log_made(&mcontrol_api::ChangeEntry {
             at: u64::try_from(at).unwrap_or(0),
             user: who,
             kind: "video".to_owned(),
@@ -624,7 +620,7 @@ async fn leave_out(
                 Ok(false) => "no change: it was so already".to_owned(),
                 Err(e) => format!("not changed: {e}"),
             },
-            ..dcontroller_api::ChangeEntry::default()
+            ..mcontrol_api::ChangeEntry::default()
         });
         done
     })
@@ -656,8 +652,8 @@ fn user(headers: &axum::http::HeaderMap) -> String {
 async fn subscription(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::SubscriptionChange>,
-) -> Result<axum::Json<dcontroller_api::ChangeResult>, StatusCode> {
+    axum::Json(req): axum::Json<mcontrol_api::SubscriptionChange>,
+) -> Result<axum::Json<mcontrol_api::ChangeResult>, StatusCode> {
     let who = user(&headers);
     tokio::task::spawn_blocking(move || s.changes.apply(&s.dante, &who, &req))
         .await
@@ -671,8 +667,8 @@ async fn subscription(
 async fn multicast(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::MulticastCreate>,
-) -> Result<axum::Json<dcontroller_api::ChangeResult>, StatusCode> {
+    axum::Json(req): axum::Json<mcontrol_api::MulticastCreate>,
+) -> Result<axum::Json<mcontrol_api::ChangeResult>, StatusCode> {
     let who = user(&headers);
     tokio::task::spawn_blocking(move || s.changes.multicast(&s.dante, &who, &req))
         .await
@@ -686,8 +682,8 @@ async fn multicast(
 async fn multicast_delete(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::MulticastDelete>,
-) -> Result<axum::Json<dcontroller_api::ChangeResult>, StatusCode> {
+    axum::Json(req): axum::Json<mcontrol_api::MulticastDelete>,
+) -> Result<axum::Json<mcontrol_api::ChangeResult>, StatusCode> {
     let who = user(&headers);
     tokio::task::spawn_blocking(move || s.changes.multicast_delete(&s.dante, &who, &req))
         .await
@@ -701,7 +697,7 @@ async fn multicast_delete(
 async fn tx_flows(
     State(s): State<Shared>,
     axum::extract::Path(device): axum::extract::Path<String>,
-) -> Result<axum::Json<dcontroller_api::TxFlows>, (StatusCode, String)> {
+) -> Result<axum::Json<mcontrol_api::TxFlows>, (StatusCode, String)> {
     tokio::task::spawn_blocking(move || flows::list(&s.dante, &device))
         .await
         .map_err(|e| {
@@ -714,7 +710,7 @@ async fn tx_flows(
 
 async fn overview(
     State(s): State<Shared>,
-) -> Result<axum::Json<dcontroller_api::Overview>, StatusCode> {
+) -> Result<axum::Json<mcontrol_api::Overview>, StatusCode> {
     let now = history::unix_now();
     tokio::task::spawn_blocking(move || s.history.overview(now))
         .await
@@ -729,15 +725,15 @@ async fn overview(
         })
 }
 
-async fn clocks_now(State(s): State<Shared>) -> axum::Json<dcontroller_api::Clocks> {
+async fn clocks_now(State(s): State<Shared>) -> axum::Json<mcontrol_api::Clocks> {
     let now = std::time::Instant::now();
-    axum::Json(dcontroller_api::Clocks {
+    axum::Json(mcontrol_api::Clocks {
         services: dsync::snapshot(&s.dsync, now),
         ..clocks::snapshot(&s.clocks, now)
     })
 }
 
-async fn losses_now(State(s): State<Shared>) -> axum::Json<dcontroller_api::losses::Losses> {
+async fn losses_now(State(s): State<Shared>) -> axum::Json<mcontrol_api::losses::Losses> {
     axum::Json(losses::snapshot(&s.losses, std::time::Instant::now()))
 }
 
@@ -745,7 +741,7 @@ async fn losses_now(State(s): State<Shared>) -> axum::Json<dcontroller_api::loss
 async fn record_use(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(e): axum::Json<dcontroller_api::UseEvent>,
+    axum::Json(e): axum::Json<mcontrol_api::UseEvent>,
 ) -> StatusCode {
     let who = user(&headers);
     if e.automated {
@@ -773,7 +769,7 @@ async fn record_use(
 async fn record_controls(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(b): axum::Json<dcontroller_api::ControlEvents>,
+    axum::Json(b): axum::Json<mcontrol_api::ControlEvents>,
 ) -> StatusCode {
     let who = user(&headers);
     let sent = b.events.len();
@@ -818,7 +814,7 @@ pub struct UsageQuery {
 async fn usage(
     State(s): State<Shared>,
     axum::extract::Query(q): axum::extract::Query<UsageQuery>,
-) -> Result<axum::Json<dcontroller_api::Usage>, StatusCode> {
+) -> Result<axum::Json<mcontrol_api::Usage>, StatusCode> {
     let now = history::unix_now();
     tokio::task::spawn_blocking(move || s.history.usage(now, q.days))
         .await
@@ -833,7 +829,7 @@ async fn usage(
         })
 }
 
-async fn links(State(s): State<Shared>) -> Result<axum::Json<dcontroller_api::Links>, StatusCode> {
+async fn links(State(s): State<Shared>) -> Result<axum::Json<mcontrol_api::Links>, StatusCode> {
     let now = history::unix_now();
     tokio::task::spawn_blocking(move || {
         let mut l = s.history.links(now)?;
@@ -877,7 +873,7 @@ async fn history_report(
     State(s): State<Shared>,
     axum::extract::Path(device): axum::extract::Path<String>,
     axum::extract::Query(r): axum::extract::Query<Range>,
-) -> Result<axum::Json<dcontroller_api::History>, StatusCode> {
+) -> Result<axum::Json<mcontrol_api::History>, StatusCode> {
     let now = history::unix_now();
     let to = r.to.unwrap_or(now);
     let from = r.from.unwrap_or(to.saturating_sub(3600));
@@ -907,7 +903,7 @@ async fn bridge_report(
     State(s): State<Shared>,
     axum::extract::Path(device): axum::extract::Path<String>,
     axum::extract::Query(r): axum::extract::Query<Range>,
-) -> Result<axum::Json<dcontroller_api::Bridge>, StatusCode> {
+) -> Result<axum::Json<mcontrol_api::Bridge>, StatusCode> {
     let now = history::unix_now();
     let to = r.to.unwrap_or(now);
     let from = r.from.unwrap_or(to.saturating_sub(3600));
@@ -928,7 +924,7 @@ async fn bridge_report(
 /// with its windows.
 async fn video_now(
     State(s): State<Shared>,
-) -> Result<axum::Json<dcontroller_api::VideoReport>, StatusCode> {
+) -> Result<axum::Json<mcontrol_api::VideoReport>, StatusCode> {
     let now = history::unix_now();
     let wifi = s.tally_wifi.clone();
     tokio::task::spawn_blocking(move || {
@@ -954,7 +950,7 @@ async fn video_report(
     State(s): State<Shared>,
     axum::extract::Path(conn): axum::extract::Path<String>,
     axum::extract::Query(r): axum::extract::Query<Range>,
-) -> Result<axum::Json<dcontroller_api::VideoHistory>, StatusCode> {
+) -> Result<axum::Json<mcontrol_api::VideoHistory>, StatusCode> {
     let now = history::unix_now();
     let to = r.to.unwrap_or(now);
     let from = r.from.unwrap_or(to.saturating_sub(3600));
@@ -969,11 +965,11 @@ async fn video_report(
             let first = h.before.unwrap_or(from);
             h.losses = s.history.video_losses(&node, first - near, to + near)?;
             h.measured = s.history.video_measured(&node, first, to)?;
-            let back = now - dcontroller_api::LOSS_DAYS_S;
+            let back = now - mcontrol_api::LOSS_DAYS_S;
             h.recent = video::losses_by_minute(&s.history.video_losses(&node, back, now)?);
             h.recent_points =
                 video::pictures_by_minute(&s.history.video_rows(&conn, back, now, true)?);
-            let most = dcontroller_api::LOSS_MOST;
+            let most = mcontrol_api::LOSS_MOST;
             h.recent.drain(..h.recent.len().saturating_sub(most));
             h.recent_points
                 .drain(..h.recent_points.len().saturating_sub(most));
@@ -998,7 +994,7 @@ async fn dsync_report(
     State(s): State<Shared>,
     axum::extract::Path(node): axum::extract::Path<String>,
     axum::extract::Query(r): axum::extract::Query<Range>,
-) -> Result<axum::Json<dcontroller_api::DsyncHistory>, StatusCode> {
+) -> Result<axum::Json<mcontrol_api::DsyncHistory>, StatusCode> {
     let now = history::unix_now();
     let to = r.to.unwrap_or(now);
     let from = r.from.unwrap_or(to.saturating_sub(3600));
@@ -1018,7 +1014,7 @@ async fn dsync_report(
 async fn meter_report(
     State(s): State<Shared>,
     axum::extract::Path(device): axum::extract::Path<String>,
-) -> Result<axum::Json<dcontroller_api::MeterReport>, StatusCode> {
+) -> Result<axum::Json<mcontrol_api::MeterReport>, StatusCode> {
     tokio::task::spawn_blocking(move || s.meters.report(&s.dante, &device))
         .await
         .map(axum::Json)
@@ -1042,7 +1038,7 @@ pub struct LevelsQuery {
 async fn levels_report(
     State(s): State<Shared>,
     axum::extract::Query(q): axum::extract::Query<LevelsQuery>,
-) -> Result<axum::Json<Vec<dcontroller_api::MeterReport>>, StatusCode> {
+) -> Result<axum::Json<Vec<mcontrol_api::MeterReport>>, StatusCode> {
     let names = meters::names(&q.devices);
     tokio::task::spawn_blocking(move || s.meters.reports(&s.dante, &names))
         .await
@@ -1056,8 +1052,8 @@ async fn levels_report(
 async fn rename(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::Rename>,
-) -> Result<axum::Json<dcontroller_api::ChangeResult>, StatusCode> {
+    axum::Json(req): axum::Json<mcontrol_api::Rename>,
+) -> Result<axum::Json<mcontrol_api::ChangeResult>, StatusCode> {
     let (who, since) = (user(&headers), std::time::Instant::now());
     tokio::task::spawn_blocking(move || {
         carry::rxlabel::rename(&s, asked::Asked { user: &who, since }, &req)
@@ -1073,8 +1069,8 @@ async fn rename(
 async fn setting(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::SettingChange>,
-) -> Result<axum::Json<dcontroller_api::ChangeResult>, StatusCode> {
+    axum::Json(req): axum::Json<mcontrol_api::SettingChange>,
+) -> Result<axum::Json<mcontrol_api::ChangeResult>, StatusCode> {
     let who = user(&headers);
     tokio::task::spawn_blocking(move || s.changes.setting(&s.dante, &who, &req))
         .await
@@ -1092,7 +1088,7 @@ pub fn is_box_name(name: &str) -> bool {
 }
 
 /// What is wrong with a place asked for, if anything.
-pub fn validate_place(req: &dcontroller_api::Place) -> Result<(), String> {
+pub fn validate_place(req: &mcontrol_api::Place) -> Result<(), String> {
     let bad = |s: &str| s.chars().any(char::is_control);
     if !is_box_name(&req.device) {
         return Err("not a device name".to_owned());
@@ -1107,19 +1103,17 @@ pub fn validate_place(req: &dcontroller_api::Place) -> Result<(), String> {
     if req.place != req.place.trim() || bad(&req.place) {
         return Err("a place is plain text with no space at its ends".to_owned());
     }
-    if req.place.chars().count() > dcontroller_api::PLACE_LEN {
+    if req.place.chars().count() > mcontrol_api::PLACE_LEN {
         return Err(format!(
             "a place has at most {} characters",
-            dcontroller_api::PLACE_LEN
+            mcontrol_api::PLACE_LEN
         ));
     }
     Ok(())
 }
 
 /// `GET /api/places`: where the owner put each device on the Map (#122).
-async fn places(
-    State(s): State<Shared>,
-) -> Result<axum::Json<dcontroller_api::Places>, StatusCode> {
+async fn places(State(s): State<Shared>) -> Result<axum::Json<mcontrol_api::Places>, StatusCode> {
     tokio::task::spawn_blocking(move || s.history.places())
         .await
         .map_err(|e| {
@@ -1138,8 +1132,8 @@ async fn places(
 async fn place(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::Place>,
-) -> Result<axum::Json<dcontroller_api::Places>, (StatusCode, String)> {
+    axum::Json(req): axum::Json<mcontrol_api::Place>,
+) -> Result<axum::Json<mcontrol_api::Places>, (StatusCode, String)> {
     let who = user(&headers);
     validate_place(&req).map_err(|e| {
         // Quoted (`?`): a refused name may hold control characters.
@@ -1151,7 +1145,7 @@ async fn place(
             .history
             .set_place(&req.device, &req.place, req.before.as_deref());
         let asked = (!req.place.is_empty()).then(|| req.place.clone());
-        s.changes.log_made(&dcontroller_api::ChangeEntry {
+        s.changes.log_made(&mcontrol_api::ChangeEntry {
             at: u64::try_from(history::unix_now()).unwrap_or(0),
             user: who,
             kind: "place".to_owned(),
@@ -1165,7 +1159,7 @@ async fn place(
                 Ok(_) => "place on the Map set".to_owned(),
                 Err(e) => format!("not stored: {e}"),
             },
-            ..dcontroller_api::ChangeEntry::default()
+            ..mcontrol_api::ChangeEntry::default()
         });
         done.and_then(|_| s.history.places())
     })
@@ -1186,16 +1180,16 @@ async fn place(
 async fn place_order(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::PlaceOrder>,
-) -> Result<axum::Json<dcontroller_api::Places>, (StatusCode, String)> {
+    axum::Json(req): axum::Json<mcontrol_api::PlaceOrder>,
+) -> Result<axum::Json<mcontrol_api::Places>, (StatusCode, String)> {
     let who = user(&headers);
-    let long = |t: &str| t.chars().count() > dcontroller_api::PLACE_LEN;
+    let long = |t: &str| t.chars().count() > mcontrol_api::PLACE_LEN;
     if req.place.is_empty() || long(&req.place) || long(&req.before) {
         return Err((StatusCode::BAD_REQUEST, "not a place's name".to_owned()));
     }
     tokio::task::spawn_blocking(move || {
         let done = s.history.order_place(&req.place, &req.before);
-        s.changes.log_made(&dcontroller_api::ChangeEntry {
+        s.changes.log_made(&mcontrol_api::ChangeEntry {
             at: u64::try_from(history::unix_now()).unwrap_or(0),
             user: who,
             kind: "place".to_owned(),
@@ -1212,7 +1206,7 @@ async fn place_order(
                 Ok(_) => "order of the places on the Map set".to_owned(),
                 Err(e) => format!("not stored: {e}"),
             },
-            ..dcontroller_api::ChangeEntry::default()
+            ..mcontrol_api::ChangeEntry::default()
         });
         done.and_then(|_| s.history.places())
     })
@@ -1230,7 +1224,7 @@ async fn place_order(
 
 async fn changes(
     State(s): State<Shared>,
-) -> Result<axum::Json<Vec<dcontroller_api::ChangeEntry>>, StatusCode> {
+) -> Result<axum::Json<Vec<mcontrol_api::ChangeEntry>>, StatusCode> {
     s.changes.list().map(axum::Json).map_err(|e| {
         tracing::error!(error = %e, "changes log: read failed");
         StatusCode::INTERNAL_SERVER_ERROR
@@ -1238,7 +1232,7 @@ async fn changes(
 }
 
 /// `GET /api/mdns`: the mDNS senders on the Dante leg (the last minute).
-async fn mdns_report(State(s): State<Shared>) -> axum::Json<dcontroller_api::Mdns> {
+async fn mdns_report(State(s): State<Shared>) -> axum::Json<mcontrol_api::Mdns> {
     axum::Json(s.mdns.view())
 }
 

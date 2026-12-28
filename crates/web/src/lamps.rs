@@ -2,7 +2,7 @@
 //! "tam kde budu pripojene priamo do camboxu cez usb tak wifi bude len
 //! fallback"): every light of a camera that has a cambox runs on that
 //! cambox's USB at an event; WiFi is for the hand cameras with no cambox.
-//! Only dcontroller knows both halves: the cameras with a cambox (the
+//! Only mcontrol knows both halves: the cameras with a cambox (the
 //! video node list, kind [`CAMBOX`]) and the lamps a tally service reports
 //! ([`Service::lamps`]). A camera with a cambox whose light is on WiFi, or
 //! that has no light at all while a tally service answers, warns on its
@@ -12,8 +12,8 @@
 //! service answering is unknown, never a fault. Pure, so it is tested on
 //! the host.
 
-use dcontroller_api::VideoReport;
-use dcontroller_api::service::{Lamp, Service};
+use mcontrol_api::VideoReport;
+use mcontrol_api::service::{Lamp, Service};
 
 use crate::map::{Graph, NodeKind};
 
@@ -146,8 +146,8 @@ pub fn weak_words(dbm: i64) -> String {
 mod tests {
     use super::*;
     use crate::map::{self, Sel, State};
-    use dcontroller_api::service::Service;
-    use dcontroller_api::{Devices, VideoConn, VideoNode, VideoReport};
+    use mcontrol_api::service::Service;
+    use mcontrol_api::{Devices, VideoConn, VideoNode, VideoReport};
     use serde_json::{Value, json};
 
     /// The layout: cam3 and cam7 with a cambox, both feeding the strih, a

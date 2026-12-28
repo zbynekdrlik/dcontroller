@@ -8,7 +8,7 @@ use super::*;
 
 const MAC: [u8; 6] = [0x00, 0x1d, 0xc1, 0x1a, 0x44, 0x30];
 
-/// An interface as the TEAC ML-32D's network info gives it (dcontroller
+/// An interface as the TEAC ML-32D's network info gives it (mcontrol
 /// #268): the primary on DHCP, the secondary with no link.
 fn iface(mac: [u8; 6], ip: [u8; 4], mbit: u16) -> NetInterface {
     NetInterface {

@@ -1,6 +1,6 @@
 //! Unit tests of the Scenes page's pure parts.
 use super::*;
-use dcontroller_api::{ApplyTotals, ChannelLevel};
+use mcontrol_api::{ApplyTotals, ChannelLevel};
 
 fn report(device: &str, frames: u64, rx: Vec<ChannelLevel>) -> MeterReport {
     MeterReport {
@@ -48,12 +48,12 @@ fn a_level_is_silent_below_the_floor_muted_or_unsent() {
 
 #[test]
 fn receivers_are_devices_with_rx_channels() {
-    let dev = |name: &str, rx: usize| dcontroller_api::Device {
+    let dev = |name: &str, rx: usize| mcontrol_api::Device {
         name: name.into(),
-        channels: Some(dcontroller_api::Channels {
+        channels: Some(mcontrol_api::Channels {
             tx: vec![],
             rx: (1..=rx as u16)
-                .map(|c| dcontroller_api::RxChannel {
+                .map(|c| mcontrol_api::RxChannel {
                     channel: c,
                     ..Default::default()
                 })
@@ -63,7 +63,7 @@ fn receivers_are_devices_with_rx_channels() {
     };
     let mut unread = dev("unread", 0);
     unread.channels = None;
-    let d = dcontroller_api::Devices {
+    let d = mcontrol_api::Devices {
         devices: vec![dev("rx", 2), dev("tx-only", 0), unread],
         ..Default::default()
     };
@@ -102,7 +102,7 @@ fn texts_read_plainly() {
         totals_text(&held),
         "6 rows: 2 changed, 1 kept, 1 failed, 2 held · read back: 3 as the scene, 1 not"
     );
-    let mut pr = dcontroller_api::PreviewRow {
+    let mut pr = mcontrol_api::PreviewRow {
         change: true,
         scene: None,
         ..Default::default()
@@ -218,7 +218,7 @@ fn the_follow_says_who_waits_and_what_was_set_on_arrival() {
 /// #252: the rig services beside the Dante rows, said only when there are any.
 #[test]
 fn the_services_part_reads_plainly() {
-    use dcontroller_api::{SettingsPreview, SettingsResult};
+    use mcontrol_api::{SettingsPreview, SettingsResult};
     let row = SettingRow::default();
     assert_eq!(
         Ask::Switch("snv".into(), vec![], vec![row.clone(); 2]).question(),
@@ -330,7 +330,7 @@ fn a_scene_is_saved_again_once_its_parts_are_read() {
     let mut s = Scene::default();
     assert!(can_save_again(&s, true, false));
     assert!(!can_save_again(&s, false, true));
-    s.settings.push(dcontroller_api::SceneSetting::default());
+    s.settings.push(mcontrol_api::SceneSetting::default());
     assert!(!can_save_again(&s, true, false));
     assert!(can_save_again(&s, true, true));
 }
@@ -352,15 +352,15 @@ fn a_scene_saved_again_chooses_what_it_held_and_is_there() {
 
 #[test]
 fn a_chosen_receiver_is_off_only_when_it_is_not_listed() {
-    let dev = |name: &str, read: bool| dcontroller_api::Device {
+    let dev = |name: &str, read: bool| mcontrol_api::Device {
         name: name.into(),
-        channels: read.then(|| dcontroller_api::Channels {
-            rx: vec![dcontroller_api::RxChannel::default()],
+        channels: read.then(|| mcontrol_api::Channels {
+            rx: vec![mcontrol_api::RxChannel::default()],
             tx: vec![],
         }),
         ..Default::default()
     };
-    let d = dcontroller_api::Devices {
+    let d = mcontrol_api::Devices {
         devices: vec![dev("a", true), dev("unread", false)],
         ..Default::default()
     };

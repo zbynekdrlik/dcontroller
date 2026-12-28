@@ -1,10 +1,10 @@
 [package]
-name = "dcontroller-api"
+name = "mcontrol-api"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "dcontroller's JSON API types, shared by the server and the web app."
+description = "mcontrol's JSON API types, shared by the server and the web app."
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

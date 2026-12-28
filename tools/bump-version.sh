@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 # Before the version changes: Cargo cleans the packages of the current lock.
 # Ours and dstack's (its tag moves); every other dependency stays built.
 cargo clean \
-  -p dcontroller -p dcontroller-api -p dcontroller-web -p buildver \
+  -p mcontrol -p mcontrol-api -p mcontrol-web -p buildver \
   -p dstack -p dstack-far -p dlink
 
 sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"$new\"/" Cargo.toml

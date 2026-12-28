@@ -9,9 +9,9 @@
 //! context: the actions are drawn again whenever the graph changes, and a
 //! switch changes the graph (the row dims).
 
-use dcontroller_api::service::{Service, StateReply, StateSet};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::service::{Service, StateReply, StateSet};
 
 use crate::map::{self, Graph};
 use crate::mappage::{self, MapCtl};
@@ -194,7 +194,7 @@ pub fn Switches(machine: String, all: Memo<Graph>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::service::ServiceMachine;
+    use mcontrol_api::service::ServiceMachine;
 
     fn service(id: &str, app: &str, state: Option<&str>) -> Service {
         Service {
@@ -231,7 +231,7 @@ mod tests {
             machine,
             tally,
         ];
-        let d = dcontroller_api::Devices::default();
+        let d = mcontrol_api::Devices::default();
         let mut g = map::build(&d, None, map::Span::H1);
         crate::services::with_services(&mut g, &services, &d, None);
         let g = map::machines::with_machines(&g, &d, None, &services, &[]);

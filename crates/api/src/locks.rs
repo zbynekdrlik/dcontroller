@@ -1,5 +1,5 @@
 //! Who works in a set of the venue (#406, owner 28.12.2026: "zamikanie prace
-//! v band abletone by mal byt nejaky zamok co manazuje dcontroller"): a lock
+//! v band abletone by mal byt nejaky zamok co manazuje mcontrol"): a lock
 //! a person takes at once and with no end, a program for some minutes, and
 //! an event of the plan by itself. Pure: the server keeps the holds, the
 //! page and every program read who has what here.

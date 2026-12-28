@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use dcontroller_api::{ChannelLevel, MeterReport};
+use mcontrol_api::{ChannelLevel, MeterReport};
 
 /// The bottom of the bar, dBFS.
 pub const FLOOR_DB: f32 = -60.0;

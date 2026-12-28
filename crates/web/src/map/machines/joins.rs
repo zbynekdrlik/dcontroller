@@ -2,7 +2,7 @@
 //! (#260), asked of the grouping on SNV's shape: `after_join`,
 //! `named_anew_by`, `unnamed_by_out`.
 
-use dcontroller_api::{Devices, MachineJoin};
+use mcontrol_api::{Devices, MachineJoin};
 
 use super::super::{Layer, NodeKind, Span, build, only};
 use super::tests::{at, join, snv_boxes, snv_devices, snv_services, snv_video};
@@ -214,7 +214,7 @@ fn what_a_join_or_a_take_out_does_to_a_machines_name_is_asked_of_the_grouping() 
     // under it goes to the part's own name (review of the "every PC" line:
     // the place was left under a name no box goes by).
     use crate::machine::join_request;
-    use dcontroller_api::{MachineSet, Places};
+    use mcontrol_api::{MachineSet, Places};
     let store = |joins: &[MachineJoin]| Places {
         machines: joins.to_vec(),
         ..Places::default()

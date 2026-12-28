@@ -11,7 +11,7 @@
 //! Pure: the panel (`svcpanel.rs`) draws what this gives, each input
 //! bound to its [`Field`] as before (`settle`, pickers, the save unchanged).
 
-use dcontroller_api::service as svc;
+use mcontrol_api::service as svc;
 use serde_json::Value;
 
 use super::{Field, fields, members, text, unnull};

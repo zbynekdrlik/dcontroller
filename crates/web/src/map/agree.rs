@@ -7,8 +7,8 @@
 use super::machines::rows;
 use super::testkit::{dev, machine_rig, machine_rig_with, need, rig, says, sum, texts, wrong};
 use super::*;
-use dcontroller_api::service::Service;
-use dcontroller_api::{Absent, Devices, Links};
+use mcontrol_api::service::Service;
+use mcontrol_api::{Absent, Devices, Links};
 
 fn draw(g: &Graph) -> String {
     svg(g, &layout(g), None)
@@ -27,7 +27,7 @@ fn svc(id: &str, app: &str, health: &str, links: serde_json::Value) -> Service {
         health: Some(health.into()),
         status: serde_json::json!({"app": app, "health": health, "links": links}),
         age_s: Some(1),
-        machine: Some(dcontroller_api::service::ServiceMachine {
+        machine: Some(mcontrol_api::service::ServiceMachine {
             name: "pc1".into(),
             addresses: vec!["10.0.0.5".into()],
         }),
@@ -229,9 +229,9 @@ fn a_source_that_went_off_a_while_ago_is_no_trouble_one_just_lost_is_amber() {
     let mut course = all(180);
     show::expected_off(
         &mut course,
-        &[dcontroller_api::DeviceShow {
+        &[mcontrol_api::DeviceShow {
             device: "mixer".into(),
-            show: dcontroller_api::MapShow::WhenOn,
+            show: mcontrol_api::MapShow::WhenOn,
         }],
     );
     assert!(wrong(&only(&course, Layer::Audio)).is_empty());
@@ -434,7 +434,7 @@ fn late_packets_too_few_for_a_colour_are_still_counted() {
         s.latency_5m_us = 1000;
         let l = Links {
             links: vec![s],
-            resend: vec![dcontroller_api::resend::ResendLine {
+            resend: vec![mcontrol_api::resend::ResendLine {
                 from: "a".into(),
                 to: "b".into(),
                 on: true,
@@ -490,22 +490,22 @@ fn late_packets_that_are_accepted_are_no_trouble_and_still_counted() {
 
 /// `strih` receives `cam1`'s picture over JPEG XS and does not answer since
 /// `age_s`, `error` being what its last ask said.
-fn cut(error: &str, age_s: i64) -> dcontroller_api::VideoReport {
-    let node = |name: &str, kind: &str| dcontroller_api::VideoNode {
+fn cut(error: &str, age_s: i64) -> mcontrol_api::VideoReport {
+    let node = |name: &str, kind: &str| mcontrol_api::VideoNode {
         name: name.into(),
         kind: kind.into(),
         ..Default::default()
     };
-    dcontroller_api::VideoReport {
+    mcontrol_api::VideoReport {
         nodes: vec![
             node("cam1", "cambox"),
-            dcontroller_api::VideoNode {
+            mcontrol_api::VideoNode {
                 error: Some(error.into()),
                 age_s: Some(age_s),
                 ..node("strih", "obs")
             },
         ],
-        connections: vec![dcontroller_api::VideoConn {
+        connections: vec![mcontrol_api::VideoConn {
             id: "v1".into(),
             node: "strih".into(),
             source: "cam1".into(),
@@ -723,7 +723,7 @@ fn a_cameras_leg_to_a_strih_that_is_off_is_no_trouble_in_its_panel_either() {
     let mut cap = svc("10.0.0.5:8896", "vcapture", "ok", legs);
     cap.machine.as_mut().unwrap().name = "cam1".into();
     let all = [cap];
-    let leg = |v: &dcontroller_api::VideoReport| {
+    let leg = |v: &mcontrol_api::VideoReport| {
         crate::services::leg_now(Some(v), &all, &all[0], &[], &all[0].links()[0])
     };
     assert_eq!(leg(&cut(NO_HOST, 120)), (State::Unknown, None));
@@ -763,11 +763,11 @@ fn a_cameras_leg_to_a_strih_that_is_off_is_no_trouble_in_its_panel_either() {
 #[test]
 fn a_camera_whose_pc_is_off_keeps_no_figure_of_its_capture() {
     let mut v = cut("HTTP 500", 5);
-    v.nodes[0].capture = Some(dcontroller_api::VideoCapture {
+    v.nodes[0].capture = Some(mcontrol_api::VideoCapture {
         lost_5m: 500,
         ..Default::default()
     });
-    let badge = |v: &dcontroller_api::VideoReport| {
+    let badge = |v: &mcontrol_api::VideoReport| {
         let mut g = Graph::default();
         with_video(&mut g, v, Span::M5);
         g.nodes[video_node_of(&g, "cam1").unwrap()].capture.clone()

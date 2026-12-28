@@ -147,7 +147,7 @@ fn a_machine_service_brings_the_services_it_lists_also_one_that_is_off_or_down()
             machine_status("cam7", &[("capture", &capture), ("vdisplay", &down)]),
         ),
     );
-    let token = std::path::PathBuf::from("/etc/dcontroller/rig.token");
+    let token = std::path::PathBuf::from("/etc/mcontrol/rig.token");
     let services = Services::new(std::slice::from_ref(&machine))
         .with_tokens(&[(machine.clone(), token.clone())]);
     services.read_all();
@@ -295,7 +295,7 @@ fn a_slot_one_list_drops_comes_back_through_another_that_still_names_it() {
 
 #[test]
 fn a_listed_service_gets_the_token_only_at_its_machine_and_one_that_is_down_is_asked_less() {
-    let token = std::path::PathBuf::from("/etc/dcontroller/rig.token");
+    let token = std::path::PathBuf::from("/etc/mcontrol/rig.token");
     let machine = "10.77.9.67:8893".to_owned();
     let services = Services::new(std::slice::from_ref(&machine))
         .with_tokens(&[(machine.clone(), token.clone())]);
@@ -709,7 +709,7 @@ fn a_service_that_died_without_its_machine_naming_it_keeps_its_row() {
         assert_eq!((m.health.as_deref(), m.problems.len()), (Some("ok"), 0));
         assert!(by_id(&s, id).unreachable(), "{id}");
 
-        // dcontroller started while it is dead: the same.
+        // mcontrol started while it is dead: the same.
         let services = Services::new(&[machine.to_owned()]);
         says(&services, machine, &dead);
         services.find_listed();

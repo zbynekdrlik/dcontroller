@@ -18,7 +18,7 @@
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use tracing::{debug, info, warn};
 
 use crate::asked::{Asked, ONE_WRITE};

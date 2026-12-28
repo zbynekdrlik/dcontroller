@@ -16,7 +16,7 @@ async fn a_port_mode_set_of_a_device_not_listed_is_refused_in_words_and_logged()
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let r: dcontroller_api::netcfg::PortsReply = serde_json::from_str(&text).unwrap();
+    let r: mcontrol_api::netcfg::PortsReply = serde_json::from_str(&text).unwrap();
     assert!(!r.ok);
     assert!(
         r.message

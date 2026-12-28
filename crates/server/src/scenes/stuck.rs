@@ -10,8 +10,8 @@
 
 use std::collections::BTreeMap;
 
-use dcontroller_api as api;
 use dstack::subscribe::SubStatus;
+use mcontrol_api as api;
 use tracing::info;
 
 use super::follow::{Target, still_target};

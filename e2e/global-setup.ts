@@ -214,7 +214,7 @@ function startRig(): Promise<Server> {
 // The stand-in dsync service node: its status, as dsync's contract names
 // the fields (the ones it says are no health, `offset_ns` and `settled`,
 // included: the server must not read them). `schema` is the contract's
-// version: absent on an older dsync, 2 on one this dcontroller does not read.
+// version: absent on an older dsync, 2 on one this mcontrol does not read.
 // A spec can make it lose its lock and get it back (`GET /lock?locked=0`,
 // `?locked=1`), for the alarm a lost lock raises on every page (#124).
 // camera-box's node list and its two nodes (#124 phase 1), as its draft

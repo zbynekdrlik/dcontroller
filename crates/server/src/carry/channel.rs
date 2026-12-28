@@ -29,9 +29,9 @@ use std::time::Instant;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use dcontroller_api as api;
 use dstack::device::valid_channel_name;
 use dstack::discover::Device;
+use mcontrol_api as api;
 use rusqlite::params;
 use tracing::{info, warn};
 

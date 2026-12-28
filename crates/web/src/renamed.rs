@@ -6,7 +6,7 @@
 //! Nothing moves by itself (owner ruling 8.12.2026).
 
 use super::*;
-use dcontroller_api::{Carried, RenameReply, Renamed, Reroute};
+use mcontrol_api::{Carried, RenameReply, Renamed, Reroute};
 
 /// The re-route's state, kept past the card (the card is built again on
 /// every device poll, and goes once the receivers are re-routed): the
@@ -260,13 +260,13 @@ mod tests {
     fn the_confirm_lists_each_receiver_and_its_numbered_new_source() {
         let studio = Device {
             name: "nb-studio".into(),
-            channels: Some(dcontroller_api::Channels {
+            channels: Some(mcontrol_api::Channels {
                 tx: vec![
-                    dcontroller_api::TxChannel {
+                    mcontrol_api::TxChannel {
                         channel: 1,
                         label: "L".into(),
                     },
-                    dcontroller_api::TxChannel {
+                    mcontrol_api::TxChannel {
                         channel: 2,
                         label: "R".into(),
                     },

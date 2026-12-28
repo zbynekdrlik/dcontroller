@@ -6,7 +6,7 @@
 //! connections, to its ASIO side. Pure, so it is tested on the host: the
 //! graph, its layout in three columns, the SVG and the hash of a choice.
 
-use dcontroller_api::{Devices, LinkSummary, Links};
+use mcontrol_api::{Devices, LinkSummary, Links};
 
 pub mod address;
 #[cfg(test)]
@@ -38,7 +38,7 @@ pub use views::{
 
 /// How a connection did in the chosen window ([`Span`]), and the rules for
 /// it the server's alarms take too (#259).
-pub use dcontroller_api::{State, unlost_state};
+pub use mcontrol_api::{State, unlost_state};
 
 /// One connection, as the hash names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,7 +367,7 @@ pub struct Node {
     /// How the box is reached (#345, [`address`]): the name it answers to
     /// and its addresses, a line each; its web pages.
     pub at: Vec<String>,
-    pub pages: Vec<dcontroller_api::Page>,
+    pub pages: Vec<mcontrol_api::Page>,
     /// The name it answers to on the network when that is its own name with
     /// the venue's domain (`strih-snv.lan`): the box's title, said once.
     pub title: Option<String>,
@@ -739,7 +739,7 @@ impl Span {
     }
 
     /// A bridge's underruns in the window (#200): to ASIO, from ASIO.
-    pub fn underruns(self, b: &dcontroller_api::BridgeSummary) -> (u64, u64) {
+    pub fn underruns(self, b: &mcontrol_api::BridgeSummary) -> (u64, u64) {
         match self {
             Span::M5 => (b.to_asio_underruns_5m, b.from_asio_underruns_5m),
             Span::H1 => (b.to_asio_underruns_1h, b.from_asio_underruns_1h),
@@ -781,7 +781,7 @@ pub struct Figures {
 
 /// A connection's state in a window: its late packets by their rate a
 /// minute, on the owner's scale for a camera's lost pictures
-/// ([`dcontroller_api::capture_state`], #345): up to 1 a minute no
+/// ([`mcontrol_api::capture_state`], #345): up to 1 a minute no
 /// colour (its hover and its table say the count), above 1 amber, 3 and
 /// more red. Late packets earlier than the window are no colour. Its
 /// headroom (the peak against the latency) is a figure in the hover, the
@@ -801,7 +801,7 @@ pub fn late_state(late: u64, accepted: bool, secs: i64) -> State {
     if accepted {
         return State::Ok;
     }
-    dcontroller_api::capture_state(late, 0, secs.unsigned_abs().max(60))
+    mcontrol_api::capture_state(late, 0, secs.unsigned_abs().max(60))
 }
 
 /// A window's peak as a share of its latency, per mille.
@@ -814,7 +814,7 @@ fn per_mille(f: Figures) -> u32 {
 
 /// Each device's own dsync clock as its box's second badge (#124), from
 /// what the devices say of their clocks (`/api/clocks`).
-pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
+pub fn with_dsync(g: &mut Graph, c: &mcontrol_api::Clocks) {
     for n in g.nodes.iter_mut().filter(|n| n.kind == NodeKind::Device) {
         n.dsync = c
             .nodes
@@ -833,10 +833,10 @@ pub fn with_dsync(g: &mut Graph, c: &dcontroller_api::Clocks) {
 }
 
 /// A video connection's state in a window, as a Dante line's (#124), by the
-/// one rule ([`dcontroller_api::video_state`]).
-pub fn video_state(c: &dcontroller_api::VideoConn, span: Span) -> State {
+/// one rule ([`mcontrol_api::video_state`]).
+pub fn video_state(c: &mcontrol_api::VideoConn, span: Span) -> State {
     let (_, dup, skip) = video_window(c, span);
-    dcontroller_api::video_state(
+    mcontrol_api::video_state(
         video_missing(c, span).total(),
         dup + skip,
         span.secs().unsigned_abs(),
@@ -848,8 +848,8 @@ pub fn video_state(c: &dcontroller_api::VideoConn, span: Span) -> State {
 /// camera-box issue 1589), by the one reading of its health word the
 /// server's log takes too (`QualityHealth`); `None` for a link that
 /// carries none or a word it does not know.
-pub fn quality_state(c: &dcontroller_api::VideoConn) -> Option<State> {
-    use dcontroller_api::QualityHealth as Q;
+pub fn quality_state(c: &mcontrol_api::VideoConn) -> Option<State> {
+    use mcontrol_api::QualityHealth as Q;
     Some(match Q::of(c.quality_health.as_deref()?)? {
         Q::Ok => State::Ok,
         Q::Warn => State::Warn,
@@ -860,7 +860,7 @@ pub fn quality_state(c: &dcontroller_api::VideoConn) -> Option<State> {
 /// Its newest window is no reading of now (#245): its node has had none
 /// for too long or none yet (camera-box's "no window line …"), or the
 /// server has not read its node for too long ("not read for N s").
-pub fn quality_stale(c: &dcontroller_api::VideoConn) -> bool {
+pub fn quality_stale(c: &mcontrol_api::VideoConn) -> bool {
     c.quality_problems
         .iter()
         .any(|p| p.starts_with("no window line") || p.starts_with("not read for"))
@@ -870,7 +870,7 @@ pub fn quality_stale(c: &dcontroller_api::VideoConn) -> bool {
 /// badge (#245): its frames per second when its first problem speaks of
 /// them (`25 fps`), else that problem without camera-box's "in the last
 /// 5 s window", else its health.
-pub fn quality_short(c: &dcontroller_api::VideoConn) -> String {
+pub fn quality_short(c: &mcontrol_api::VideoConn) -> String {
     let Some(p) = c.quality_problems.first() else {
         return format!("quality {}", c.quality_health.as_deref().unwrap_or("none"));
     };
@@ -888,7 +888,7 @@ pub fn quality_short(c: &dcontroller_api::VideoConn) -> String {
 /// quality's words when the quality is what makes it warn or bad
 /// (`quality now: ` and its problems, else its health: a 5 s reading,
 /// not the window chosen); `None`: the frames' words.
-pub fn video_line_state(c: &dcontroller_api::VideoConn, span: Span) -> (State, Option<String>) {
+pub fn video_line_state(c: &mcontrol_api::VideoConn, span: Span) -> (State, Option<String>) {
     let frames = video_state(c, span);
     match quality_state(c) {
         Some(q) if q > frames => (q, (q != State::Ok).then(|| quality_now(c, q))),
@@ -898,7 +898,7 @@ pub fn video_line_state(c: &dcontroller_api::VideoConn, span: Span) -> (State, O
 
 /// A link's quality in words, as now (#245): `quality now: ` and its
 /// problems, else its health.
-fn quality_now(c: &dcontroller_api::VideoConn, q: State) -> String {
+fn quality_now(c: &mcontrol_api::VideoConn, q: State) -> String {
     if c.quality_problems.is_empty() {
         format!("quality now: {}", q.class())
     } else {
@@ -909,7 +909,7 @@ fn quality_now(c: &dcontroller_api::VideoConn, q: State) -> String {
 /// A JPEG XS output's name (#245): its input name as camera-box gives it
 /// (the strih's `camera-box JPEG XS program`), else its id, else
 /// `Encoder`.
-pub fn encoder_name(c: &dcontroller_api::VideoConn) -> String {
+pub fn encoder_name(c: &mcontrol_api::VideoConn) -> String {
     [&c.sink_input, &c.id]
         .into_iter()
         .find(|t| !t.trim().is_empty())
@@ -920,7 +920,7 @@ pub fn encoder_name(c: &dcontroller_api::VideoConn) -> String {
 /// `4 bpp`; empty for a link that names none (or none above 0) and while
 /// its window is stale ([`quality_stale`]), whose bpp is no reading of
 /// now.
-pub fn bpp_text(c: &dcontroller_api::VideoConn) -> String {
+pub fn bpp_text(c: &mcontrol_api::VideoConn) -> String {
     if quality_stale(c) {
         return String::new();
     }
@@ -933,10 +933,10 @@ pub fn bpp_text(c: &dcontroller_api::VideoConn) -> String {
 /// as its receiver reads it, the lowest quality where it sends in several;
 /// `None` for any other node and while neither names its quality now.
 pub fn camera_sends<'a>(
-    v: &'a dcontroller_api::VideoReport,
+    v: &'a mcontrol_api::VideoReport,
     node: &str,
-) -> Option<&'a dcontroller_api::VideoConn> {
-    let camera = |n: &dcontroller_api::VideoNode| {
+) -> Option<&'a mcontrol_api::VideoConn> {
+    let camera = |n: &mcontrol_api::VideoNode| {
         n.kind == "cambox" && !n.away() && n.name.eq_ignore_ascii_case(node)
     };
     if !v.nodes.iter().any(camera) {
@@ -945,7 +945,7 @@ pub fn camera_sends<'a>(
     let sent = v.connections.iter().filter(|c| {
         c.kind == "jxs" && video_from(c).eq_ignore_ascii_case(node) && !bpp_text(c).is_empty()
     });
-    let read = |c: &dcontroller_api::VideoConn| c.direction != "out";
+    let read = |c: &mcontrol_api::VideoConn| c.direction != "out";
     sent.min_by(|a, b| {
         let lower = a.bpp.partial_cmp(&b.bpp);
         (read(a).cmp(&read(b))).then(lower.unwrap_or(std::cmp::Ordering::Equal))
@@ -956,9 +956,9 @@ pub fn camera_sends<'a>(
 /// the strih's program encoder, auto bpp, encode time, frames dropped):
 /// an `out` record never draws a line, so its quality is its node's.
 pub fn outs_of<'a>(
-    v: &'a dcontroller_api::VideoReport,
+    v: &'a mcontrol_api::VideoReport,
     node: &str,
-) -> Vec<&'a dcontroller_api::VideoConn> {
+) -> Vec<&'a mcontrol_api::VideoConn> {
     v.connections
         .iter()
         .filter(|c| {
@@ -970,17 +970,17 @@ pub fn outs_of<'a>(
 /// A video node's badge for its outputs' quality (#245), as its capture's
 /// (#124): the worst output's (`out 8 bpp`, or its trouble in a few
 /// words) and its state; `None` without one.
-pub fn out_badge(outs: &[&dcontroller_api::VideoConn]) -> Option<(String, State)> {
-    let worst = outs.iter().copied().fold(
-        None,
-        |w: Option<(&dcontroller_api::VideoConn, State)>, c| {
-            let st = quality_state(c).unwrap_or(State::Unknown);
-            match w {
-                Some((_, ws)) if ws >= st => w,
-                _ => Some((c, st)),
-            }
-        },
-    )?;
+pub fn out_badge(outs: &[&mcontrol_api::VideoConn]) -> Option<(String, State)> {
+    let worst =
+        outs.iter()
+            .copied()
+            .fold(None, |w: Option<(&mcontrol_api::VideoConn, State)>, c| {
+                let st = quality_state(c).unwrap_or(State::Unknown);
+                match w {
+                    Some((_, ws)) if ws >= st => w,
+                    _ => Some((c, st)),
+                }
+            })?;
     let (c, st) = worst;
     let word = if st >= State::Warn {
         quality_short(c)
@@ -996,7 +996,7 @@ pub fn out_badge(outs: &[&dcontroller_api::VideoConn]) -> Option<(String, State)
 }
 
 /// A video connection's frames lost, duplicated and skipped in a window.
-pub fn video_window(c: &dcontroller_api::VideoConn, span: Span) -> (u64, u64, u64) {
+pub fn video_window(c: &mcontrol_api::VideoConn, span: Span) -> (u64, u64, u64) {
     match span {
         Span::M5 => (c.lost_5m, c.duplicated_5m, c.skipped_5m),
         Span::H1 => (c.lost_1h, c.duplicated_1h, c.skipped_1h),
@@ -1007,9 +1007,9 @@ pub fn video_window(c: &dcontroller_api::VideoConn, span: Span) -> (u64, u64, u6
 
 /// The pictures missing from a line's program in a window (#259): lost,
 /// taken too late, never arrived.
-pub fn video_missing(c: &dcontroller_api::VideoConn, span: Span) -> dcontroller_api::Missing {
+pub fn video_missing(c: &mcontrol_api::VideoConn, span: Span) -> mcontrol_api::Missing {
     let slot = video_slot(span);
-    dcontroller_api::Missing {
+    mcontrol_api::Missing {
         lost: video_window(c, span).0,
         late: c.late[slot],
         nothing: c.nothing[slot],
@@ -1019,7 +1019,7 @@ pub fn video_missing(c: &dcontroller_api::VideoConn, span: Span) -> dcontroller_
 /// What a line misses, as its label says it: each kind it has (never
 /// arrived, late, then its lost or damaged ones), so it fits beside its
 /// latency; its lost ones as before while that is all.
-pub fn missing_words(c: &dcontroller_api::VideoConn, m: dcontroller_api::Missing) -> String {
+pub fn missing_words(c: &mcontrol_api::VideoConn, m: mcontrol_api::Missing) -> String {
     if m.late == 0 && m.nothing == 0 {
         return video_loss(c, m.lost);
     }
@@ -1051,28 +1051,25 @@ fn video_slot(span: Span) -> usize {
 
 /// What a JPEG XS link's resend did in the window (#281); `None` while
 /// its node publishes none.
-pub fn video_resend(
-    c: &dcontroller_api::VideoConn,
-    span: Span,
-) -> Option<dcontroller_api::VideoResend> {
+pub fn video_resend(c: &mcontrol_api::VideoConn, span: Span) -> Option<mcontrol_api::VideoResend> {
     c.resend.map(|r| r[video_slot(span)])
 }
 
 /// A JPEG XS link's lost slices in the window (#281).
-pub fn video_slices(c: &dcontroller_api::VideoConn, span: Span) -> u64 {
+pub fn video_slices(c: &mcontrol_api::VideoConn, span: Span) -> u64 {
     c.slices[video_slot(span)]
 }
 
 /// What a loss on a video line is: a JPEG XS link's pictures are damaged
 /// (shown with a slice of the one before), another link's frames lost.
-pub fn video_loss(c: &dcontroller_api::VideoConn, n: u64) -> String {
+pub fn video_loss(c: &mcontrol_api::VideoConn, n: u64) -> String {
     let what = if c.kind == "jxs" { "damaged" } else { "lost" };
     format!("{} {what}", num(n))
 }
 
 /// Where a video connection comes from: its source, or for an input
 /// without a named source the input's name (else its kind).
-pub fn video_from(c: &dcontroller_api::VideoConn) -> &str {
+pub fn video_from(c: &mcontrol_api::VideoConn) -> &str {
     c.from_name()
 }
 
@@ -1089,10 +1086,10 @@ pub fn video_from(c: &dcontroller_api::VideoConn) -> &str {
 /// stale) and, while its quality alone makes its state, that trouble in a
 /// few words (`trouble`); its hover the node's own line and problems. A
 /// node's outputs' quality is its box's badge (`out`, [`out_badge`]).
-pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
+pub fn with_video(g: &mut Graph, v: &mcontrol_api::VideoReport, span: Span) {
     // A node left out of the Map (#182) draws nothing: no box, no line it
     // sends, receives or reports, no badge.
-    let kept = |c: &&dcontroller_api::VideoConn| {
+    let kept = |c: &&mcontrol_api::VideoConn| {
         ![c.node.as_str(), video_from(c), c.sink.as_str()]
             .iter()
             .any(|n| left_out(v, n))
@@ -1105,7 +1102,7 @@ pub fn with_video(g: &mut Graph, v: &dcontroller_api::VideoReport, span: Span) {
     // The boxes and the lines are the API's, which the machines' grouping
     // reads its video boxes off too (#260, #259): a box it did not know
     // would stand outside its machine.
-    for name in dcontroller_api::machines::video_boxes(v) {
+    for name in mcontrol_api::machines::video_boxes(v) {
         if at(g, name).is_some() {
             continue;
         }
@@ -1270,7 +1267,7 @@ pub(crate) fn quiet_lines(g: &mut Graph) {
 
 /// Video node `name`'s PC is off (#345): what it last said of its pictures
 /// is no reading of now.
-pub fn pc_off(v: &dcontroller_api::VideoReport, name: &str) -> bool {
+pub fn pc_off(v: &mcontrol_api::VideoReport, name: &str) -> bool {
     v.nodes
         .iter()
         .any(|n| n.name.eq_ignore_ascii_case(name) && n.away())
@@ -1279,27 +1276,27 @@ pub fn pc_off(v: &dcontroller_api::VideoReport, name: &str) -> bool {
 /// Nobody measures connection `c` now (#345): the PC that reads it, the one
 /// that sends it or the one that receives it is off. Whichever kind of box
 /// that end is: a camera that is a Dante device too is no video box.
-pub fn end_off(v: &dcontroller_api::VideoReport, c: &dcontroller_api::VideoConn) -> bool {
+pub fn end_off(v: &mcontrol_api::VideoReport, c: &mcontrol_api::VideoConn) -> bool {
     [c.node.as_str(), video_from(c), c.sink.as_str()]
         .iter()
         .any(|n| pc_off(v, n))
 }
 
 /// `name` is left out of the Map (#182), the case aside.
-pub fn left_out(v: &dcontroller_api::VideoReport, name: &str) -> bool {
+pub fn left_out(v: &mcontrol_api::VideoReport, name: &str) -> bool {
     v.left_out(name)
 }
 
 /// What keeps the video network from being seen (#124): its node list not
 /// read, or nodes that do not answer; `None` while every node answers.
 /// Without it a switched-off rig would only leave an empty Video view.
-pub fn video_trouble(v: &dcontroller_api::VideoReport) -> Option<String> {
+pub fn video_trouble(v: &mcontrol_api::VideoReport) -> Option<String> {
     if let Some(e) = &v.discovery_error {
         return Some(format!("video node list not read: {e}"));
     }
     // Only one silent for longer than what passes by itself (#345), and none
     // not asked yet.
-    let silent: Vec<&dcontroller_api::VideoNode> = v
+    let silent: Vec<&mcontrol_api::VideoNode> = v
         .nodes
         .iter()
         .filter(|n| n.silent())
@@ -1318,7 +1315,7 @@ pub fn video_trouble(v: &dcontroller_api::VideoReport) -> Option<String> {
 }
 
 /// A camera node's frames lost at its capture in a window (#124).
-pub fn capture_lost(c: &dcontroller_api::VideoCapture, span: Span) -> u64 {
+pub fn capture_lost(c: &mcontrol_api::VideoCapture, span: Span) -> u64 {
     match span {
         Span::M5 => c.lost_5m,
         Span::H1 => c.lost_1h,
@@ -1329,9 +1326,9 @@ pub fn capture_lost(c: &dcontroller_api::VideoCapture, span: Span) -> u64 {
 
 /// A camera's capture loss as a colour by its rate in the window, lost
 /// pictures a minute (#292), by the one rule
-/// ([`dcontroller_api::capture_state`]).
-pub fn capture_state(c: &dcontroller_api::VideoCapture, span: Span) -> State {
-    dcontroller_api::capture_state(
+/// ([`mcontrol_api::capture_state`]).
+pub fn capture_state(c: &mcontrol_api::VideoCapture, span: Span) -> State {
+    mcontrol_api::capture_state(
         capture_lost(c, span),
         c.covered_s[video_slot(span)],
         span.secs().unsigned_abs(),
@@ -1340,7 +1337,7 @@ pub fn capture_state(c: &dcontroller_api::VideoCapture, span: Span) -> State {
 
 /// A camera's box badge: its capture clean, or the frames it lost there,
 /// coloured by their rate ([`capture_state`]).
-pub fn capture_badge(c: &dcontroller_api::VideoCapture, span: Span) -> (String, State) {
+pub fn capture_badge(c: &mcontrol_api::VideoCapture, span: Span) -> (String, State) {
     match capture_lost(c, span) {
         0 => ("capture ok".to_owned(), State::Ok),
         n => (format!("capture {} lost", num(n)), capture_state(c, span)),
@@ -1358,7 +1355,7 @@ pub const SOURCE_LEFT: [&str; 2] = ["source off the network", "source off"];
 /// takes from it and gets nothing: [`u64::MAX`] when it never did or hears
 /// it on another network (#188). `None` while it is listed or its audio
 /// arrives.
-fn left(d: &Devices, ch: &dcontroller_api::Channels, source: &str) -> Option<u64> {
+fn left(d: &Devices, ch: &mcontrol_api::Channels, source: &str) -> Option<u64> {
     let mut takes = ch
         .rx
         .iter()
@@ -1368,30 +1365,30 @@ fn left(d: &Devices, ch: &dcontroller_api::Channels, source: &str) -> Option<u64
                 .is_some_and(|s| s.device.eq_ignore_ascii_case(source))
         })
         .peekable();
-    let is = |x: &dcontroller_api::Device| x.name.eq_ignore_ascii_case(source);
+    let is = |x: &mcontrol_api::Device| x.name.eq_ignore_ascii_case(source);
     if takes.peek().is_none() || takes.any(|r| r.receiving()) || d.devices.iter().any(is) {
         return None;
     }
-    let here = |a: &&dcontroller_api::Absent| is(&a.device) && a.elsewhere.is_none();
+    let here = |a: &&mcontrol_api::Absent| is(&a.device) && a.elsewhere.is_none();
     Some(d.absent.iter().find(here).map_or(u64::MAX, |a| a.ago_s))
 }
 
 /// The channels of `ch` subscribed to `source` that do not receive while
 /// it is listed (#345): how many, and in words each by its name, one its
 /// source has no more as such.
-fn deaf(d: &Devices, ch: &dcontroller_api::Channels, source: &str) -> Option<(usize, String)> {
+fn deaf(d: &Devices, ch: &mcontrol_api::Channels, source: &str) -> Option<(usize, String)> {
     let from = d
         .devices
         .iter()
         .find(|x| x.name.eq_ignore_ascii_case(source))?;
-    let deaf: Vec<&dcontroller_api::Source> = ch
+    let deaf: Vec<&mcontrol_api::Source> = ch
         .rx
         .iter()
         .filter(|r| r.state.is_some() && !r.receiving())
         .filter_map(|r| r.source.as_ref())
         .filter(|s| s.device.eq_ignore_ascii_case(source))
         .collect();
-    let gone = |s: &dcontroller_api::Source| {
+    let gone = |s: &mcontrol_api::Source| {
         from.channels.as_ref().is_some_and(|c| {
             !c.tx.is_empty()
                 && !c.tx.iter().any(|t| {
@@ -1401,7 +1398,7 @@ fn deaf(d: &Devices, ch: &dcontroller_api::Channels, source: &str) -> Option<(us
         })
     };
     let (gone, silent): (Vec<_>, Vec<_>) = deaf.iter().partition(|s| gone(s));
-    let named = |what: &str, all: &[&dcontroller_api::Source]| {
+    let named = |what: &str, all: &[&mcontrol_api::Source]| {
         let names: Vec<&str> = all.iter().map(|s| s.channel.as_str()).collect();
         (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))
     };
@@ -1472,7 +1469,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
     };
     // A device that was listed and is not now keeps its box (#122): it was
     // switched off, and the owner still needs to see it and its place.
-    let mut gone: Vec<(usize, &dcontroller_api::Device)> = Vec::new();
+    let mut gone: Vec<(usize, &mcontrol_api::Device)> = Vec::new();
     for a in &d.absent {
         if find(&g, &a.device.name).is_some() {
             continue;
@@ -2801,7 +2798,7 @@ fn marks(e: &Edge, shade: &str) -> (&'static str, String, String) {
     match &e.leg {
         None => ("", String::new(), end),
         Some(l) => {
-            let dir = match dcontroller_api::service::way(l.arrows) {
+            let dir = match mcontrol_api::service::way(l.arrows) {
                 "" => "none",
                 w => w,
             };
@@ -3004,7 +3001,7 @@ pub fn svg_with(g: &Graph, p: &Placed, chosen: Option<&Sel>, show: &Show) -> Str
 mod tests {
     #[test]
     fn a_video_node_left_out_draws_nothing_and_raises_nothing() {
-        use dcontroller_api::{VideoCapture, VideoConn, VideoNode, VideoReport};
+        use mcontrol_api::{VideoCapture, VideoConn, VideoNode, VideoReport};
         // Owner 5.12: cam2 has another role, not the editing rig, yet it
         // stood on the Map with its errors.
         let conn = |id: &str, source: &str, lost_1h| VideoConn {
@@ -3055,7 +3052,7 @@ mod tests {
 
     #[test]
     fn an_obs_boxs_dante_audio_is_no_video_line_and_its_loss_is_on_the_box() {
-        use dcontroller_api::{VideoConn, VideoReport};
+        use mcontrol_api::{VideoConn, VideoReport};
         // Owner 5.12: a "dante-input" box and line on the Video view is
         // odd and unclear; OBS's Dante audio is no video connection.
         let conn = |id: &str, kind: &str, input: &str, lost_1h| VideoConn {
@@ -3094,7 +3091,7 @@ mod tests {
 
     #[test]
     fn the_audio_and_the_video_layer_each_keep_their_own_connections() {
-        use dcontroller_api::{VideoConn, VideoReport};
+        use mcontrol_api::{VideoConn, VideoReport};
         let mut g = build(&net(), None, Span::H1);
         let audio_edges = g.edges.len();
         let audio_nodes: Vec<String> = g.nodes.iter().map(|n| n.name.clone()).collect();
@@ -3162,7 +3159,7 @@ mod tests {
 
     #[test]
     fn a_video_line_is_the_receivers_view_and_an_unnamed_source_is_named_by_its_input() {
-        use dcontroller_api::{VideoConn, VideoReport};
+        use mcontrol_api::{VideoConn, VideoReport};
         let mut g = build(&net(), None, Span::H1);
         let conn = |id: &str, source: &str, sink: &str, input: &str, dir: &str| VideoConn {
             id: id.into(),
@@ -3203,7 +3200,7 @@ mod tests {
 
     #[test]
     fn a_camera_says_the_quality_it_sends() {
-        use dcontroller_api::{VideoConn, VideoNode, VideoReport};
+        use mcontrol_api::{VideoConn, VideoNode, VideoReport};
         let node = |name: &str, kind: &str| VideoNode {
             name: name.into(),
             kind: kind.into(),
@@ -3267,7 +3264,7 @@ mod tests {
 
     #[test]
     fn an_unread_node_list_or_a_silent_video_node_is_named() {
-        use dcontroller_api::{VideoNode, VideoReport};
+        use mcontrol_api::{VideoNode, VideoReport};
         let node = |name: &str, error: Option<&str>| VideoNode {
             name: name.into(),
             kind: "cambox".into(),
@@ -3304,7 +3301,7 @@ mod tests {
     #[test]
     fn a_name_two_devices_answer_under_is_said_in_red_on_its_box() {
         let mut d = net();
-        d.same_names = vec![dcontroller_api::SameName {
+        d.same_names = vec![mcontrol_api::SameName {
             name: "DESK".into(),
             devices: vec![Default::default(), Default::default(), Default::default()],
         }];
@@ -3334,7 +3331,7 @@ mod tests {
     fn a_cameras_capture_loss_is_coloured_by_its_rate_a_minute() {
         // Owner 18.12.2026 (#292): up to 1 a minute no colour, above 1
         // amber, 3 and more red; the same rate in every range.
-        let c = |n: u64| dcontroller_api::VideoCapture {
+        let c = |n: u64| mcontrol_api::VideoCapture {
             lost_5m: n,
             lost_1h: n,
             lost_3h: n,
@@ -3372,7 +3369,7 @@ mod tests {
         // A camera read for one minute only (a fresh box or camera): its
         // rate is over that minute, never the whole range (review 4 of PR
         // #291); less than a minute counts as one.
-        let short = |n: u64, covered: u64| dcontroller_api::VideoCapture {
+        let short = |n: u64, covered: u64| mcontrol_api::VideoCapture {
             covered_s: [covered; 4],
             ..c(n)
         };
@@ -3385,7 +3382,7 @@ mod tests {
             "its reads' loss over its reads' time: 0.6 a minute (review 9 of PR #291)"
         );
         // Each range by what it read (review 5 of PR #291).
-        let windows = dcontroller_api::VideoCapture {
+        let windows = mcontrol_api::VideoCapture {
             covered_s: [60, 3600, 10_800, 21_600],
             ..c(10)
         };
@@ -3397,7 +3394,7 @@ mod tests {
     fn a_picture_that_never_arrived_or_came_late_is_red_on_its_line_said_apart() {
         // SNV 19.12.2026 06:03: cam2's line, 193 pictures never arrived in
         // one read and none lost: a 6 s freeze in the program (#259).
-        let c = dcontroller_api::VideoConn {
+        let c = mcontrol_api::VideoConn {
             id: "jxs:strih-snv:JXS cam2 src".into(),
             node: "strih-snv".into(),
             source: "cam2".into(),
@@ -3409,16 +3406,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(video_state(&c, Span::M5), State::Bad);
-        let late = dcontroller_api::VideoConn {
+        let late = mcontrol_api::VideoConn {
             nothing: [0; 4],
             late: [13, 13, 13, 13],
             ..c.clone()
         };
         assert_eq!(video_state(&late, Span::H1), State::Bad);
         let mut g = build(&net(), None, Span::M5);
-        let v = dcontroller_api::VideoReport {
+        let v = mcontrol_api::VideoReport {
             nodes: ["cam2", "strih-snv"]
-                .map(|n| dcontroller_api::VideoNode {
+                .map(|n| mcontrol_api::VideoNode {
                     name: n.into(),
                     kind: "obs".into(),
                     ..Default::default()
@@ -3436,7 +3433,7 @@ mod tests {
         assert_eq!(e.state, State::Bad);
         // The label says the kinds it has, the alarm all three.
         assert_eq!(e.lost.as_deref(), Some("193 never arrived"));
-        let both = dcontroller_api::VideoConn {
+        let both = mcontrol_api::VideoConn {
             lost_5m: 30,
             late: [7, 7, 7, 7],
             ..Default::default()
@@ -3453,7 +3450,7 @@ mod tests {
         // receiver, so the owner's rule of 18.12.2026 (#292) holds here
         // too: up to 1 a minute no colour. PP's event of 20.12.2026: cam4
         // 3 duplicated in 5 minutes, nothing lost, its line was amber.
-        let c = |dup: u64, skip: u64| dcontroller_api::VideoConn {
+        let c = |dup: u64, skip: u64| mcontrol_api::VideoConn {
             latency_ms: Some(70.0),
             duplicated_5m: dup,
             duplicated_1h: dup,
@@ -3485,27 +3482,27 @@ mod tests {
             assert_eq!(unlost_state(n, secs), state, "{n} in {secs} s");
         }
         // A lost frame is red at once, and no latency stays not measured.
-        let lost = dcontroller_api::VideoConn {
+        let lost = mcontrol_api::VideoConn {
             lost_5m: 1,
             ..c(3, 0)
         };
         assert_eq!(video_state(&lost, Span::M5), State::Bad);
-        let unmeasured = dcontroller_api::VideoConn {
+        let unmeasured = mcontrol_api::VideoConn {
             latency_ms: None,
             ..c(3, 0)
         };
         assert_eq!(video_state(&unmeasured, Span::M5), State::Unknown);
         // The amber line says why (#345).
-        let graph_of = |c: &dcontroller_api::VideoConn| {
+        let graph_of = |c: &mcontrol_api::VideoConn| {
             let mut g = Graph::default();
-            let v = dcontroller_api::VideoReport {
+            let v = mcontrol_api::VideoReport {
                 nodes: ["cam", "strih"]
-                    .map(|n| dcontroller_api::VideoNode {
+                    .map(|n| mcontrol_api::VideoNode {
                         name: n.into(),
                         ..Default::default()
                     })
                     .to_vec(),
-                connections: vec![dcontroller_api::VideoConn {
+                connections: vec![mcontrol_api::VideoConn {
                     id: "x".into(),
                     node: "strih".into(),
                     source: "cam".into(),
@@ -3532,7 +3529,7 @@ mod tests {
 
     #[test]
     fn a_cameras_capture_loss_is_its_boxs_badge_and_a_line_in_the_strip() {
-        use dcontroller_api::{VideoCapture, VideoConn, VideoNode, VideoReport};
+        use mcontrol_api::{VideoCapture, VideoConn, VideoNode, VideoReport};
         let mut g = build(&net(), None, Span::H1);
         let node = |name: &str, kind: &str, capture| VideoNode {
             name: name.into(),
@@ -3622,7 +3619,7 @@ mod tests {
 
     #[test]
     fn video_connections_are_lines_of_their_own_kind_coloured_by_frames_lost() {
-        use dcontroller_api::{VideoConn, VideoNode, VideoReport};
+        use mcontrol_api::{VideoConn, VideoNode, VideoReport};
         let mut g = build(&net(), None, Span::H1);
         let dante = g
             .nodes
@@ -3727,7 +3724,7 @@ mod tests {
 
     #[test]
     fn a_jpeg_xs_line_says_what_its_resend_recovered_and_its_damaged_pictures() {
-        use dcontroller_api::{VideoConn, VideoReport, VideoResend};
+        use mcontrol_api::{VideoConn, VideoReport, VideoResend};
         let r = |recovered, too_late| VideoResend {
             asked_packets: 20,
             asked_slices: 5,
@@ -3809,7 +3806,7 @@ mod tests {
 
     #[test]
     fn a_jpeg_xs_line_takes_its_quality_the_worse_state_its_bpp_and_its_node_line() {
-        use dcontroller_api::{VideoConn, VideoReport};
+        use mcontrol_api::{VideoConn, VideoReport};
         // camera-box issue 1589's fields (#245), as its
         // bundle_state_video.py writes them on strih-snv.
         let conn = |id: &str, source: &str, health: Option<&str>, problems: &[&str]| VideoConn {
@@ -4088,7 +4085,7 @@ mod tests {
 
     #[test]
     fn a_video_nodes_outputs_quality_is_its_boxs_badge_and_its_own_state() {
-        use dcontroller_api::{VideoConn, VideoNode, VideoReport};
+        use mcontrol_api::{VideoConn, VideoNode, VideoReport};
         // The strih's program output as camera-box writes it (#245): an
         // `out` record, `sink` the node itself, no `source`.
         let out = |id: &str, health: &str, problems: &[&str]| VideoConn {
@@ -4203,7 +4200,7 @@ mod tests {
     #[test]
 
     fn a_devices_box_carries_its_own_dsync_clock() {
-        use dcontroller_api::{ClockNode, Clocks, Follower};
+        use mcontrol_api::{ClockNode, Clocks, Follower};
         let mut g = build(&net(), None, Span::H1);
         let name = g
             .nodes
@@ -4257,18 +4254,18 @@ mod tests {
     }
 
     /// A device's dsync clock follower, ready, locked to PTP.
-    fn follower(device: &str, settled: bool, holdover: bool) -> dcontroller_api::ClockNode {
-        dcontroller_api::ClockNode {
+    fn follower(device: &str, settled: bool, holdover: bool) -> mcontrol_api::ClockNode {
+        mcontrol_api::ClockNode {
             device: device.into(),
             ready: true,
             source: "follower".into(),
-            follower: Some(dcontroller_api::Follower {
+            follower: Some(mcontrol_api::Follower {
                 locked: true,
                 settled,
                 holdover,
-                ..dcontroller_api::Follower::default()
+                ..mcontrol_api::Follower::default()
             }),
-            ..dcontroller_api::ClockNode::default()
+            ..mcontrol_api::ClockNode::default()
         }
     }
 
@@ -4284,9 +4281,9 @@ mod tests {
         let mut g = build(&d, None, Span::default());
         with_dsync(
             &mut g,
-            &dcontroller_api::Clocks {
+            &mcontrol_api::Clocks {
                 nodes: vec![follower("mbc", false, false), follower("band", true, true)],
-                ..dcontroller_api::Clocks::default()
+                ..mcontrol_api::Clocks::default()
             },
         );
         let state = |n: &str| node_state(&g, node_of(&g, n).unwrap()).0;
@@ -4305,16 +4302,16 @@ mod tests {
             ],
             ..Devices::default()
         };
-        let node = |device: &str, poll: &str| dcontroller_api::ClockNode {
+        let node = |device: &str, poll: &str| mcontrol_api::ClockNode {
             device: device.into(),
             ready: true,
             source: "service".into(),
-            service: Some(dcontroller_api::ServicePoll {
+            service: Some(mcontrol_api::ServicePoll {
                 poll: poll.into(),
                 locked: false,
-                ..dcontroller_api::ServicePoll::default()
+                ..mcontrol_api::ServicePoll::default()
             }),
-            ..dcontroller_api::ClockNode::default()
+            ..mcontrol_api::ClockNode::default()
         };
         // After an anchor dstack calls each of them a holdover: the same
         // words once it lasts.
@@ -4332,9 +4329,9 @@ mod tests {
         let mut g = build(&d, None, Span::default());
         with_dsync(
             &mut g,
-            &dcontroller_api::Clocks {
+            &mcontrol_api::Clocks {
                 nodes: vec![node("stopped", "no reply"), node("loose", "usable")],
-                ..dcontroller_api::Clocks::default()
+                ..mcontrol_api::Clocks::default()
             },
         );
         let said = |n: &str| node_state(&g, node_of(&g, n).unwrap());
@@ -4390,11 +4387,11 @@ mod tests {
 
     use super::testkit::{dev, sum};
     use super::*;
-    use dcontroller_api::{BridgePoint, BridgeSummary, Clock, Source};
+    use mcontrol_api::{BridgePoint, BridgeSummary, Clock, Source};
 
     #[test]
     fn a_line_with_resend_on_shows_its_recovered_and_its_missing_as_trouble() {
-        use dcontroller_api::resend::ResendLine;
+        use mcontrol_api::resend::ResendLine;
         let d = Devices {
             devices: vec![dev("mbc", 2, &[]), dev("obs", 0, &[Some("mbc")])],
             ..Devices::default()
@@ -4455,7 +4452,7 @@ mod tests {
         // #163: the receiver says connected, the flow to it has the slot empty.
         let mut d = net();
         let amp = d.devices.iter_mut().find(|x| x.name == "amp").unwrap();
-        amp.carriage = vec![dcontroller_api::Carriage {
+        amp.carriage = vec![mcontrol_api::Carriage {
             rx_channel: 2,
             rx_label: "02".into(),
             source: Source {
@@ -4690,7 +4687,7 @@ mod tests {
         let mut d = net();
         let mut off = dev("obs-pc", 0, &[Some("player"), Some("player")]);
         off.manufacturer = Some("OBS".into());
-        d.absent = vec![dcontroller_api::Absent {
+        d.absent = vec![mcontrol_api::Absent {
             device: off,
             last_seen: 1000,
             ago_s: 2 * 3600 + 60,
@@ -4712,7 +4709,7 @@ mod tests {
         assert!(e.title.contains("2 channels"));
         // Heard on another network instead (#188, 6.12: the choir's AVIO
         // played from the LAN while the Map said it was gone).
-        d.absent[0].elsewhere = Some(dcontroller_api::Elsewhere {
+        d.absent[0].elsewhere = Some(mcontrol_api::Elsewhere {
             address: "10.77.9.167".into(),
             interface: "enp2s0".into(),
         });
@@ -4740,7 +4737,7 @@ mod tests {
         let pc = node_of(&g, "obs-pc").unwrap();
         assert_eq!(g.edges.iter().filter(|e| e.to == pc).count(), 1);
         // The same for a receiver that is on at the other venue (#188).
-        d.absent[0].elsewhere = Some(dcontroller_api::Elsewhere {
+        d.absent[0].elsewhere = Some(mcontrol_api::Elsewhere {
             address: "10.77.9.20".into(),
             interface: "enp2s0".into(),
         });
@@ -5252,9 +5249,9 @@ mod tests {
     fn a_device_subscribed_to_itself_is_a_loop_on_its_box() {
         let mut solo = dev("solo", 2, &[Some("solo")]);
         // Its latency known (#213: a line with none has no label).
-        solo.settings = Some(dcontroller_api::Settings {
+        solo.settings = Some(mcontrol_api::Settings {
             latency_active_us: Some(1000),
-            ..dcontroller_api::Settings::default()
+            ..mcontrol_api::Settings::default()
         });
         let d = Devices {
             devices: vec![solo],

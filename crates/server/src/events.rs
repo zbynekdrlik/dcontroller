@@ -3,11 +3,11 @@
 //! entry; set by `POST /api/events` as a logged change, read by
 //! `GET /api/events`, by the event set (`readiness`, `due`) and by the rig's
 //! event watch on dev1, which tells the projects. What a day has by the plan
-//! is pure in `dcontroller_api::events`.
+//! is pure in `mcontrol_api::events`.
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use dcontroller_api as api;
+use mcontrol_api as api;
 use rusqlite::{OptionalExtension, params};
 use tracing::{info, warn};
 

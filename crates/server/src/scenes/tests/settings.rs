@@ -345,7 +345,7 @@ fn a_service_silent_at_the_switch_gets_its_settings_once_also_after_a_restart() 
     // Its config did not answer though its status was fresh: still waiting.
     site.pass();
     site.pass();
-    // dcontroller starts anew while it is off.
+    // mcontrol starts anew while it is off.
     site.services = Arc::new(Services::new(&[a.clone(), b.clone()]));
     site.scenes = Scenes::with_services(Arc::clone(&site.services));
     site.services.read_all();

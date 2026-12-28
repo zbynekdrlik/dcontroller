@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use dcontroller_api::{State, losses as api};
 use dstack::discover::Device;
 use dstack::info::{FlowLosses, LossFigures, client};
 use dstack::network_floor::Version;
+use mcontrol_api::{State, losses as api};
 use tracing::{info, warn};
 
 use crate::dante::Shared;

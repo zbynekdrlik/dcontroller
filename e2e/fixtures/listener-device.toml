@@ -3,7 +3,7 @@
 # test device, renames the test device and sees the subscription follow,
 # then stops and forgets it. state_file is appended by the spec.
 name = "dc-e2e-listener"
-manufacturer = "dcontroller-e2e"
+manufacturer = "mcontrol-e2e"
 model = "listener-box"
 sample_rate = 48000
 encoding = 24

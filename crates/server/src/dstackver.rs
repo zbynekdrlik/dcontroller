@@ -127,10 +127,7 @@ fn value_in(text: &str, key: &str) -> Result<String, String> {
 /// One read of an entry's pin file.
 async fn read(client: &Http<Full<Bytes>>, e: &Entry) -> Result<String, Miss> {
     let question = Request::get(&e.url)
-        .header(
-            header::USER_AGENT,
-            format!("dcontroller/{}", crate::VERSION),
-        )
+        .header(header::USER_AGENT, format!("mcontrol/{}", crate::VERSION))
         .body(Full::default())
         .map_err(|e| Miss::Unreachable(e.to_string()))?;
     let (status, body) = http::exchange(client, question, TIMEOUT)

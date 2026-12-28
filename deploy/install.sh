@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Install or update dcontroller on the server box. Run as root from an
-# unpacked release directory holding: dcontroller (binary), web/ (trunk dist),
-# dcontroller.service (and dante-guard.*: an enabled guard gets this
-# release's rules; dcontroller-sni.service: the SNI proxy with [sni]). Keeps
-# /etc/dcontroller/config.toml if present (it must pass `dcontroller
+# Install or update mcontrol on the server box. Run as root from an
+# unpacked release directory holding: mcontrol (binary), web/ (trunk dist),
+# mcontrol.service (and dante-guard.*: an enabled guard gets this
+# release's rules; mcontrol-sni.service: the SNI proxy with [sni]). Keeps
+# /etc/mcontrol/config.toml if present (it must pass `mcontrol
 # --check-config`); otherwise writes it from DC_BIND and DC_IFACE.
 #
 # With [sni] in the config (#247), the box's SNI proxy on :443 (HAProxy, run
-# by dcontroller-sni.service, never the distro's haproxy.service): haproxy is
+# by mcontrol-sni.service, never the distro's haproxy.service): haproxy is
 # installed if missing, the distro's unit stopped and disabled, and
-# /etc/dcontroller/sni.cfg written from [sni] and checked (`haproxy -c`)
-# before anything is swapped; last, once the new dcontroller answers, the
+# /etc/mcontrol/sni.cfg written from [sni] and checked (`haproxy -c`)
+# before anything is swapped; last, once the new mcontrol answers, the
 # proxy is (re)started when its config or unit changed, else left running. A proxy that does not start gets its previous
 # config back (a first one is stopped and disabled) and the script fails.
 # Without [sni] nothing of the proxy is installed, started or touched.
@@ -23,23 +23,39 @@
 set -euo pipefail
 
 src=$(cd "$(dirname "$0")" && pwd)
-opt=/opt/dcontroller
-etc=/etc/dcontroller
+opt=/opt/mcontrol
+etc=/etc/mcontrol
 cfg=$etc/config.toml
-unit=/etc/systemd/system/dcontroller.service
-test -x "$src/dcontroller" || { echo "missing $src/dcontroller" >&2; exit 1; }
+unit=/etc/systemd/system/mcontrol.service
+test -x "$src/mcontrol" || { echo "missing $src/mcontrol" >&2; exit 1; }
 test -f "$src/web/index.html" || { echo "missing $src/web/index.html" >&2; exit 1; }
 
-id dcontroller >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin dcontroller
+# An install under this project's older name is moved here first (#197). Any
+# exit before the last line of this script moves it back as it was.
+# shellcheck source=move-in.sh source-path=SCRIPTDIR
+. "$src/move-in.sh"
+swapped=0
+sni_new=""   # the SNI proxy's new config, until it is in place
+at_exit() {
+    trap '' INT TERM HUP
+    set +e
+    if [ -n "$sni_new" ]; then rm -f "$sni_new"; fi
+    move_back
+}
+trap at_exit EXIT
+trap 'exit 1' INT TERM HUP
+if move_needed; then move_in; fi
+
+id mcontrol >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin mcontrol
 install -d -m 0755 "$opt"
-install -d -m 0750 -o root -g dcontroller "$etc"
+install -d -m 0750 -o root -g mcontrol "$etc"
 
 bind=""
 created_cfg=0
 healthy() {   # the service answers /api/version within ~15 s
     local i
     for i in $(seq 1 30); do
-        if systemctl is-active -q dcontroller.service \
+        if systemctl is-active -q mcontrol.service \
             && curl -fsS -m 2 "http://$bind/api/version" >/dev/null 2>&1; then
             return 0
         fi
@@ -49,10 +65,7 @@ healthy() {   # the service answers /api/version within ~15 s
 }
 
 had_old=0
-swapped=0
-sni_new=""   # the SNI proxy's new config, until it is in place
-trap 'if [ -n "$sni_new" ]; then rm -f "$sni_new"; fi' EXIT
-[ -x "$opt/dcontroller" ] && had_old=1
+[ -x "$opt/mcontrol" ] && had_old=1
 
 step() { "$@" || echo "rollback step failed: $*" >&2; }
 
@@ -64,27 +77,28 @@ rollback() {
     trap '' INT TERM HUP   # finish the restore even if signalled again
     set +e
     echo "install failed; rolling back" >&2
+    [ "$moved" = 1 ] && exit 1   # `move_back` does it all
     if [ "$had_old" = 1 ] && [ "$swapped" = 0 ]; then
         echo "failed before the swap; the running version is untouched" >&2
     elif [ "$had_old" = 1 ]; then
-        [ -e "$opt/dcontroller.old" ] && step mv -f "$opt/dcontroller.old" "$opt/dcontroller"
+        [ -e "$opt/mcontrol.old" ] && step mv -f "$opt/mcontrol.old" "$opt/mcontrol"
         if [ -d "$opt/web.old" ]; then step rm -rf "$opt/web"; step mv "$opt/web.old" "$opt/web"; fi
         [ -e "$unit.old" ] && step mv -f "$unit.old" "$unit"
         step systemctl daemon-reload
-        systemctl reset-failed dcontroller.service 2>/dev/null
-        step systemctl restart dcontroller.service
+        systemctl reset-failed mcontrol.service 2>/dev/null
+        step systemctl restart mcontrol.service
         if [ -z "$bind" ]; then echo "previous version restarted" >&2
         elif healthy; then echo "previous version restored and answering" >&2
         else echo "previous version NOT answering" >&2; fi
     else
-        systemctl disable --now -q dcontroller.service 2>/dev/null
-        step rm -rf "$opt/dcontroller" "$opt/web" "$opt/web.old" "$unit"
+        systemctl disable --now -q mcontrol.service 2>/dev/null
+        step rm -rf "$opt/mcontrol" "$opt/web" "$opt/web.old" "$unit"
         [ "$created_cfg" = 1 ] && step rm -f "$cfg"
         step systemctl daemon-reload
-        systemctl reset-failed dcontroller.service 2>/dev/null
+        systemctl reset-failed mcontrol.service 2>/dev/null
         echo "first install removed" >&2
     fi
-    rm -rf "$opt/dcontroller.new" "$opt/web.new" "$unit.new"
+    rm -rf "$opt/mcontrol.new" "$opt/web.new" "$unit.new"
     exit 1
 }
 trap rollback ERR INT TERM HUP
@@ -97,7 +111,7 @@ if [ ! -f "$cfg" ]; then
         || { echo "no such interface: $DC_IFACE" >&2; exit 1; }
     tmp=$(mktemp "$etc/.config.XXXXXX")
     printf 'bind = "%s"\nweb_dir = "%s/web"\ndante_interface = "%s"\n' "$DC_BIND" "$opt" "$DC_IFACE" > "$tmp"
-    chown root:dcontroller "$tmp" && chmod 0640 "$tmp"
+    chown root:mcontrol "$tmp" && chmod 0640 "$tmp"
     mv "$tmp" "$cfg"
     created_cfg=1
 fi
@@ -107,9 +121,9 @@ if grep -q '^guard_users *=' "$cfg"; then
     sed -i '/^guard_users *=/d' "$cfg"
     echo "config: removed guard_users (the generic Dante-leg filter names no user)"
 fi
-chown root:dcontroller "$cfg" && chmod 0640 "$cfg"
+chown root:mcontrol "$cfg" && chmod 0640 "$cfg"
 # The new binary must accept the config; it also tells us where to probe.
-if ! bind=$("$src/dcontroller" --check-config "$cfg"); then
+if ! bind=$("$src/mcontrol" --check-config "$cfg"); then
     echo "config $cfg refused by the new version" >&2
     trap - ERR INT TERM HUP
     [ "$created_cfg" = 1 ] && rm -f "$cfg"
@@ -119,15 +133,15 @@ fi
 # The SNI proxy's config from [sni] (#247): rendered by the new version
 # (nothing without [sni]) and checked by haproxy before anything is swapped.
 sni_cfg=$etc/sni.cfg
-sni_unit=/etc/systemd/system/dcontroller-sni.service
-if ! sni_text=$("$src/dcontroller" --sni-config "$cfg"); then
+sni_unit=/etc/systemd/system/mcontrol-sni.service
+if ! sni_text=$("$src/mcontrol" --sni-config "$cfg"); then
     echo "config $cfg: the new version did not render [sni]" >&2
     trap - ERR INT TERM HUP
     [ "$created_cfg" = 1 ] && rm -f "$cfg"
     exit 1
 fi
 if [ -n "$sni_text" ]; then
-    test -f "$src/dcontroller-sni.service" || { echo "missing $src/dcontroller-sni.service" >&2; false; }
+    test -f "$src/mcontrol-sni.service" || { echo "missing $src/mcontrol-sni.service" >&2; false; }
     if [ ! -x /usr/sbin/haproxy ]; then
         echo "[sni]: installing haproxy"
         export DEBIAN_FRONTEND=noninteractive
@@ -137,7 +151,7 @@ if [ -n "$sni_text" ]; then
         [ -x /usr/sbin/haproxy ] || { echo "[sni]: haproxy could not be installed" >&2; false; }
     fi
     # The distro's own unit never runs (the package starts it on install):
-    # dcontroller-sni.service owns the proxy.
+    # mcontrol-sni.service owns the proxy.
     if systemctl is-enabled -q haproxy.service 2>/dev/null || systemctl is-active -q haproxy.service; then
         systemctl disable --now -q haproxy.service
         echo "[sni]: the distro's haproxy.service stopped and disabled"
@@ -155,56 +169,57 @@ if [ -n "$sni_text" ]; then
 fi
 
 # Stage the new release next to the live one.
-install -m 0755 "$src/dcontroller" "$opt/dcontroller.new"
+install -m 0755 "$src/mcontrol" "$opt/mcontrol.new"
 rm -rf "$opt/web.new" && cp -r "$src/web" "$opt/web.new" && chmod -R a+rX "$opt/web.new"
-install -m 0644 "$src/dcontroller.service" "$unit.new"
+install -m 0644 "$src/mcontrol.service" "$unit.new"
 
 
 # Swap: keep the previous release as *.old until the new one answers.
 swapped=1
-rm -rf "$opt/web.old" "$opt/dcontroller.old" "$unit.old"
+rm -rf "$opt/web.old" "$opt/mcontrol.old" "$unit.old"
 if [ "$had_old" = 1 ]; then
-    cp -p "$opt/dcontroller" "$opt/dcontroller.old"
+    cp -p "$opt/mcontrol" "$opt/mcontrol.old"
     if [ -f "$unit" ]; then cp -p "$unit" "$unit.old"; fi
 fi
 if [ -d "$opt/web" ]; then mv "$opt/web" "$opt/web.old"; fi
 mv "$opt/web.new" "$opt/web"
-mv -f "$opt/dcontroller.new" "$opt/dcontroller"
+mv -f "$opt/mcontrol.new" "$opt/mcontrol"
 mv -f "$unit.new" "$unit"
 systemctl daemon-reload
-systemctl enable -q dcontroller.service
-systemctl reset-failed dcontroller.service 2>/dev/null || true
-systemctl restart dcontroller.service
+systemctl enable -q mcontrol.service
+systemctl reset-failed mcontrol.service 2>/dev/null || true
+systemctl restart mcontrol.service
 healthy || false
 served=$(curl -fsS -m 2 "http://$bind/api/version")
 trap - ERR INT TERM HUP
-echo "dcontroller $served active"
-# The rollback needed the previous release only until the new one answered.
-rm -rf "$opt/dcontroller.old" "$opt/web.old" "$unit.old"
+echo "mcontrol $served active"
+# The rollback needed the previous release only until the new one answered;
+# a move may still go back, so there it stays to the end.
+if [ "$moved" = 0 ]; then rm -rf "$opt/mcontrol.old" "$opt/web.old" "$unit.old"; fi
 
 # The far senders' bridges (#190): their template unit and the server's
 # right to start, stop and restart them (polkit, that unit only). A running
 # bridge keeps running: its audio goes on across the deploy, and it takes
 # this release on the page's Restart. A configured bridge that does not run
 # is started; one no longer configured is stopped and disabled.
-install -m 0644 "$src/dcontroller-far@.service" /etc/systemd/system/dcontroller-far@.service
+install -m 0644 "$src/mcontrol-far@.service" /etc/systemd/system/mcontrol-far@.service
 install -d -m 0755 /etc/polkit-1/rules.d
-install -m 0644 "$src/dcontroller-far.rules" /etc/polkit-1/rules.d/50-dcontroller-far.rules
+install -m 0644 "$src/mcontrol-far.rules" /etc/polkit-1/rules.d/50-mcontrol-far.rules
 systemctl daemon-reload
-senders=$("$opt/dcontroller" --far-senders "$cfg")
+senders=$("$opt/mcontrol" --far-senders "$cfg")
 for s in $senders; do
-    systemctl enable -q "dcontroller-far@$s.service"
-    if systemctl is-active -q "dcontroller-far@$s.service"; then
+    systemctl enable -q "mcontrol-far@$s.service"
+    if systemctl is-active -q "mcontrol-far@$s.service"; then
         echo "far bridge $s: running, left as it is"
     else
-        systemctl start "dcontroller-far@$s.service"
+        systemctl start "mcontrol-far@$s.service"
         echo "far bridge $s: started"
     fi
 done
-known=$( { systemctl list-units --all --plain --no-legend 'dcontroller-far@*.service' | awk '{print $1}'
-    ls /etc/systemd/system/multi-user.target.wants/ 2>/dev/null | grep '^dcontroller-far@.*\.service$' || true; } | sort -u)
+known=$( { systemctl list-units --all --plain --no-legend 'mcontrol-far@*.service' | awk '{print $1}'
+    ls /etc/systemd/system/multi-user.target.wants/ 2>/dev/null | grep '^mcontrol-far@.*\.service$' || true; } | sort -u)
 for u in $known; do
-    s=${u#dcontroller-far@}; s=${s%.service}
+    s=${u#mcontrol-far@}; s=${s%.service}
     if ! grep -qx -- "$s" <<<"$senders"; then
         systemctl disable --now -q "$u"
         echo "far bridge $s: no longer configured, stopped and disabled"
@@ -226,12 +241,12 @@ fi
 
 # The SNI proxy (#247), only with [sni], last: a proxy that does not start
 # fails the install after the far bridges and the guard are done. An
-# unchanged proxy keeps running: a dcontroller deploy does not cut the other
+# unchanged proxy keeps running: a mcontrol deploy does not cut the other
 # apps' connections. A `.old` copy left means an earlier switch was cut
 # short (the file on disk may not be what runs): that is no "unchanged".
 if [ -n "$sni_new" ]; then
-    if cmp -s "$sni_new" "$sni_cfg" && cmp -s "$src/dcontroller-sni.service" "$sni_unit" \
-        && [ ! -e "$sni_cfg.old" ] && systemctl is-active -q dcontroller-sni.service; then
+    if cmp -s "$sni_new" "$sni_cfg" && cmp -s "$src/mcontrol-sni.service" "$sni_unit" \
+        && [ ! -e "$sni_cfg.old" ] && systemctl is-active -q mcontrol-sni.service; then
         echo "sni proxy: config and unit unchanged, left running"
     else
         had_sni=0
@@ -240,34 +255,40 @@ if [ -n "$sni_new" ]; then
         if [ -f "$sni_unit" ]; then cp -p "$sni_unit" "$sni_unit.old"; fi
         mv -f "$sni_new" "$sni_cfg"
         sni_new=""
-        install -m 0644 "$src/dcontroller-sni.service" "$sni_unit"
+        install -m 0644 "$src/mcontrol-sni.service" "$sni_unit"
         systemctl daemon-reload
-        systemctl enable -q dcontroller-sni.service
-        systemctl reset-failed dcontroller-sni.service 2>/dev/null || true
-        if systemctl restart dcontroller-sni.service && systemctl is-active -q dcontroller-sni.service; then
+        systemctl enable -q mcontrol-sni.service
+        systemctl reset-failed mcontrol-sni.service 2>/dev/null || true
+        move_proxy
+        if systemctl restart mcontrol-sni.service && systemctl is-active -q mcontrol-sni.service; then
             rm -f "$sni_cfg.old" "$sni_unit.old"
             echo "sni proxy: listening ($sni_cfg)"
         else
             echo "sni proxy did not start; its journal:" >&2
-            journalctl -u dcontroller-sni.service -n 20 --no-pager >&2 || true
+            journalctl -u mcontrol-sni.service -n 20 --no-pager >&2 || true
             if [ "$had_sni" = 1 ]; then
                 mv -f "$sni_cfg.old" "$sni_cfg"
                 if [ -f "$sni_unit.old" ]; then mv -f "$sni_unit.old" "$sni_unit"; fi
                 systemctl daemon-reload
-                systemctl reset-failed dcontroller-sni.service 2>/dev/null || true
-                if systemctl restart dcontroller-sni.service; then
+                systemctl reset-failed mcontrol-sni.service 2>/dev/null || true
+                if systemctl restart mcontrol-sni.service; then
                     echo "sni proxy: the previous config restored and running" >&2
                 else
                     echo "sni proxy: the previous config restored, NOT running" >&2
                 fi
             else
-                systemctl disable --now -q dcontroller-sni.service
+                systemctl disable --now -q mcontrol-sni.service
                 rm -f "$sni_cfg" "$sni_unit" "$sni_unit.old"
                 systemctl daemon-reload
-                systemctl reset-failed dcontroller-sni.service 2>/dev/null || true
+                systemctl reset-failed mcontrol-sni.service 2>/dev/null || true
                 echo "sni proxy: the first one stopped, disabled and removed" >&2
             fi
             exit 1
         fi
     fi
+fi
+
+if [ "$moved" = 1 ]; then
+    move_done
+    rm -rf "$opt/mcontrol.old" "$opt/web.old" "$unit.old"
 fi

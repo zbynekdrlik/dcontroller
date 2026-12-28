@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use dcontroller::alarms::{Alarms, Judge};
-use dcontroller::history::unix_now;
-use dcontroller::{Config, Shared, app};
-use dcontroller_api as api;
 use http_body_util::BodyExt;
+use mcontrol::alarms::{Alarms, Judge};
+use mcontrol::history::unix_now;
+use mcontrol::{Config, Shared, app};
+use mcontrol_api as api;
 use tower::ServiceExt;
 
 use crate::common::{off, post_as_op, web};
@@ -88,10 +88,10 @@ async fn the_open_alarms_and_those_of_the_last_days_newest_first() {
          [alarms]\nproduction = {{ service = \"{service}\", pointer = \"/event_live\", equals = true }}\n"
     ))
     .unwrap();
-    let ids = dcontroller::services::check(&cfg.services).unwrap();
-    let services = Arc::new(dcontroller::services::Services::new(&ids));
+    let ids = mcontrol::services::check(&cfg.services).unwrap();
+    let services = Arc::new(mcontrol::services::Services::new(&ids));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
     for _ in 0..100 {
         if services.snapshot(Instant::now())[0].health.is_some() {
             break;
@@ -102,7 +102,7 @@ async fn the_open_alarms_and_those_of_the_last_days_newest_first() {
     let alarms = cfg.alarms.clone().unwrap();
     let shared = Shared {
         services,
-        readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
+        readiness: Arc::new(mcontrol::readiness::Event::new(cfg.event.clone())),
         alarms: Arc::new(Alarms::new(cfg.alarms, None)),
         ..off()
     };

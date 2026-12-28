@@ -39,7 +39,7 @@ impl std::fmt::Debug for Token {
 }
 
 /// The token in `path`: one line of at most [`MAX_TOKEN_LEN`] printable
-/// characters, no space, in a file others may not read (`root:dcontroller
+/// characters, no space, in a file others may not read (`root:mcontrol
 /// 0640`). An error names the file, never its content.
 pub fn load_token(path: &Path) -> Result<Token, String> {
     let meta =
@@ -49,7 +49,7 @@ pub fn load_token(path: &Path) -> Result<Token, String> {
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o007 != 0 {
             return Err(format!(
-                "token file {} may be read by others (keep it root:dcontroller 0640)",
+                "token file {} may be read by others (keep it root:mcontrol 0640)",
                 path.display()
             ));
         }

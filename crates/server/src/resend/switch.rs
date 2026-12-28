@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use dcontroller_api as dapi;
-use dcontroller_api::resend as api;
 use dstack::device::valid_device_name;
 use dstack::info::client;
 use dstack::info::resend_links::{Outcome, ResendState, Switched};
+use mcontrol_api as dapi;
+use mcontrol_api::resend as api;
 use tracing::{info, warn};
 
 use super::{Latest, WAIT, automatic_links, listed};

@@ -3,8 +3,8 @@
 //! audiu"): a PC, a rig service, a video node; and a row whose lines make
 //! it higher than its words.
 
-use dcontroller_api::service::{Service, ServiceMachine};
-use dcontroller_api::{DeviceShow, MapShow, machine_key};
+use mcontrol_api::service::{Service, ServiceMachine};
+use mcontrol_api::{DeviceShow, MapShow, machine_key};
 
 use super::super::{
     Graph, Layer, Node, NodeKind, Rect, Span, State, build, layout, machine_node_of, only, rows_of,
@@ -154,7 +154,7 @@ fn intercom() -> Graph {
             rx.source = None;
         }
     }
-    d.absent.push(dcontroller_api::Absent {
+    d.absent.push(mcontrol_api::Absent {
         device: gone,
         last_seen: 1,
         ago_s: 90_000,
@@ -251,9 +251,9 @@ fn a_rows_web_address_stands_right_under_its_name_however_many_lines_end_there()
     // its address stood below the gap.
     let g = snv();
     let page = |g: &mut Graph| {
-        service(g, "10.77.9.202:9240").pages = vec![dcontroller_api::Page {
+        service(g, "10.77.9.202:9240").pages = vec![mcontrol_api::Page {
             url: "https://tally.example/".into(),
-            ..dcontroller_api::Page::default()
+            ..mcontrol_api::Page::default()
         }];
     };
     let gap = |g: &Graph| {

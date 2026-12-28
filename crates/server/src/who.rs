@@ -8,9 +8,9 @@
 
 use std::net::Ipv4Addr;
 
-use dcontroller_api as api;
 use dstack::info::client::{self as info_client, InfoError, SubChanges};
 use dstack::info::sub_changes::{Change, Source};
+use mcontrol_api as api;
 
 /// What an outside subscription change says when the device named no
 /// controller.

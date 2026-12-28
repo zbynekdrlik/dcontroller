@@ -12,13 +12,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU16};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dcontroller_api as api;
 use dstack::arc::client::{REPLY_TIMEOUT, ReadError, Udp, read_directory};
 use dstack::arc::control::{self, WriteError};
 use dstack::ctl::Requests;
 use dstack::device::{valid_channel_name, valid_device_name};
 use dstack::discover::Device;
 use dstack::info::client as info_client;
+use mcontrol_api as api;
 use tracing::{info, warn};
 
 use crate::dante::{self, Shared};

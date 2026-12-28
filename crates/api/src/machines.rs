@@ -34,7 +34,7 @@
 //! address or a box's name) goes where that box goes: a row of its machine
 //! once the box is in one. A group of one part is a machine only when its
 //! part has a word or is joined to a name that is not its own (case aside:
-//! the one Dante device dcontroller knows of a PC, joined to the PC's name,
+//! the one Dante device mcontrol knows of a PC, joined to the PC's name,
 //! #260 "every PC reads as a PC"); a lone part with neither stays a box.
 
 use crate::service::{Service, programs};
@@ -121,7 +121,7 @@ pub fn group(parts: &[Part], joins: &[MachineJoin]) -> Vec<Machine> {
     let word = words(parts);
     // A part that is a machine even alone: its services name one, or it is
     // joined to a name that is not its own (#260, every PC reads as a PC:
-    // the one Dante device dcontroller knows of a PC, joined to the PC's
+    // the one Dante device mcontrol knows of a PC, joined to the PC's
     // name). Joined to its own name it stays a box, as with no join.
     let own = |i: usize| {
         word[i].is_some() || join_of(i).is_some_and(|m| !m.eq_ignore_ascii_case(&parts[i].name))

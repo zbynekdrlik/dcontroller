@@ -10,7 +10,7 @@
 //! name the place.
 
 use crate::map::num;
-use dcontroller_api::{LOSS_NEAR_S, VideoHistory, VideoLoss, VideoPoint};
+use mcontrol_api::{LOSS_NEAR_S, VideoHistory, VideoLoss, VideoPoint};
 
 /// The tile's words.
 #[derive(Debug, Clone, PartialEq, Eq)]

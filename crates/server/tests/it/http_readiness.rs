@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use dcontroller::{Config, app};
 use http_body_util::BodyExt;
+use mcontrol::{Config, app};
 use tower::ServiceExt;
 
 use crate::common::{off, post_as_op, web};
@@ -59,15 +59,15 @@ async fn the_event_set_is_judged_by_name_in_the_configs_order_with_why() {
          [[event]]\nname = \"resolume-pp graphics\"\nvideo_line = \"ndi:strih-pp:CG-obs\"\n"
     ))
     .unwrap();
-    let ids = dcontroller::services::check(&cfg.services).unwrap();
-    let services = Arc::new(dcontroller::services::Services::new(&ids));
+    let ids = mcontrol::services::check(&cfg.services).unwrap();
+    let services = Arc::new(mcontrol::services::Services::new(&ids));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
     let read = || {
         let all = services.snapshot(Instant::now());
         all.iter().any(|s| s.health.is_some())
             && all.iter().all(|s| {
-                s.age_s.is_some() || s.error.as_deref() != Some(dcontroller_api::service::NOT_ASKED)
+                s.age_s.is_some() || s.error.as_deref() != Some(mcontrol_api::service::NOT_ASKED)
             })
     };
     for _ in 0..100 {
@@ -79,37 +79,37 @@ async fn the_event_set_is_judged_by_name_in_the_configs_order_with_why() {
     assert!(read(), "the stand-ins were not read");
     // The strih answers; its NDI input from resolume-pp is reported with
     // no frames in its newest read (the source switched off).
-    let video = dcontroller::video::Latest::default();
+    let video = mcontrol::video::Latest::default();
     {
         let mut st = video.write().unwrap();
         st.nodes.push((
-            dcontroller_api::VideoNode {
+            mcontrol_api::VideoNode {
                 name: "strih-pp".into(),
                 kind: "obs".into(),
-                ..dcontroller_api::VideoNode::default()
+                ..mcontrol_api::VideoNode::default()
             },
             Some(Instant::now()),
         ));
         st.conns.insert(
             "ndi:strih-pp:CG-obs".into(),
-            dcontroller::video::Seen {
+            mcontrol::video::Seen {
                 node: "strih-pp".into(),
-                conn: dcontroller::video::ConnRead {
+                conn: mcontrol::video::ConnRead {
                     id: "ndi:strih-pp:CG-obs".into(),
                     kind: "ndi".into(),
                     direction: "in".into(),
                     sink_input: "CG-obs".into(),
-                    ..dcontroller::video::ConnRead::default()
+                    ..mcontrol::video::ConnRead::default()
                 },
                 at: Instant::now(),
                 received: Some(0),
             },
         );
     }
-    let shared = dcontroller::Shared {
+    let shared = mcontrol::Shared {
         services: Arc::clone(&services),
         video,
-        readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
+        readiness: Arc::new(mcontrol::readiness::Event::new(cfg.event.clone())),
         ..off()
     };
     let d = web();
@@ -165,7 +165,7 @@ async fn the_event_set_is_judged_by_name_in_the_configs_order_with_why() {
     assert_eq!(items[5]["read"]["kind"], "video_line");
     assert!(items[5]["read"].get("pointer").is_none());
     // The typed answer reads back whole.
-    let r: dcontroller_api::Readiness = serde_json::from_slice(&body).unwrap();
+    let r: mcontrol_api::Readiness = serde_json::from_slice(&body).unwrap();
     let not_ok: Vec<&str> = r.not_ok().map(|i| i.name.as_str()).collect();
     assert_eq!(
         not_ok,
@@ -186,17 +186,17 @@ async fn the_set_is_due_on_the_day_of_an_event_of_the_plan_with_no_production() 
     let cfg =
         Config::parse("web_dir = \"d\"\n[[event]]\nname = \"amp\"\ndevice = \"amp\"\n").unwrap();
     for planned in [true, false] {
-        let shared = dcontroller::Shared {
-            readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
+        let shared = mcontrol::Shared {
+            readiness: Arc::new(mcontrol::readiness::Event::new(cfg.event.clone())),
             ..off()
         };
-        let all_day = dcontroller_api::EventTimes {
+        let all_day = mcontrol_api::EventTimes {
             from: "00:00".into(),
             to: "00:00".into(),
             name: String::new(),
         };
-        for day in dcontroller_api::weekday_words().iter().filter(|_| planned) {
-            let every = dcontroller_api::EventSet {
+        for day in mcontrol_api::weekday_words().iter().filter(|_| planned) {
+            let every = mcontrol_api::EventSet {
                 slot: (*day).into(),
                 events: Some(vec![all_day.clone()]),
             };
@@ -208,10 +208,10 @@ async fn the_set_is_due_on_the_day_of_an_event_of_the_plan_with_no_production() 
             .await
             .unwrap();
         let body = res.into_body().collect().await.unwrap().to_bytes();
-        let r: dcontroller_api::Readiness = serde_json::from_slice(&body).unwrap();
+        let r: mcontrol_api::Readiness = serde_json::from_slice(&body).unwrap();
         assert_eq!(r.due, planned);
         // Judged the same either way.
-        assert_eq!(r.items[0].state, dcontroller_api::ReadyState::Off);
+        assert_eq!(r.items[0].state, mcontrol_api::ReadyState::Off);
     }
 }
 

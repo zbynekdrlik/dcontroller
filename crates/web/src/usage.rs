@@ -16,9 +16,9 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use dcontroller_api::ControlEvent;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::ControlEvent;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{Element, Event};
@@ -258,7 +258,7 @@ fn flush() {
         return;
     }
     let n = events.len();
-    let body = match serde_json::to_string(&dcontroller_api::ControlEvents {
+    let body = match serde_json::to_string(&mcontrol_api::ControlEvents {
         events,
         automated: automated(),
     }) {

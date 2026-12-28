@@ -70,11 +70,7 @@ pub fn place_before_at(areas: &[Column], x: f64) -> String {
 
 /// The longest place name kept, as the server keeps it.
 pub fn new_place_name(typed: &str) -> Option<String> {
-    let name: String = typed
-        .trim()
-        .chars()
-        .take(dcontroller_api::PLACE_LEN)
-        .collect();
+    let name: String = typed.trim().chars().take(mcontrol_api::PLACE_LEN).collect();
     (!name.is_empty()).then_some(name)
 }
 

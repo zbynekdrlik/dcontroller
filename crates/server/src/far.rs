@@ -3,15 +3,15 @@
 //! on this box; the bridge plays it into a Dante TX device of its own
 //! (dstack's `dstack-far`, dstack #543).
 //!
-//! - **A process per bridge** (`dcontroller far-bridge <config> <sender>`,
-//!   [`run`]), started by systemd's `dcontroller-far@<sender>.service`, so
+//! - **A process per bridge** (`mcontrol far-bridge <config> <sender>`,
+//!   [`run`]), started by systemd's `mcontrol-far@<sender>.service`, so
 //!   a deploy that restarts the server never cuts the audio.
 //! - **Its status**: the process writes `<far_dir>/<sender>.json` every
 //!   second ([`StatusFile`]); the server samples the files ([`start`]) and
 //!   judges each bridge from its newest file and the last minute's counts
 //!   ([`judge`]).
 //! - **Control**: `POST /api/far` runs the config's `far_control` command
-//!   (`systemctl <action> dcontroller-far@<sender>.service`), a confirmed,
+//!   (`systemctl <action> mcontrol-far@<sender>.service`), a confirmed,
 //!   logged change ([`act`]).
 //! - **Its name** (#217): the bridge owns its Dante name. It renames
 //!   itself when its sender asks (dtray's Rename…, dstack v0.6.268) and
@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -130,12 +130,12 @@ pub const DANTE_RATES: [u32; 4] = [44_100, 48_000, 88_200, 96_000];
 
 /// The default `far_dir`.
 pub fn default_dir() -> PathBuf {
-    PathBuf::from("/var/lib/dcontroller/far")
+    PathBuf::from("/var/lib/mcontrol/far")
 }
 
 /// The default `far_control`: systemd's template unit.
 pub fn default_control() -> Vec<String> {
-    ["systemctl", "{action}", "dcontroller-far@{sender}.service"]
+    ["systemctl", "{action}", "mcontrol-far@{sender}.service"]
         .map(str::to_owned)
         .to_vec()
 }
@@ -205,7 +205,7 @@ pub struct StatusFile {
     pub status: BridgeJson,
 }
 
-/// The part of dstack-far's status JSON dcontroller reads.
+/// The part of dstack-far's status JSON mcontrol reads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BridgeJson {
     #[serde(default)]

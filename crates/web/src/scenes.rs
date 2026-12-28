@@ -6,18 +6,18 @@
 //! confirmed in a dialog and logged by the server with the user. A scene
 //! also holds the settings of ticked rig services (#252, `settings.rs`).
 
-use dcontroller_api::{
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use mcontrol_api::{
     ChannelLevel, LastSwitch, MeterReport, RowKey, Scene, SceneApply, SceneArrival, SceneDraft,
     SceneName, ScenePreview, SceneRename, SceneRenames, SceneReply, SceneResult, SceneSave,
     SceneService, SettingRow, settings_counts,
 };
-use leptos::prelude::*;
-use leptos::task::spawn_local;
 
 use crate::{Ctl, mtr, pages, source_text};
-use dcontroller_api::chan;
+use mcontrol_api::chan;
 /// The renames a preview matched (#251): `old → new`, one line.
-pub use dcontroller_api::renames_words as renames_text;
+pub use mcontrol_api::renames_words as renames_text;
 
 pub mod settings;
 
@@ -48,7 +48,7 @@ fn index() -> chan::Index {
 }
 
 /// The receivers to offer for a scene: listed devices with RX channels.
-pub fn receivers(d: &dcontroller_api::Devices) -> Vec<String> {
+pub fn receivers(d: &mcontrol_api::Devices) -> Vec<String> {
     d.devices
         .iter()
         .filter(|x| x.channels.as_ref().is_some_and(|c| !c.rx.is_empty()))
@@ -57,7 +57,7 @@ pub fn receivers(d: &dcontroller_api::Devices) -> Vec<String> {
 }
 
 /// What the preview's "In the scene" cell says for a row.
-pub fn preview_target(ix: &chan::Index, r: &dcontroller_api::PreviewRow) -> String {
+pub fn preview_target(ix: &chan::Index, r: &mcontrol_api::PreviewRow) -> String {
     if r.change {
         format!("→ {}", source_text(ix, &r.scene))
     } else if r.held {
@@ -377,7 +377,7 @@ pub fn again_of(there: &[String], held: &[String]) -> Vec<String> {
 /// The receivers to choose from: the ones there, then the chosen ones that
 /// are not, so they can be taken out; each with whether it is off.
 pub fn choices(
-    d: Option<&Result<dcontroller_api::Devices, String>>,
+    d: Option<&Result<mcontrol_api::Devices, String>>,
     chosen: &[String],
 ) -> Vec<(String, bool)> {
     let d = d.and_then(|d| d.as_ref().ok());
@@ -515,7 +515,7 @@ fn LastPanel(p: Page) -> impl IntoView {
         Some(Ok(Some(l))) => {
             let ix = index();
             let (name, n) = (l.name.clone(), l.differs.len());
-            let keys: Vec<RowKey> = l.differs.iter().map(dcontroller_api::PreviewRow::key).collect();
+            let keys: Vec<RowKey> = l.differs.iter().map(mcontrol_api::PreviewRow::key).collect();
             let set = settings::changes(&l.settings);
             let again = n > 0 || !set.is_empty();
             let clean = !l.gone
@@ -711,7 +711,7 @@ fn PreviewPanel(p: Page) -> impl IntoView {
                 let ix = index();
                 let name = pv.name.clone();
                 let set = settings::changes(&pv.settings);
-                let keys: Vec<RowKey> = pv.rows.iter().filter(|r| r.change).map(dcontroller_api::PreviewRow::key).collect();
+                let keys: Vec<RowKey> = pv.rows.iter().filter(|r| r.change).map(mcontrol_api::PreviewRow::key).collect();
                 view! {
                     <section class="panel" data-testid="scene-preview-panel">
                         <div class="panel-head">

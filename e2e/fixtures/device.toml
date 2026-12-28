@@ -2,7 +2,7 @@
 # (dstack-dev --clock system) runs it on the box's routed address.
 # state_file is appended by global-setup.ts.
 name = "dc-e2e-device"
-manufacturer = "dcontroller-e2e"
+manufacturer = "mcontrol-e2e"
 model = "test-box"
 sample_rate = 48000
 encoding = 24

@@ -1,4 +1,4 @@
-// dcontroller's charts: a thin layer over uPlot (vendor/uplot, MIT). The
+// mcontrol's charts: a thin layer over uPlot (vendor/uplot, MIT). The
 // Leptos app calls window.dcChart.latency(el, json) with a chart's data; this
 // file keeps the charts in that element, updates them in place, follows the
 // element's width, and reports a drag-zoom as a "dc-zoom" event on the

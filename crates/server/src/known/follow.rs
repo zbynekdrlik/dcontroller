@@ -1,5 +1,5 @@
 //! A device seen under a new name keeps its Map place and its history at
-//! once (#217, decided 9.12.2026: dcontroller's own records, no routing;
+//! once (#217, decided 9.12.2026: mcontrol's own records, no routing;
 //! the scenes move only with the confirmed re-route, `reroute::scenes_after`).
 //!
 //! The move is made without a confirmation, so it is made only for a rename
@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use tracing::{info, warn};
 
 use super::{EVERY, port, renamed_to, same_box};
@@ -239,7 +239,7 @@ pub struct Follower {
 impl Follower {
     /// One pass at `now`: each rename seen as it happened and not followed
     /// yet moves the place and the history to the new name
-    /// (`Store::follow_name`), logged; none while dcontroller's own carried
+    /// (`Store::follow_name`), logged; none while mcontrol's own carried
     /// rename runs (`carrying`: it moves the stored names itself).
     pub fn pass(
         &mut self,

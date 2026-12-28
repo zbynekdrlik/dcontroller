@@ -1,7 +1,7 @@
 //! The venue's readiness for an event (#294, owner 18.12.2026: "teraz som
 //! zistil ze stage display nebol zapnuty, predtym ze shading nb nebol
 //! zapnuty"): the box's config names every machine and screen an event
-//! needs (`[[event]]`, a site fact), each with ONE read dcontroller already
+//! needs (`[[event]]`, a site fact), each with ONE read mcontrol already
 //! makes. [`judge`] (pure) turns those reads into ok / off / idle with the
 //! reason; `GET /api/readiness` gives it, the Map's strip says the ones not
 //! ok by name, the rig test reads it first and fails on them by name.
@@ -9,7 +9,7 @@
 //! A thing's own verdict is its project's (the ROZHODNUTÉ on #294): a rig
 //! service is judged by its contract v2 status (`health`, `state`), and the
 //! event may name one field of that status that must hold (`pointer` +
-//! `equals`); dcontroller never re-implements a project's "doing its job"
+//! `equals`); mcontrol never re-implements a project's "doing its job"
 //! from its private endpoints. The kinds of read:
 //!
 //! - `service = "<id as in [[services]]>"`: ok while it answers, its
@@ -43,8 +43,8 @@ use std::sync::Mutex;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use dcontroller_api as api;
-use dcontroller_api::service as svc;
+use mcontrol_api as api;
+use mcontrol_api::service as svc;
 use serde::Deserialize;
 use serde_json::Value;
 use tracing::{info, warn};

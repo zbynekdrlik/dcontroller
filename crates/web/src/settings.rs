@@ -2,7 +2,7 @@
 //! Controller's choices within the device's range), sample rate (the rates
 //! the device lists) and encoding. Pure, so it is tested on the host.
 
-use dcontroller_api::{Device, Setting};
+use mcontrol_api::{Device, Setting};
 
 /// Dante Controller's latency choices, µs: the hardware ones (0.15 to 5 ms)
 /// and the software ones (4 to 40 ms); a device gets those in its range.
@@ -135,7 +135,7 @@ pub fn peak_note(choice_us: u32, peak_us: Option<u32>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::{Info, Settings};
+    use mcontrol_api::{Info, Settings};
 
     fn dev(settings: Option<Settings>, info: Option<Info>) -> Device {
         Device {

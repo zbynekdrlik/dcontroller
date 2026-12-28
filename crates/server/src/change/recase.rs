@@ -158,7 +158,7 @@ pub fn rename<D>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::ChangeResult;
+    use mcontrol_api::ChangeResult;
 
     /// A case-blind channel: its label, what it was sent, and which of
     /// those (from 1) it refuses, takes without its answer arriving, or

@@ -1,14 +1,14 @@
 //! Who works in a set of the venue (#406): each lock of `GET /api/locks`
 //! on the Events page, with who has it, since when, and the sound
 //! engineer's press that takes it or gives it back. Who comes before whom
-//! is worked out in `dcontroller_api::locks`, on the server.
+//! is worked out in `mcontrol_api::locks`, on the server.
 //!
 //! The state is [`LockCtl`] (a context), read every [`POLL`] while the page
 //! shows. A venue with no lock shows nothing.
 
-use dcontroller_api::{Lock, LockHold, LockPerson, LockState, Locks, clock};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::{Lock, LockHold, LockPerson, LockState, Locks, clock};
 
 use crate::pages;
 
@@ -255,7 +255,7 @@ fn row(c: LockCtl, l: Lock, (class, who, small): Said) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::LockSpec;
+    use mcontrol_api::LockSpec;
 
     /// 28.12.2026 12:21 CET.
     const NOON: i64 = 1_798_456_860;

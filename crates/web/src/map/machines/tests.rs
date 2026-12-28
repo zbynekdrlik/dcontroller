@@ -3,8 +3,8 @@
 //! two Dante devices on the Dante network; another PC three Dante devices
 //! at one address; the Yamaha card a Dante device alone.
 
-use dcontroller_api::service::Service;
-use dcontroller_api::{Absent, Devices, MachineJoin, VideoConn, VideoNode, VideoReport};
+use mcontrol_api::service::Service;
+use mcontrol_api::{Absent, Devices, MachineJoin, VideoConn, VideoNode, VideoReport};
 
 use super::super::testkit::{self, dev, machine_rig, rig_facts};
 use super::super::{
@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::*;
 
-pub(super) fn at(name: &str, ip: &str, tx: usize, rx: &[Option<&str>]) -> dcontroller_api::Device {
+pub(super) fn at(name: &str, ip: &str, tx: usize, rx: &[Option<&str>]) -> mcontrol_api::Device {
     let mut d = dev(name, tx, rx);
     d.address = format!("{ip}:4440");
     d
@@ -501,17 +501,17 @@ fn the_parts_the_server_reads_are_the_boxes_the_map_draws() {
 }
 
 /// `d` with the MAC of its one interface.
-pub(super) fn with_mac(mut d: dcontroller_api::Device, mac: &str) -> dcontroller_api::Device {
-    d.network = Some(vec![dcontroller_api::NetPort {
+pub(super) fn with_mac(mut d: mcontrol_api::Device, mac: &str) -> mcontrol_api::Device {
+    d.network = Some(vec![mcontrol_api::NetPort {
         mac: mac.into(),
-        ..dcontroller_api::NetPort::default()
+        ..mcontrol_api::NetPort::default()
     }]);
     d
 }
 
 #[test]
 fn an_absent_device_is_a_part_at_its_last_address_only_with_the_same_mac() {
-    let gone = |device: dcontroller_api::Device| Absent {
+    let gone = |device: mcontrol_api::Device| Absent {
         device,
         last_seen: 1000,
         ago_s: 3600,

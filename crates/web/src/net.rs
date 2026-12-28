@@ -1,7 +1,7 @@
 //! The network view's rows: each device's primary and secondary interface,
 //! and which links run below a gigabit. Pure, so it is tested on the host.
 
-use dcontroller_api::{Devices, NetPort};
+use mcontrol_api::{Devices, NetPort};
 
 /// One device's row in the network view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub fn port_text(p: &NetPort) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::Device;
+    use mcontrol_api::Device;
 
     fn port(mbit: u16, ip: &str) -> NetPort {
         NetPort {
@@ -140,9 +140,9 @@ mod tests {
         let on = |platform: &str, mbit: u16| Device {
             name: platform.into(),
             network: Some(vec![port(mbit, "10.0.0.9")]),
-            info: Some(dcontroller_api::Info {
+            info: Some(mcontrol_api::Info {
                 platform: Some(platform.into()),
-                ..dcontroller_api::Info::default()
+                ..mcontrol_api::Info::default()
             }),
             ..Device::default()
         };
@@ -168,9 +168,9 @@ mod tests {
             devices: vec![Device {
                 name: "mic".into(),
                 network: Some(vec![port(100, "10.0.0.9")]),
-                info: Some(dcontroller_api::Info {
+                info: Some(mcontrol_api::Info {
                     platform: Some("UltimoX2".into()),
-                    ..dcontroller_api::Info::default()
+                    ..mcontrol_api::Info::default()
                 }),
                 ..Device::default()
             }],

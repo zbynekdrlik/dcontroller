@@ -2,7 +2,7 @@
 //! line at its row, its name on its head, the rows a device's show
 //! setting leaves out, and "no place set".
 
-use dcontroller_api::Absent;
+use mcontrol_api::Absent;
 
 use super::super::show;
 use super::super::testkit::{self, machine_rig};
@@ -311,7 +311,7 @@ fn the_drawing_says_a_machines_name_on_its_head_and_each_part_on_its_row() {
 
 #[test]
 fn a_part_left_out_by_its_setting_is_no_row_and_a_machine_with_none_left_is_not_drawn() {
-    use dcontroller_api::{DeviceShow, MapShow};
+    use mcontrol_api::{DeviceShow, MapShow};
     let set = |device: &str| DeviceShow {
         device: device.into(),
         show: MapShow::OnProblem,
@@ -423,12 +423,12 @@ fn in_no_place_set_a_machines_rows_stay_in_its_frame() {
     assert!(p.nodes[phone].y > f.y && p.nodes[phone].y + p.nodes[phone].h < f.y + f.h);
 }
 
-/// SNV 25.12.2026 (#345): songs-snv off since before dcontroller started.
+/// SNV 25.12.2026 (#345): songs-snv off since before mcontrol started.
 /// Audio headed its box `10.77.7.26`, Video drew two boxes with a bare
 /// address. The server knows its services by their last word (`seen.rs`).
 #[test]
 fn a_pc_off_since_before_the_server_started_is_one_box_with_its_name() {
-    use dcontroller_api::service::{Service, ServiceMachine};
+    use mcontrol_api::service::{Service, ServiceMachine};
     let mut d = snv_devices();
     d.absent = ["songs-snv", "wall-songs-snv"]
         .map(|name| Absent {
@@ -449,7 +449,7 @@ fn a_pc_off_since_before_the_server_started_is_one_box_with_its_name() {
             addresses: vec!["10.77.9.26".into(), "10.77.7.26".into()],
         }),
         error: Some("Connect error: No route to host (os error 113)".into()),
-        unwell_ms: Some(dcontroller_api::HELD_MS),
+        unwell_ms: Some(mcontrol_api::HELD_MS),
         ..Service::default()
     };
     let heads = |known: bool, layer: Layer| {
@@ -491,7 +491,7 @@ fn a_pc_off_since_before_the_server_started_is_one_box_with_its_name() {
 
 #[test]
 fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_stays_a_row() {
-    use dcontroller_api::service::{Service, ServiceMachine};
+    use mcontrol_api::service::{Service, ServiceMachine};
     // SNV with contract v2: strih-snv's tally says its machine and the
     // Dante side's address (the Dante devices join it by that word); a
     // mediabox cam7 (borrowed from PP) by its machine service, its capture
@@ -602,9 +602,9 @@ fn a_service_that_names_its_machine_is_its_row_and_an_off_or_unreachable_one_sta
 
 #[test]
 fn a_lone_device_joined_to_a_pcs_name_draws_as_that_machine_with_its_one_row_in_its_place() {
-    use dcontroller_api::MachineJoin;
+    use mcontrol_api::MachineJoin;
     // Every PC reads as a PC (#260, SNV 15.12.2026): iem-mixer, the one
-    // Dante device dcontroller knows of PC iemmixer-snv, placed on STAGE.
+    // Dante device mcontrol knows of PC iemmixer-snv, placed on STAGE.
     let mut d = snv_devices();
     d.devices
         .push(super::tests::at("iem-mixer", "10.77.7.31", 2, &[]));

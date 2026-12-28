@@ -1,7 +1,7 @@
 //! A TX channel rename carried along (#164): the plan's rows and the run's
 //! answer as the rename dialog says them (pure).
 
-use dcontroller_api::{ChangeResult, ChannelPlan, RenameReply, RenameResult, chan};
+use mcontrol_api::{ChangeResult, ChannelPlan, RenameReply, RenameResult, chan};
 
 /// The plan's title: `Rename TX 3 “Talkback” of desk to “TB”?`.
 pub fn title(p: &ChannelPlan) -> String {
@@ -91,7 +91,7 @@ pub fn outcome(p: &ChannelPlan, r: Result<RenameReply<RenameResult>, String>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::{ApplyRow, Carried, RenameStep, SceneRefs};
+    use mcontrol_api::{ApplyRow, Carried, RenameStep, SceneRefs};
 
     fn plan() -> ChannelPlan {
         let row = |rx: &str, n: u16, label: &str, state: Option<&str>| Carried {

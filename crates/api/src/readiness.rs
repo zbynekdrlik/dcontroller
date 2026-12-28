@@ -2,7 +2,7 @@
 //! display, the shading notebook and resolume-pp were off during a rig
 //! test and nothing said so): every machine and screen the box's config
 //! names in its event set (`[[event]]`, a site fact), each judged by one
-//! read dcontroller already makes, ok / off / idle with the reason in
+//! read mcontrol already makes, ok / off / idle with the reason in
 //! plain words. The server judges (`readiness.rs`); `GET /api/readiness`
 //! gives it; the Map's strip says the ones not ok by name; the rig test
 //! reads it first.

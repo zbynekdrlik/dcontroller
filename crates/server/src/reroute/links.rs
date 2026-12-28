@@ -173,7 +173,7 @@ struct Live<'a> {
 
 impl Switch for Live<'_> {
     fn switch(&mut self, receiver: &str, source: &str, on: bool, because: &str) -> (bool, String) {
-        let req = dcontroller_api::resend::ResendSwitch {
+        let req = mcontrol_api::resend::ResendSwitch {
             receiver: receiver.to_owned(),
             source: source.to_owned(),
             on,

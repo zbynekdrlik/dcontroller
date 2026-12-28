@@ -72,17 +72,15 @@ fn the_cameras_of_a_strih_come_from_the_vswitcher_that_is_on_there() {
         })
     });
     let stop = Arc::new(AtomicBool::new(false));
-    let services = Arc::new(dcontroller::services::Services::new(std::slice::from_ref(
-        &at,
-    )));
-    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    let services = Arc::new(mcontrol::services::Services::new(std::slice::from_ref(&at)));
+    mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
     until("the vswitcher is read", || {
         services.snapshot(Instant::now())[0].state.as_deref() == Some("on")
     });
     let dir = tempfile::tempdir().unwrap();
-    let history = dcontroller::history::Store::open(&dir.path().join("h.db")).unwrap();
-    let latest = dcontroller::video::Latest::default();
-    dcontroller::video::start(
+    let history = mcontrol::history::Store::open(&dir.path().join("h.db")).unwrap();
+    let latest = mcontrol::video::Latest::default();
+    mcontrol::video::start(
         Some(format!("http://{at}/nodes")),
         Arc::clone(&latest),
         services,
@@ -90,10 +88,10 @@ fn the_cameras_of_a_strih_come_from_the_vswitcher_that_is_on_there() {
         Arc::clone(&stop),
     );
     until("the strih is read", || {
-        dcontroller::video::live(&latest).2.len() == 1
+        mcontrol::video::live(&latest).2.len() == 1
     });
     stop.store(true, Ordering::Relaxed);
-    let (_, nodes, seen) = dcontroller::video::live(&latest);
+    let (_, nodes, seen) = mcontrol::video::live(&latest);
     let strih = nodes.iter().find(|n| n.name == "strih-a").unwrap();
     assert_eq!(strih.kind, "vswitcher");
     assert_eq!(strih.run_id.as_deref(), Some("v1"));
@@ -136,14 +134,12 @@ fn a_strih_that_changes_its_program_starts_new_counts_and_no_old_run() {
         })
     });
     let stop = Arc::new(AtomicBool::new(false));
-    let services = Arc::new(dcontroller::services::Services::new(std::slice::from_ref(
-        &at,
-    )));
-    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    let services = Arc::new(mcontrol::services::Services::new(std::slice::from_ref(&at)));
+    mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
     let dir = tempfile::tempdir().unwrap();
-    let history = Arc::new(dcontroller::history::Store::open(&dir.path().join("h.db")).unwrap());
-    let latest = dcontroller::video::Latest::default();
-    dcontroller::video::start(
+    let history = Arc::new(mcontrol::history::Store::open(&dir.path().join("h.db")).unwrap());
+    let latest = mcontrol::video::Latest::default();
+    mcontrol::video::start(
         Some(format!("http://{at}/nodes")),
         Arc::clone(&latest),
         services,
@@ -151,7 +147,7 @@ fn a_strih_that_changes_its_program_starts_new_counts_and_no_old_run() {
         Arc::clone(&stop),
     );
     let strih = || {
-        let (_, nodes, _) = dcontroller::video::live(&latest);
+        let (_, nodes, _) = mcontrol::video::live(&latest);
         nodes.into_iter().find(|n| n.name == "strih-a")
     };
     let run = || strih().and_then(|n| n.run_id);
@@ -212,16 +208,16 @@ fn with_both_programs_on_the_strih_is_read_from_the_one_whose_cameras_come() {
     let obs = serve(serve_as.clone()("obs"));
     let vsw = serve(serve_as("vswitcher"));
     let stop = Arc::new(AtomicBool::new(false));
-    let services = Arc::new(dcontroller::services::Services::new(&[obs.clone(), vsw]));
-    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    let services = Arc::new(mcontrol::services::Services::new(&[obs.clone(), vsw]));
+    mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
     until("both are read", || {
         let s = services.snapshot(Instant::now());
         s.iter().all(|s| s.state.as_deref() == Some("on"))
     });
     let dir = tempfile::tempdir().unwrap();
-    let history = dcontroller::history::Store::open(&dir.path().join("h.db")).unwrap();
-    let latest = dcontroller::video::Latest::default();
-    dcontroller::video::start(
+    let history = mcontrol::history::Store::open(&dir.path().join("h.db")).unwrap();
+    let latest = mcontrol::video::Latest::default();
+    mcontrol::video::start(
         Some(format!("http://{obs}/nodes")),
         Arc::clone(&latest),
         services,
@@ -229,7 +225,7 @@ fn with_both_programs_on_the_strih_is_read_from_the_one_whose_cameras_come() {
         Arc::clone(&stop),
     );
     let kind = || {
-        let (_, nodes, _) = dcontroller::video::live(&latest);
+        let (_, nodes, _) = mcontrol::video::live(&latest);
         let n = nodes.into_iter().find(|n| n.name == "strih-a")?;
         n.run_id.map(|_| n.kind)
     };

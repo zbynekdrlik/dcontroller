@@ -706,7 +706,7 @@ fn a_box_keeps_a_names_place_as_a_machine_called_so_or_a_part_named_so_that_read
     assert!(goes_by(&pc, &mp, &went, &unplaced, "foh-snv", abl));
 }
 
-/// SNV as read 15.12.2026: [`snv`] with the PCs dcontroller knows one
+/// SNV as read 15.12.2026: [`snv`] with the PCs mcontrol knows one
 /// Dante device of (`iem-mixer` on PC iemmixer-snv, `stream-snv-obs` on PC
 /// stream-snv) and a lone device that is no PC's (`wireless-mics`).
 fn snv_lone() -> Vec<Part> {

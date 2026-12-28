@@ -11,9 +11,9 @@
 
 use std::collections::HashMap;
 
-use dcontroller_api::{ChannelLevel, Devices, MeterReport, chan};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::{ChannelLevel, Devices, MeterReport, chan};
 
 use crate::map::Sel;
 use crate::mappage::MapCtl;
@@ -315,7 +315,7 @@ pub fn PanelMeters(shown: Memo<Option<Sel>>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::{Channels, Device, RxChannel, Source, TxChannel};
+    use mcontrol_api::{Channels, Device, RxChannel, Source, TxChannel};
 
     fn dev(name: &str, tx: &[&str], rx: &[(&str, Option<(&str, &str)>)]) -> Device {
         Device {

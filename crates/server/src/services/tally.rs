@@ -17,8 +17,8 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use dcontroller_api as api;
-use dcontroller_api::service as svc;
+use mcontrol_api as api;
+use mcontrol_api::service as svc;
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
