@@ -288,7 +288,7 @@ jobs:
 
           # A config the new version refuses is never trusted.
           sudo cp /etc/mcontrol/config.toml "$dir/config.keep"
-          echo 'typo = 1' | sudo tee -a /etc/mcontrol/config.toml >/dev/null
+          sudo sed -i '1i typo = 1' /etc/mcontrol/config.toml   # the first line: no table's key
           if sudo "$rel/install.sh"; then echo "refused config accepted"; exit 1; fi
           sudo cp "$dir/config.keep" /etc/mcontrol/config.toml
 
