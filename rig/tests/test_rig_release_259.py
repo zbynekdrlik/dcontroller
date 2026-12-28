@@ -95,7 +95,8 @@ def test_the_decoder_gets_what_was_recorded_and_the_painters_own_id(ports, tmp_p
     release(ports, tmp_path)
     of = {(a[a.index("--extract-partial") + 1] if "--extract-partial" in a else "merge"): a for a in ports.decoded()}
     root = f"{os.environ['RIG_RELEASE_DIR']}/pp-test-1"
-    assert of["strih"] == ["--extract-partial", "strih", "--strih", f"{root}/copies/strih.mkv", "--capture-fps", "30", "--out",
+    assert of["strih"] == ["--extract-partial", "strih", "--strih", f"{root}/copies/strih.mkv", "--capture-fps", "30",
+                           "--cam2-run-id", "4242", "--out",
                            f"{root}/strih.json"]
     assert of["stream"] == ["--extract-partial", "stream", "--stream", f"{root}/copies/stream.mp4", "--capture-fps", "30",
                             "--strih-emit-fps", "30", "--stream-capture-fps", "30", "--cam2-run-id", "4242", "--av-marker-log",
