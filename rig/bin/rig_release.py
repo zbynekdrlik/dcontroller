@@ -693,7 +693,7 @@ class RigRelease(rt.RigTest):
         if not ready.unready or rt.DISAGREED in ready.unready or set(self.boxes["cameras"]) & set(ready.unready):
             return ready
         said = len(ready.unready)  # these lines come first
-        return rt.Step("readiness", True, [f"not ready, not judged here: {x}" for x in ready.lines[:said]] + ready.lines[said:],
+        return rt.Step("readiness", True, [rt.NOT_JUDGED + x for x in ready.lines[:said]] + ready.lines[said:],
                        screens=ready.screens)
 
     def steps(self) -> None:
