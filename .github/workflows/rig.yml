@@ -1,9 +1,8 @@
 name: rig
 
 # The rig code's own lane on GitHub's runners (#259, intake design point 3): only for changes under
-# rig/ or this file. The product CI (ci.yml) never waits for it, and it never builds the crates.
-# The hardware lane (the self-hosted camera-lan runner) gets its own workflow once that runner
-# serves this repo (zbynekdrlik/airuleset#1485).
+# rig/, this file or release-test.yml. The product CI (ci.yml) never waits for it, and it never builds the crates.
+# What runs on the rig's own machine (the self-hosted camera-lan runner) is release-test.yml alone.
 
 on:
   push:
@@ -11,11 +10,13 @@ on:
     paths:
       - "rig/**"
       - ".github/workflows/rig.yml"
+      - ".github/workflows/release-test.yml"
   pull_request:
     branches: [main]
     paths:
       - "rig/**"
       - ".github/workflows/rig.yml"
+      - ".github/workflows/release-test.yml"
 
 permissions:
   contents: read

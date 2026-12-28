@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""dcontroller#259 step 4 -- a release of another project asks for a venue's release test: wait until nobody holds the
+venue, start the test through the rig server, follow its report, end by its verdict. The lane any project starts it by:
+.github/workflows/release-test.yml. It runs on the rig server's machine, as its account (the token of a start is read here).
+
+  rig-test-ask --venue snv [--youtube] --caller <project>@<version> [--wait-min 120] --out <dir>
+
+Exit 0 = the test passed; 1 = it measured a fault; 2 = nothing proven: refused, the rig held to the end of the wait, an
+error of the test, no report. `<dir>/report.json` is the report as GET /rig-test.json lists it, whenever there is one;
+with $GITHUB_STEP_SUMMARY it is written there in words too.
+
+Nothing is started while an event runs at the venue or begins within an hour (its dcontroller's plan of events), nor while
+the plan or the lease cannot be read. A test that ended only because somebody took the rig between the look and its start is asked for again while the wait lasts;
+nothing else is measured twice. This program's own end never stops a started test: the test puts the rig back itself.
+"""
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(os.path.realpath(__file__)).parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "lease")]
+import rig_http  # noqa: E402
+import rig_test_routes as rtr  # noqa: E402
+
+store = rtr.store
+
+SERVER = "http://127.0.0.1:8890"
+POLL_S = 20
+HTTP_S = 30
+ROOM_S = 3600  # before an event: the test holds the rig for half an hour, the crew finds it as it stands
+READINESS, EVENTS = "/api/readiness", "/api/events"
+AWAY_S = 600  # the rig server restarts in seconds; one that is away for this long is not coming back by itself
+TEST_MAX_S = rtr.RELEASE_MAX_S + rtr.RELEASE_STOP_GRACE_S  # the unit's own end
+WAIT_MAX_MIN = 600
+CALLER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/@+-]{0,79}", re.ASCII)
+MAX_ANSWER = 16 * 1024 * 1024
+
+
+class Away(Exception):
+    """The rig server gave no usable answer: why."""
+
+
+class RigServer:
+    """The two routes of the rig server (lease/rig_test_routes.py)."""
+
+    def __init__(self, url: str, token_file: str):
+        self.url, self.token_file = url.rstrip("/"), token_file
+
+    def _ask(self, request: urllib.request.Request) -> tuple[int, dict]:
+        try:
+            with urllib.request.urlopen(request, timeout=HTTP_S) as r:
+                status, raw = r.status, r.read(MAX_ANSWER)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                status, raw = exc.code, exc.read(MAX_ANSWER)
+        except (OSError, ValueError) as exc:
+            raise Away(f"no answer of the rig server: {exc}") from exc
+        try:
+            answer = json.loads(raw)
+        except ValueError as exc:
+            raise Away(f"no answer of the rig server in JSON (HTTP {status})") from exc
+        if not isinstance(answer, dict):
+            raise Away(f"no JSON object from the rig server (HTTP {status})")
+        return status, answer
+
+    def listing(self) -> dict:
+        status, answer = self._ask(urllib.request.Request(self.url + rtr.LIST_PATH))
+        if status != 200 or not isinstance(answer.get("runs"), list):
+            raise Away(f"no answer of the rig server with its tests: HTTP {status} {answer.get('error', '')}".rstrip())
+        return answer
+
+    def start(self, body: dict) -> tuple[int, dict]:
+        try:
+            token = Path(self.token_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise Away(f"the token of a start is not readable: {exc.strerror}") from exc
+        return self._ask(urllib.request.Request(self.url + rtr.START_PATH, json.dumps(body).encode(), {
+            "Content-Type": "application/json", "Authorization": f"Bearer {token}"}))
+
+
+def events_url(readiness_url: str) -> str:
+    if not readiness_url.endswith(READINESS):
+        raise store.StoreError(f"the venue's readiness_url does not end with {READINESS}")
+    return readiness_url.removesuffix(READINESS) + EVENTS
+
+
+def events_of(url: str, address: str | None) -> dict:
+    """The venue's plan of events, from its own dcontroller."""
+    try:
+        return rig_http.get_json(url, HTTP_S, address)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise Away(f"no answer with the plan of events: {exc}") from exc
+
+
+def an_event(plan) -> str:
+    """Why the plan of events leaves no room for a test now, "" when it does."""
+    unclear = "the plan of events does not say whether there is room for a test"
+    if not isinstance(plan, dict) or not isinstance(plan.get("now"), int) or not isinstance(plan.get("stop"), bool) or "next" not in plan:
+        return unclear
+    if plan["stop"]:
+        return "an event runs"
+    after = plan["next"]
+    if after is None:
+        return ""
+    if not isinstance(after, dict) or not isinstance(after.get("start"), int):
+        return unclear
+    if after["start"] - plan["now"] < ROOM_S:
+        return f"the event {after.get('name')} begins {after.get('day')} at {after.get('from')}"
+    return ""
+
+
+def in_the_way(listing: dict, venue: str) -> str:
+    """Why the venue is not free now, "" when it is. What cannot be read is never free."""
+    leases = listing.get("leases")
+    if not isinstance(leases, dict):
+        return str(listing.get("leases_error") or "the rig server did not say who holds the venue")
+    holders = leases.get(venue, {}).get("holders", [])
+    return "; ".join(f"{h.get('repo')} holds {', '.join(h.get('resources') or [])}"
+                     + (f" ({h['job']})" if h.get("job") else "")
+                     + (f", expected back {h['expected_release_at']}" if h.get("expected_release_at") else "")
+                     for h in holders)
+
+
+def only_the_rig_was_taken(report: dict) -> bool:
+    """The test never had the venue: its lease was refused, and that is its only fault."""
+    return [s.get("step") for s in report.get("steps") or [] if s.get("ok") is not True] == ["lease"]
+
+
+def ask(server: RigServer, events, venue: str, youtube: bool, wait_s: float, *, now=time.monotonic, sleep=time.sleep, say=print) -> tuple:
+    """EVENTS reads the venue's plan of events -> (the exit code, the report or None)."""
+    body = {"venue": venue, "kind": "release", **({"youtube": True} if youtube else {})}
+    until, told = now() + wait_s, None
+    while True:
+        try:
+            why = an_event(events()) or in_the_way(server.listing(), venue)
+            if not why:
+                status, answer = server.start(body)
+                if status == 202:
+                    say(f"the release test {answer.get('id')} started")
+                    code, report = follow(server, str(answer.get("id")), now=now, sleep=sleep, say=say)
+                    if report is None or not only_the_rig_was_taken(report):
+                        return code, report
+                    why = "somebody took the rig before the test could"
+                elif status == 409:
+                    why = str(answer.get("error"))
+                else:
+                    say(f"the rig server refused the start: HTTP {status} {answer.get('error', '')}")
+                    return 2, None
+        except Away as exc:
+            why = str(exc)
+        if now() >= until:
+            say(f"{venue} did not come free in {wait_s / 60:.0f} min: {why}")
+            return 2, None
+        if why != told:
+            say(f"waiting for {venue}: {why}")
+            told = why
+        sleep(POLL_S)
+
+
+def follow(server: RigServer, run_id: str, *, now, sleep, say) -> tuple:
+    """The started test to its end, each step said as it is done -> (the exit code, the report or None)."""
+    began = answered = now()
+    said, report = 0, None
+    while True:
+        sleep(POLL_S)
+        try:
+            found = next((r for r in server.listing()["runs"] if r.get("id") == run_id), None)
+            if found is None:
+                raise Away(f"no answer of the rig server about {run_id}")
+        except Away as exc:
+            if now() - answered >= AWAY_S:
+                say(f"{exc}; the test goes on without us and puts the rig back itself")
+                return 2, None
+            continue
+        answered, report = now(), found
+        steps = report.get("steps") or []
+        for step in steps[said:]:
+            say(f"{'ok  ' if step.get('ok') is True else 'FAIL'} {step.get('step')}")
+            for line in step.get("lines") or []:
+                say(f"       {line}")
+        said = len(steps)
+        if report.get("ended") is not None:
+            say(f"{run_id}: {report.get('verdict')}")
+            return {"pass": 0, "fail": 1}.get(report.get("verdict"), 2), report
+        if now() - began >= TEST_MAX_S:
+            say(f"{run_id} did not end in {TEST_MAX_S // 60} min")
+            return 2, report
+
+
+def summary(caller: str, report: dict | None) -> str:
+    """The run's page on GitHub: the verdict and every fault in the report's own words."""
+    if report is None:
+        return f"## Release test for {caller}: nothing measured\n\nWhy: the run's log.\n"
+    faults = [s for s in report.get("steps") or [] if s.get("ok") is not True]
+    out = [f"## Release test for {caller}: {report.get('verdict') or 'no end'}", "",
+           f"`{report.get('id')}`, {report.get('started')} to {report.get('ended')}", ""]
+    out += [f"- {'ok' if s.get('ok') is True else '**FAIL**'} {s.get('step')}" for s in report.get("steps") or []]
+    for s in faults:
+        out += ["", f"### {s.get('step')}", "", "```", *[str(line).replace("```", "'''") for line in s.get("lines") or []], "```"]
+    return "\n".join(out) + "\n"
+
+
+def _caller(text: str) -> str:
+    if not CALLER.fullmatch(text):
+        raise argparse.ArgumentTypeError("a project and its version, like restreamer@1.4.2")
+    return text
+
+
+def _venue(text: str) -> str:
+    if text not in store.load_venues():
+        raise argparse.ArgumentTypeError("no venue of facts/venues.toml")
+    return text
+
+
+def _wait(text: str) -> int:
+    if not text.isdecimal() or not 1 <= int(text) <= WAIT_MAX_MIN:
+        raise argparse.ArgumentTypeError(f"whole minutes from 1 to {WAIT_MAX_MIN}")
+    return int(text)
+
+
+def cli(argv: list | None = None) -> int:
+    p = argparse.ArgumentParser(prog="rig-test-ask", description="Ask for a venue's release test and end by its verdict.")
+    p.add_argument("--venue", required=True, type=_venue)
+    p.add_argument("--youtube", action="store_true", help="with YouTube's own recording")
+    p.add_argument("--caller", required=True, type=_caller, help="who asks: <project>@<version>")
+    p.add_argument("--wait-min", type=_wait, default=120, help="how long to wait for a free venue (default 120)")
+    p.add_argument("--out", required=True, help="the directory report.json is written to")
+    p.add_argument("--server", default=SERVER, help=argparse.SUPPRESS)
+    p.add_argument("--readiness-url", help=argparse.SUPPRESS)
+    a = p.parse_args(argv)
+    facts = store.load_venues()[a.venue]
+    url = events_url(a.readiness_url or facts["readiness_url"])
+    address = None if a.readiness_url else facts["readiness_address"]
+
+    def say(line: str) -> None:
+        print(line, flush=True)
+
+    say(f"release test of {a.venue}{' with YouTube' if a.youtube else ''} for {a.caller}")
+    code, report = ask(RigServer(a.server, rtr.default_token_file()), lambda: events_of(url, address), a.venue, a.youtube,
+                       a.wait_min * 60, say=say)
+    if report is not None:
+        Path(a.out).mkdir(parents=True, exist_ok=True)
+        Path(a.out, "report.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+            f.write(summary(a.caller, report))
+    return code
