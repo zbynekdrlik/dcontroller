@@ -521,7 +521,17 @@ def test_readiness_that_keeps_changing_fails_after_the_budget(tmp_path):
     ports = FakePorts(tmp_path)
     ports.reads = [READY if i % 2 else _off() for i in range(30)]
     step = rt.readiness(ports, "http://pp/api/readiness")
-    assert not step.ok and step.lines[0].startswith("the reads did not agree in 90 s")
+    assert not step.ok and step.lines[0] == ("the reads did not agree in 90 s (10 reads), changed: stage display (off, ok); the last read:")
+
+
+def test_a_readiness_that_answers_only_now_and_then_says_so(tmp_path):
+    ports = FakePorts(tmp_path)
+    ports.reads = [READY if i % 2 else OSError("timed out") for i in range(30)]
+    step = rt.readiness(ports, "http://pp/api/readiness")
+    assert step.lines[0] == "the reads did not agree in 90 s (10 reads), 5 without an answer; the last read:"
+    ports.reads = [_screens("cam6") if i % 2 else _screens() for i in range(30)]
+    step = rt.readiness(ports, "http://pp/api/readiness")
+    assert "changed: cam6 cameraman screen (not named, ok)" in step.lines[0]
 
 
 def test_an_unreachable_venue_box_and_an_empty_event_set_fail_by_name(tmp_path):
