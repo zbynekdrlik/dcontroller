@@ -4,7 +4,7 @@ dcontroller keeps a lock for each set of the venue that only one may work in at 
 
 People come first (owner, 28.12.2026). A person (the sound engineer, the owner) takes a lock at once, whoever has it, and it has no end: only a person's press gives it back. An event of the plan (`GET /api/events`) holds every lock by itself, from its start to its end.
 
-At SNV: `https://dcontroller.newlevel.media/api/locks`, on the venue's network with no login.
+At SNV: `https://dcontroller.newlevel.media/api/locks`, by that name with no login on the venue's network and from dev1.
 
 ## Read it: `GET /api/locks`
 
@@ -24,22 +24,26 @@ At SNV: `https://dcontroller.newlevel.media/api/locks`, on the venue's network w
 
 `leaving` is a program whose lock a person or an event took and which has not given it back yet.
 
-**No answer, an error or an answer that does not read is never `free`.**
+**No answer, an error or an answer that does not read is never `free`.** For some seconds after dcontroller starts the answer is an error: it has not asked yet whether a production runs. A venue with nothing to lock answers `"locks": []`.
 
 ## A program
 
 1. `POST /api/locks/take` `{"locks": ["band-live"], "who": "zbynekdrlik/dasio", "reason": "driver 1.0.23", "minutes": 30}`: all the named locks or none, for 1 to 240 minutes.
    - `200 {"lease": "…", "until": 1798458660}`
    - `409 {"why": "Band Ableton is held by sound engineer: …", "lock": {…}}`: somebody has one of them, or an event begins inside the minutes.
-   - `400` and words: the request itself is wrong.
-2. Read the lock before each thing done in the set, and at least every 10 s while at work there. `state` is `program` and `holder.who` is you: go on. Anything else: stop, put back what a few seconds allow, and give the lock back.
-3. `POST /api/locks/give` `{"lease": "…"}` as soon as the work is over, also after a failure: `{"given": true}`, or `false` when it was over already. A lock nobody gives back is free when its minutes are over.
+   - `400` or `422` and words: the request itself is wrong.
+2. Read the lock before each thing done in the set, and at least every 10 s while at work there. `state` is `program`, `holder.who` is you and `holder.until` is the `until` you were given: go on (another run of the same project has another `until`). Anything else: stop, put back what a few seconds allow, and give the lock back.
+3. `POST /api/locks/give` `{"lease": "…"}` as soon as the work is over, also after a failure: `{"given": true}`, or `false` when it was over already. A lock nobody gives back is free when its minutes are over. A hold is not made longer: give it back and take it again. Without its lease a hold cannot be given back and its own project gets `409` too, so keep the lease where a crash does not lose it, or ask for few minutes.
 
 When a person gives the lock back while the program has not, it is the program's again until its minutes are over. A program that gave it back takes it anew.
 
 ## A person
 
-`POST /api/locks/person` `{"lock": "band-live", "held": true, "who": "sound engineer", "by": "fohmixer tablet"}` takes it, `"held": false` gives it back; the answer is the locks as they stand after. `by` says where it was pressed. A second press the same way changes nothing.
+Take: `POST /api/locks/person` `{"lock": "band-live", "held": true, "who": "sound engineer", "by": "fohmixer tablet"}`. `by` says where it was pressed. A lock another person has already stays theirs: the answer says whose it is.
+
+Give back: the same with `"held": false` and `"since"`, the `holder.since` that was on the screen. `409` and words when the hold is another one by now, so a screen that is behind never ends another person's.
+
+`200` is the locks as they stand after the press. A press is stored also while the plan of events does not read.
 
 Two places have the press: fohmixer's tablet page and dcontroller's page Events. A session writes it only on the owner's or the engineer's own word, and says so in `by` (`fohmixer's session, the owner's word`).
 

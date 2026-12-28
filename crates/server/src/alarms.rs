@@ -126,6 +126,12 @@ impl Alarms {
             .production
     }
 
+    /// A production is to be read here and was not looked at since the
+    /// start: nobody can say yet that none runs (#406).
+    pub fn not_looked(&self) -> bool {
+        self.config.is_some() && self.production().is_none()
+    }
+
     /// The answer of `GET /api/alarms` at `now`, the ended ones apart.
     fn answer(&self, now: Instant) -> api::Alarms {
         let said = self.said.read().unwrap_or_else(|e| e.into_inner());

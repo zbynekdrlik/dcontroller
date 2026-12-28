@@ -112,6 +112,10 @@ pub struct LockPerson {
     pub who: String,
     /// Where it was pressed, or who writes it on whose word.
     pub by: String,
+    /// To give it back: the `since` of the hold that was seen, so that a
+    /// page that is behind never ends another person's.
+    #[serde(default)]
+    pub since: Option<i64>,
 }
 
 /// The configured locks: ids of lower-case words, each once, and a name.
@@ -182,7 +186,11 @@ pub fn validate_take(specs: &[LockSpec], req: &LockTake) -> Result<(), String> {
 pub fn validate_person(specs: &[LockSpec], req: &LockPerson) -> Result<(), String> {
     known(specs, &req.lock)?;
     text("who", &req.who)?;
-    text("by", &req.by)
+    text("by", &req.by)?;
+    if !req.held && req.since.is_none() {
+        return Err("since: which hold it gives back".to_owned());
+    }
+    Ok(())
 }
 
 /// What the plan of events holds now: its event, or the production that
@@ -436,18 +444,24 @@ mod tests {
             ..ask(&["band"], 5)
         };
         assert!(no(r).starts_with("reason: at most 200"));
-        let person = |who: &str, by: &str| {
+        let person = |who: &str, by: &str, held, since| {
             let r = LockPerson {
                 lock: "band".into(),
-                held: true,
+                held,
                 who: who.into(),
                 by: by.into(),
+                since,
             };
             validate_person(&specs, &r)
         };
-        assert!(person("sound engineer", "fohmixer tablet").is_ok());
-        assert_eq!(person("", "x").unwrap_err(), "no who");
-        assert_eq!(person("owner", "").unwrap_err(), "no by");
+        assert!(person("sound engineer", "fohmixer tablet", true, None).is_ok());
+        assert!(person("sound engineer", "fohmixer tablet", false, Some(5)).is_ok());
+        assert_eq!(
+            person("owner", "x", false, None).unwrap_err(),
+            "since: which hold it gives back"
+        );
+        assert_eq!(person("", "x", true, None).unwrap_err(), "no who");
+        assert_eq!(person("owner", "", true, None).unwrap_err(), "no by");
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { LOCKS, nav, newEntries } from "../env";
 // zamok co manazuje dcontroller"): a program takes a lock over HTTP, the
 // sound engineer's press takes it from it at once and holds it with no
 // end, and a program gets it only when it was given back.
-type Lock = { id: string; state: string; holder: { who: string; until: number | null } | null; leaving: { who: string } | null };
+type Lock = { id: string; state: string; holder: { who: string; since: number | null; until: number | null } | null; leaving: { who: string } | null };
 type Entry = { kind: string; what: string; rx_label: string; message: string; ok: boolean };
 
 const locks = async (page: Page): Promise<Lock[]> => (await (await page.request.get("/api/locks")).json()).locks;
@@ -71,6 +71,12 @@ test("the sound engineer takes a set from a program, no program gets it, and it 
     expect(held.map((l) => l.state)).toEqual(["person", "free"]);
     expect(held[0].holder!.until).toBeNull();
 
+    // A press that saw another hold ends nobody's (a 409 the browser logs
+    // itself: asked of the server alone).
+    const behind = await page.request.post("/api/locks/person", { data: { lock: LOCKS.band, held: false, who: "owner", by: "e2e", since: 5 } });
+    expect([behind.status(), await behind.text()]).toEqual([409, "not given back: sound engineer has it by now"]);
+    expect((await band(page)).state).toBe("person");
+
     // It is still theirs after the page is loaded again; then given back.
     await page.reload();
     await expect(row(LOCKS.band)).toHaveAttribute("data-state", "person", { timeout: 30_000 });
@@ -82,6 +88,7 @@ test("the sound engineer takes a set from a program, no program gets it, and it 
     const mine = newEntries(before, await changes(page)).filter((e) => e.kind === "lock");
     expect(mine.map((e) => [e.what, e.rx_label, e.message, e.ok])).toEqual([
       ["person-back", "Band Ableton", "sound engineer gave it back (dcontroller)", true],
+      ["person-back", "Band Ableton", "not given back: sound engineer has it by now", false],
       ["give", "Master Ableton", "zbynekdrlik/dasio gave it back", true],
       ["give", "Band Ableton", "zbynekdrlik/dasio gave it back", true],
       ["person", "Band Ableton", "sound engineer works here (dcontroller)", true],
@@ -89,9 +96,15 @@ test("the sound engineer takes a set from a program, no program gets it, and it 
       ["take", "Band Ableton", "zbynekdrlik/dasio for 30 min: driver 1.0.23", true],
     ]);
     await nav(page, "changes");
-    await expect(page.getByText("Band Ableton given back").first()).toBeVisible();
+    const back = page.locator('[data-testid="change-row"][data-kind="lock"]').first();
+    await expect(back).toContainText("Band Ableton given back");
+    await expect(back.locator("td").nth(3)).toHaveText("sound engineer");
+    await expect(back.locator("td").nth(5)).toHaveText("free");
   } finally {
-    await page.request.post("/api/locks/person", { data: { lock: LOCKS.band, held: false, who: "sound engineer", by: "clean-up" } });
+    const left = await band(page);
+    if (left.state === "person") {
+      await page.request.post("/api/locks/person", { data: { lock: LOCKS.band, held: false, who: "sound engineer", by: "clean-up", since: left.holder!.since } });
+    }
     if (lease) await page.request.post("/api/locks/give", { data: { lease } });
   }
   expect(msgs).toEqual([]);

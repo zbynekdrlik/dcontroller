@@ -28,6 +28,9 @@ pub struct LockCtl {
     /// Why the last press was not stored.
     note: RwSignal<Option<String>>,
     busy: RwSignal<bool>,
+    /// The last answer that read had no lock: a venue without any shows
+    /// nothing, also when a later read fails.
+    none: StoredValue<bool>,
     turns: StoredValue<pages::Turns>,
 }
 
@@ -63,7 +66,9 @@ fn times_words(h: &LockHold, now: i64) -> String {
 }
 
 /// A lock's chip, who has it, and the rest in small.
-fn words(l: &Lock, now: i64) -> (&'static str, String, String) {
+type Said = (&'static str, String, String);
+
+fn words(l: &Lock, now: i64) -> Said {
     let class = match l.state {
         LockState::Free => "chip ok",
         LockState::Person | LockState::Event => "chip warn",
@@ -105,6 +110,7 @@ pub fn provide(shown: impl Fn() -> bool + 'static) -> LockCtl {
         data: RwSignal::new(None),
         note: RwSignal::new(None),
         busy: RwSignal::new(false),
+        none: StoredValue::new(false),
         turns: StoredValue::new(pages::Turns::default()),
     };
     provide_context(c);
@@ -129,6 +135,9 @@ pub fn load(c: LockCtl) {
         if let Err(e) = &r {
             leptos::logging::log!("locks: {e}");
         }
+        if let Ok(l) = &r {
+            c.none.set_value(l.locks.is_empty());
+        }
         if c.turns.try_update_value(|x| x.take(n)).unwrap_or(false) {
             c.data.set(Some(r));
         }
@@ -152,6 +161,7 @@ fn press(c: LockCtl, l: &Lock, held: bool) {
         held,
         who,
         by: HERE.to_owned(),
+        since: l.holder.as_ref().filter(|_| !held).and_then(|h| h.since),
     };
     c.busy.set(true);
     c.note.set(None);
@@ -169,7 +179,11 @@ fn press(c: LockCtl, l: &Lock, held: bool) {
                     c.data.set(Some(Ok(locks)));
                 }
             }
-            Err(e) => c.note.set(Some(format!("not stored: {e}"))),
+            Err(e) => {
+                // What it says may be news of another person's hold.
+                c.note.set(Some(e));
+                load(c);
+            }
         }
     });
 }
@@ -178,27 +192,24 @@ fn press(c: LockCtl, l: &Lock, held: bool) {
 #[component]
 pub fn LocksPanel() -> impl IntoView {
     let c = expect_context::<LockCtl>();
-    // By lock, so a button is built again only when its own lock changed,
-    // never by the time that runs in every answer.
-    let locks = Memo::new(move |_| {
-        c.data
-            .with(|d| d.as_ref()?.as_ref().ok().map(|l| l.locks.clone()))
+    // Each lock with its words, which hold its day as well: a row is built
+    // again only when its own lock or its words changed, never by the time
+    // that runs in every answer, so a button stays under the pointer.
+    let rows = Memo::new(move |_| {
+        c.data.with(|d| {
+            let l = d.as_ref()?.as_ref().ok()?;
+            let row = |x: &Lock| (x.clone(), words(x, l.now));
+            Some(l.locks.iter().map(row).collect::<Vec<_>>())
+        })
     });
-    let now = move || {
-        c.data
-            .with_untracked(|d| d.as_ref()?.as_ref().ok().map(|l| l.now))
-            .unwrap_or_default()
-    };
     let unread = move || {
         c.data.with(|d| match d {
-            Some(Err(e)) => Some(format!("Not read: {e}")),
+            Some(Err(e)) if !c.none.get_value() => Some(format!("Not read: {e}")),
             _ => None,
         })
     };
-    // Its own memo: the panel is not built again by an answer that changed
-    // nothing of it.
     let shown = Memo::new(move |_| {
-        unread().is_some() || locks.with(|l| l.as_ref().is_some_and(|l| !l.is_empty()))
+        unread().is_some() || rows.with(|l| l.as_ref().is_some_and(|l| !l.is_empty()))
     });
     view! {
         <Show when=move || shown.get()>
@@ -208,14 +219,14 @@ pub fn LocksPanel() -> impl IntoView {
                     {move || c.note.get().map(|w| view! { <span class="status err" data-testid="locks-note">{w}</span> })}
                 </div>
                 {move || unread().map(|w| view! { <p class="status error" data-testid="locks-unread">{w}</p> })}
-                {move || locks.get().map(|all| all.into_iter().map(|l| row(c, l, now())).collect_view())}
+                <For each=move || rows.get().unwrap_or_default() key=|r| format!("{r:?}")
+                    children=move |(l, said)| row(c, l, said)/>
             </section>
         </Show>
     }
 }
 
-fn row(c: LockCtl, l: Lock, now: i64) -> impl IntoView {
-    let (class, who, small) = words(&l, now);
+fn row(c: LockCtl, l: Lock, (class, who, small): Said) -> impl IntoView {
     let held = l.state == LockState::Person;
     let state = match l.state {
         LockState::Free => "free",
@@ -302,6 +313,10 @@ mod tests {
             said(&lock(LockState::Person, Some(me), Some(dasio()))),
             two(ENGINEER, "since 12:21 · zbynekdrlik/dasio still there")
         );
+        // After midnight the same hold says its day.
+        let me = hold(ENGINEER, "fohmixer tablet", NOON, None);
+        let (.., small) = words(&lock(LockState::Person, Some(me), None), NOON + 86_400);
+        assert_eq!(small, "since 28.12. 12:21");
         let late = LockHold {
             since: None,
             until: None,

@@ -126,33 +126,62 @@ impl Store {
         give(&mut db).map_err(|e| e.to_string())
     }
 
-    /// A person takes a lock or gives it back; says whether that changed
-    /// anything. Taken again it keeps its start and its first name.
-    pub fn person_lock(&self, req: &api::LockPerson, now: i64) -> Result<bool, String> {
-        let db = self.conn();
-        let n = if req.held {
-            db.execute(
-                "INSERT INTO lock_person (lock, who, place, since) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (lock) DO NOTHING",
-                params![req.lock, req.who, req.by, now],
-            )
-        } else {
-            db.execute("DELETE FROM lock_person WHERE lock = ?1", params![req.lock])
+    /// A person takes a lock or gives back the hold they saw.
+    pub fn person_lock(&self, req: &api::LockPerson, now: i64) -> Result<Pressed, String> {
+        let mut db = self.conn();
+        let press = |db: &mut Connection| -> rusqlite::Result<Pressed> {
+            let tx = db.transaction()?;
+            let has: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT who, since FROM lock_person WHERE lock = ?1",
+                    params![req.lock],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let done = match (req.held, has) {
+                (true, Some(_)) | (false, None) => return Ok(Pressed::Same),
+                (true, None) => {
+                    tx.execute(
+                        "INSERT INTO lock_person (lock, who, place, since) VALUES (?1, ?2, ?3, ?4)",
+                        params![req.lock, req.who, req.by, now],
+                    )?;
+                    Pressed::Taken
+                }
+                (false, Some((who, since))) if Some(since) == req.since => {
+                    tx.execute("DELETE FROM lock_person WHERE lock = ?1", params![req.lock])?;
+                    Pressed::Back(who)
+                }
+                (false, Some((who, _))) => return Ok(Pressed::Another(who)),
+            };
+            tx.commit()?;
+            Ok(done)
         };
-        n.map(|n| n > 0).map_err(|e| e.to_string())
+        press(&mut db).map_err(|e| e.to_string())
     }
 }
 
-/// The Changes entry of one lock's change, under the lock's name.
+/// What a person's press did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pressed {
+    /// It was so already.
+    Same,
+    Taken,
+    /// Whose hold ended.
+    Back(String),
+    /// Nothing: the lock is another person's now than the one seen.
+    Another(String),
+}
+
+/// The Changes entry of one lock's change, under the lock's name: who had
+/// it, who was to have it, and who has it.
 fn entry(
     s: &Shared,
     user: &str,
     what: &str,
     lock: &str,
-    who: &str,
+    [before, asked, after]: [Option<&str>; 3],
     done: Result<String, String>,
 ) -> api::ChangeEntry {
-    let ok = done.is_ok();
     let name = (s.locks.iter().find(|l| l.id == lock)).map_or(lock, |l| l.name.as_str());
     api::ChangeEntry {
         at: u64::try_from(history::unix_now()).unwrap_or(0),
@@ -160,17 +189,30 @@ fn entry(
         kind: "lock".to_owned(),
         what: what.to_owned(),
         rx_label: name.to_owned(),
-        name_asked: Some(who.to_owned()),
-        name_after: ok.then(|| who.to_owned()),
-        ok,
+        name_before: before.map(str::to_owned),
+        name_asked: asked.map(str::to_owned),
+        name_after: after.map(str::to_owned),
+        ok: done.is_ok(),
         message: done.unwrap_or_else(|e| e),
         ..api::ChangeEntry::default()
     }
 }
 
+/// In the log of changes: nobody has it.
+const FREE: Option<&str> = Some("free");
+
 /// The locks with the plan of events as it stands now.
 fn report(s: &Shared) -> Result<api::Locks, String> {
     s.history.locks(&s.locks, &events::report(s)?)
+}
+
+/// The plan of events for a program's question: right after a start nobody
+/// can say yet that no production runs past its event.
+fn plan(s: &Shared) -> Result<api::Events, String> {
+    if s.alarms.not_looked() {
+        return Err("just started, the production is not read yet".to_owned());
+    }
+    events::report(s)
 }
 
 type Failed = (StatusCode, String);
@@ -198,7 +240,9 @@ async fn off<T: Send + 'static>(
 
 /// `GET /api/locks`.
 pub async fn read(State(s): State<Shared>) -> Result<axum::Json<api::Locks>, Failed> {
-    off("not read", move || report(&s)).await.map(axum::Json)
+    off("not read", move || s.history.locks(&s.locks, &plan(&s)?))
+        .await
+        .map(axum::Json)
 }
 
 /// `POST /api/locks/take`: 200 with the lease, or 409 with the lock in the
@@ -211,15 +255,21 @@ pub async fn take(
     let by = user(&headers);
     api::validate_take(&s.locks, &req).map_err(|e| refused(&by, e))?;
     let done = off("not taken", move || {
-        let done = (s.history).take_locks(&s.locks, &events::report(&s)?, &req)?;
+        let done = (s.history).take_locks(&s.locks, &plan(&s)?, &req)?;
         match &done {
             Ok(t) => {
                 info!(user = %by, who = %req.who, locks = ?req.locks, reason = %req.reason,
                     until = t.until, "locks: taken");
                 for lock in &req.locks {
                     let said = format!("{} for {} min: {}", req.who, req.minutes, req.reason);
-                    s.changes
-                        .log_made(&entry(&s, &by, "take", lock, &req.who, Ok(said)));
+                    s.changes.log_made(&entry(
+                        &s,
+                        &by,
+                        "take",
+                        lock,
+                        [FREE, Some(&req.who), Some(&req.who)],
+                        Ok(said),
+                    ));
                 }
             }
             // A program asks again until it gets it: only in the log.
@@ -248,8 +298,14 @@ pub async fn give(
             info!(user = %by, %who, ?locks, "locks: given back");
             for lock in locks {
                 let said = format!("{who} gave it back");
-                s.changes
-                    .log_made(&entry(&s, &by, "give", lock, who, Ok(said)));
+                s.changes.log_made(&entry(
+                    &s,
+                    &by,
+                    "give",
+                    lock,
+                    [Some(who), FREE, FREE],
+                    Ok(said),
+                ));
             }
         }
         Ok(axum::Json(api::LockGiven {
@@ -259,7 +315,8 @@ pub async fn give(
     .await
 }
 
-/// `POST /api/locks/person`: 200 with the locks as they stand after it.
+/// `POST /api/locks/person`: 200 with the locks as they stand after it, 409
+/// when the hold to give back is another person's by now.
 pub async fn person(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
@@ -267,24 +324,42 @@ pub async fn person(
 ) -> Result<axum::Json<api::Locks>, Failed> {
     let by = user(&headers);
     api::validate_person(&s.locks, &req).map_err(|e| refused(&by, e))?;
-    off("not stored", move || {
-        let done = s.history.person_lock(&req, history::unix_now());
-        let what = if req.held { "person" } else { "person-back" };
-        info!(user = %by, who = %req.who, by = %req.by, lock = %req.lock, held = req.held,
-            ?done, "locks: a person's press");
-        let said = done.clone().map(|changed| {
-            let same = if changed { "" } else { ", unchanged" };
-            let did = if req.held {
-                "works here"
-            } else {
-                "gave it back"
-            };
-            format!("{} {did} ({}){same}", req.who, req.by)
-        });
-        s.changes
-            .log_made(&entry(&s, &by, what, &req.lock, &req.who, said));
-        done?;
-        report(&s).map(axum::Json)
-    })
-    .await
+    let after = s.clone();
+    off("not stored", move || press(&s, &by, &req)).await??;
+    // Stored, whatever the read after it says.
+    off("stored, but not read after it", move || report(&after))
+        .await
+        .map(axum::Json)
+}
+
+/// Stores a person's press and logs it.
+fn press(s: &Shared, by: &str, req: &api::LockPerson) -> Result<Result<(), Failed>, String> {
+    // For the log alone: a press never waits for the plan.
+    let had = report(s).ok().and_then(|l| {
+        let lock = l.locks.into_iter().find(|l| l.spec.id == req.lock)?;
+        Some(lock.holder.map_or("free".to_owned(), |h| h.who))
+    });
+    let done = s.history.person_lock(req, history::unix_now());
+    info!(user = %by, who = %req.who, by = %req.by, lock = %req.lock, held = req.held,
+        ?done, "locks: a person's press");
+    let (who, place) = (&req.who, &req.by);
+    let said = match &done {
+        Ok(Pressed::Taken) => Ok(format!("{who} works here ({place})")),
+        Ok(Pressed::Same) if req.held => Ok(format!("{who} works here ({place}), unchanged")),
+        Ok(Pressed::Same) => Ok(format!("{who} gave it back ({place}), unchanged")),
+        Ok(Pressed::Back(whose)) if whose == who => Ok(format!("{who} gave it back ({place})")),
+        Ok(Pressed::Back(whose)) => Ok(format!("{who} gave back the hold of {whose} ({place})")),
+        Ok(Pressed::Another(whose)) => Err(format!("not given back: {whose} has it by now")),
+        Err(e) => Err(format!("not stored: {e}")),
+    };
+    let asked = if req.held { Some(who.as_str()) } else { FREE };
+    let after = match &done {
+        Ok(Pressed::Taken) => asked,
+        Ok(Pressed::Back(_)) => FREE,
+        _ => had.as_deref(),
+    };
+    let what = if req.held { "person" } else { "person-back" };
+    let values = [had.as_deref(), asked, after];
+    (s.changes).log_made(&entry(s, by, what, &req.lock, values, said.clone()));
+    done.map(|_| said.map(|_| ()).map_err(|e| (StatusCode::CONFLICT, e)))
 }

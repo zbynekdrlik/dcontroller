@@ -19,9 +19,9 @@ fn name_text(n: &Option<String>) -> String {
 /// "default", which only a rename's or a setting's absence means.
 fn value_text(kind: &str, n: &Option<String>) -> String {
     match (kind, n) {
-        // A tally light or a rig test start (#259): no value is a dash,
-        // never "default".
-        ("tally" | "rig-test", None) => "\u{2014}".to_owned(),
+        // A tally light, a rig test start (#259), an event or a lock: no
+        // value is a dash, never "default".
+        ("tally" | "rig-test" | "event" | "lock", None) => "\u{2014}".to_owned(),
         _ => name_text(n),
     }
 }
@@ -42,6 +42,8 @@ fn by_name(kind: &str) -> bool {
             | "addressing"
             | "tally"
             | "rig-test"
+            | "event"
+            | "lock"
     )
 }
 
@@ -434,6 +436,7 @@ pub fn ChangeLog() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::site;
 
     /// #406: the plan of events (#386) and the locks are logged in words,
     /// and the page said "nothing" before, asked and after.
@@ -446,7 +449,6 @@ mod tests {
         }
         assert!(!by_name("subscription"));
     }
-    use crate::tests::site;
 
     #[test]
     fn a_map_setting_entry_names_its_device_and_both_words() {

@@ -50,8 +50,14 @@ fn dasio(locks: &[&str]) -> Value {
     json!({"locks": locks, "who": "zbynekdrlik/dasio", "reason": "driver 1.0.23", "minutes": 30})
 }
 
-fn engineer(held: bool) -> Value {
-    json!({"lock": "band-live", "held": held, "who": "sound engineer", "by": "fohmixer tablet"})
+fn engineer() -> Value {
+    json!({"lock": "band-live", "held": true, "who": "sound engineer", "by": "fohmixer tablet"})
+}
+
+/// The press that gives back the band's hold that `seen` shows.
+fn back(who: &str, seen: &Value) -> Value {
+    let since = &seen["locks"][0]["holder"]["since"];
+    json!({"lock": "band-live", "held": false, "who": who, "by": "fohmixer tablet", "since": since})
 }
 
 fn states(v: &Value) -> Vec<&str> {
@@ -134,7 +140,7 @@ async fn a_program_takes_both_sets_and_gives_them_back() {
 async fn the_engineer_takes_the_band_from_a_program_and_no_program_gets_it() {
     let s = hall();
     let (_, got) = post(&s, "take", dasio(&["band-live"])).await;
-    let (status, v) = post(&s, "person", engineer(true)).await;
+    let (status, v) = post(&s, "person", engineer()).await;
     assert_eq!(
         (status, states(&v)),
         (StatusCode::OK, vec!["person", "free"])
@@ -157,8 +163,8 @@ async fn the_engineer_takes_the_band_from_a_program_and_no_program_gets_it() {
     assert_eq!(states(&read(&s).await.1), ["person", "free"], "all or none");
 
     // A second press changes nothing, giving back frees it.
-    post(&s, "person", engineer(true)).await;
-    let (_, v) = post(&s, "person", engineer(false)).await;
+    let (_, seen) = post(&s, "person", engineer()).await;
+    let (_, v) = post(&s, "person", back("sound engineer", &seen)).await;
     assert_eq!(states(&v), ["free", "free"]);
     let all = log(&s);
     assert!(all.iter().all(|e| e.0 == "op@example.com"));
@@ -171,6 +177,136 @@ async fn the_engineer_takes_the_band_from_a_program_and_no_program_gets_it() {
             "sound engineer gave it back (fohmixer tablet)",
         ][..],
         "{all:?}"
+    );
+    let who = |n: usize| {
+        let e = s.changes.list().unwrap().remove(n);
+        [e.name_before, e.name_asked, e.name_after].map(Option::unwrap)
+    };
+    assert_eq!(who(0), ["sound engineer", "free", "free"]);
+    assert_eq!(who(2), ["zbynekdrlik/dasio", "free", "free"]);
+    assert_eq!(
+        who(3),
+        ["zbynekdrlik/dasio", "sound engineer", "sound engineer"]
+    );
+    assert_eq!(who(4), ["free", "zbynekdrlik/dasio", "zbynekdrlik/dasio"]);
+}
+
+/// A tablet that still shows the engineer's hold never ends the owner's.
+#[tokio::test]
+async fn a_press_that_is_behind_ends_nobody_elses_hold() {
+    let s = hall();
+    let owner = api::LockPerson {
+        lock: "band-live".into(),
+        held: true,
+        who: "owner".into(),
+        by: "page".into(),
+        since: None,
+    };
+    s.history.person_lock(&owner, 1000).unwrap();
+    // The owner has it: the engineer's press changes nothing and says so.
+    let (status, v) = post(&s, "person", engineer()).await;
+    assert_eq!(
+        (status, &v["locks"][0]["holder"]["who"]),
+        (StatusCode::OK, &json!("owner"))
+    );
+    let old = json!({"lock": "band-live", "held": false, "who": "sound engineer", "by": "tablet", "since": 999});
+    let (status, no) = post(&s, "person", old).await;
+    let says = Some("not given back: owner has it by now");
+    assert_eq!((status, no.as_str()), (StatusCode::CONFLICT, says));
+    assert_eq!(states(&read(&s).await.1), ["person", "free"]);
+    let last = s.changes.list().unwrap().remove(0);
+    assert_eq!(
+        (last.ok, last.name_after.as_deref()),
+        (false, Some("owner"))
+    );
+    // Seen, it may be given back by another: the log says whose it was.
+    let (_, seen) = read(&s).await;
+    let (_, v) = post(&s, "person", back("sound engineer", &seen)).await;
+    assert_eq!(states(&v), ["free", "free"]);
+    let last = s.changes.list().unwrap().remove(0);
+    assert_eq!(
+        last.message,
+        "sound engineer gave back the hold of owner (fohmixer tablet)"
+    );
+}
+
+/// Its minutes over, the next program has it: the first one's give takes
+/// nothing from it.
+#[test]
+fn a_hold_whose_minutes_are_over_is_the_next_ones() {
+    let s = hall();
+    let at = |now| api::events_at(vec![], now, false);
+    let take = |who: &str, now| {
+        let ask = api::LockTake {
+            locks: vec!["band-live".into()],
+            who: who.into(),
+            reason: "work".into(),
+            minutes: 1,
+        };
+        let got = s.history.take_locks(&s.locks, &at(now), &ask).unwrap();
+        got.map(|t| t.lease)
+    };
+    let first = take("a/one", 1000).unwrap();
+    let no = take("b/two", 1059).unwrap_err();
+    assert_eq!(no.lock.holder.unwrap().who, "a/one");
+    let over = s.history.give_locks(&first, 1060).unwrap();
+    assert_eq!(over, None);
+    let first = take("a/one", 2000).unwrap();
+    let second = take("b/two", 2060).unwrap();
+    assert_eq!(s.history.give_locks(&first, 2061).unwrap(), None);
+    let mut held = s.history.locks(&s.locks, &at(2061)).unwrap();
+    assert_eq!(held.locks.remove(0).holder.unwrap().who, "b/two");
+    let given = s.history.give_locks(&second, 2062).unwrap();
+    assert_eq!(given, Some(("b/two".into(), vec!["band-live".into()])));
+}
+
+/// The plan's next event reaches the answer and the decision.
+#[tokio::test]
+async fn no_program_gets_a_set_into_the_next_event() {
+    let s = hall();
+    let hm = |t: time::OffsetDateTime| format!("{:02}:{:02}", t.hour(), t.minute());
+    let start = api::clock::local(unix_now() + 20 * 60).unwrap();
+    let end = api::clock::local(unix_now() + 80 * 60).unwrap();
+    let d = start.date();
+    let soon = api::EventSet {
+        slot: format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day()),
+        events: Some(vec![api::EventTimes {
+            from: hm(start),
+            to: hm(end),
+            name: "Service".into(),
+        }]),
+    };
+    s.history.set_events(&soon, unix_now(), "op").unwrap();
+    let (_, v) = read(&s).await;
+    assert_eq!(states(&v), ["free", "free"]);
+    let left = v["next_event"].as_i64().unwrap() - unix_now();
+    assert!((19 * 60 - 5..=20 * 60).contains(&left), "{left}");
+    let (status, no) = post(&s, "take", dasio(&["band-live"])).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let why = no["why"].as_str().unwrap();
+    assert!(why.starts_with("an event begins in 1"), "{why}");
+}
+
+/// Right after a start the box has not asked yet whether a production runs
+/// past its event: that is no "free". A person's press waits for nothing.
+#[tokio::test]
+async fn before_the_first_look_at_the_production_no_lock_is_free() {
+    let cfg = Config::parse(
+        "web_dir = \"d\"\n[[services]]\naddress = \"r:1\"\n\
+         [alarms]\nproduction = { service = \"r:1\", pointer = \"/event_live\", equals = true }\n",
+    )
+    .unwrap();
+    let s = Shared {
+        alarms: Arc::new(dcontroller::alarms::Alarms::new(cfg.alarms, None)),
+        ..hall()
+    };
+    assert_eq!(read(&s).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, _) = post(&s, "take", dasio(&["band-live"])).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (status, v) = post(&s, "person", engineer()).await;
+    assert_eq!(
+        (status, states(&v)),
+        (StatusCode::OK, vec!["person", "free"])
     );
 }
 
@@ -211,6 +347,11 @@ async fn a_request_that_cannot_be_read_takes_nothing() {
             json!({"lock": "band-live", "held": true, "who": "", "by": "x"}),
             "no who",
         ),
+        (
+            "person",
+            json!({"lock": "band-live", "held": false, "who": "a", "by": "b"}),
+            "since: which hold it gives back",
+        ),
     ] {
         let (status, v) = post(&s, what, body).await;
         assert_eq!((status, v.as_str()), (StatusCode::BAD_REQUEST, Some(says)));
@@ -236,7 +377,7 @@ async fn a_restart_forgets_nobody_and_a_store_that_does_not_read_is_never_free()
         ..hall()
     };
     let s = on(&path);
-    post(&s, "person", engineer(true)).await;
+    post(&s, "person", engineer()).await;
     let (_, got) = post(&s, "take", dasio(&["master-live"])).await;
     drop(s);
     let s = on(&path);
