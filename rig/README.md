@@ -105,7 +105,7 @@ It starts with `systemctl --user enable --now rig-event-watch.timer` after the i
 
 ## The venues watch (#347)
 
-`watch/rig_venues_watch.py`, run daily at 14:30 by `rig-venues-watch.timer` on dev1: does PP run older versions than SNV? What runs at SNV goes to PP too, without a question (the owner, 27.12.2026). It reads `GET /api/services` of both venues' dcontrollers, nothing else, and tells the app's project (`[apps]` of `facts/projects.toml`) once its oldest version at the follower (`follows` in `facts/venues.toml`) has been behind the leader's newest for a day, and again every week while it stays so.
+`watch/rig_venues_watch.py`, run daily at 14:30 by `rig-venues-watch.timer` on dev1: does PP run older versions than SNV? What runs at SNV goes to PP too, without a question (the owner, 27.12.2026). It reads `GET /api/services` of both venues' dcontrollers, nothing else, and tells the app's project (`[apps]` of `facts/projects.toml`) once its oldest version at the follower (`follows` in `facts/venues.toml`) has been behind the leader's newest for a day, and again every week while it stays so. A service that is off counts by the version it last said (PP's cameras are off on most days), one at the leader that runs a trial build (`1.3.0-dev.1`) by the release it ran before.
 
 - An app the follower does not have, or one of nobody, is a line in the journal; a service that is silent or says no version is left out.
 - It does not see the tuning of a PC.

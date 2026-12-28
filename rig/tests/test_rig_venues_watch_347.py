@@ -150,7 +150,7 @@ def test_cameras_that_come_on_one_after_another_are_one_message(rig):
         return [text for _, text in rig.look(t + day * DAY)]
     assert look(0, 1) == []
     [text] = look(1, 1)
-    assert "vcapture: 2.0.4 on cam1, cam4 (off), cam6 (off), cam7 (off), at SNV 2.4.2." in text
+    assert "vcapture: 2.0.4 on cam1, cam4 (last seen), cam6 (last seen), cam7 (last seen), at SNV 2.4.2." in text
     assert [len(look(day, on)) for day, on in ((2, 1), (3, 2), (4, 2), (5, 3), (6, 4), (7, 4), (8, 4))] == [0] * 6 + [1]
 
 
