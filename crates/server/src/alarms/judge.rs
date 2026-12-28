@@ -290,6 +290,9 @@ const STILL: (u64, u64) = (30, 30);
 const LOST: (u64, u64) = (10, 60);
 const CAPTURE: (u64, u64) = (30, 60);
 const UNLOCKED: (u64, u64) = (20, 60);
+/// How long a clock is without its lock before that is an alarm when no
+/// production runs: a PC that starts finds it within minutes.
+const ALONE: Duration = Duration::from_secs(600);
 const RESTART: (u64, u64) = (0, 600);
 
 /// A box that does not answer, and the alarm that says so.
@@ -425,6 +428,26 @@ pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
         }
     }
     roots(&mut look);
+    look
+}
+
+/// The clocks alone, without a production: the same rule and keys, with
+/// [`ALONE`] to hold. An `open` one that nothing is heard of ends: its PC
+/// may be switched off, and no production's end would ever close it.
+pub fn clocks_alone(r: &Reads, open: &[String]) -> Look {
+    let mut look = Look::new();
+    clocks(r, &mut look);
+    for v in look.values_mut() {
+        if let Verdict::Wrong(w) = v {
+            w.confirm = ALONE;
+        }
+    }
+    for key in open {
+        if r.ran >= START && !look.contains_key(key) {
+            let why = no_longer(key, &[], r).unwrap_or("does not answer any more");
+            look.insert(key.clone(), Verdict::Over(why));
+        }
+    }
     look
 }
 
