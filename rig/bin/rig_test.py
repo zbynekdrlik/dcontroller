@@ -443,8 +443,9 @@ NO_CAMERA = "no strih camera to load"  # e2e_load_plan's word (rig/lib/e2e-produ
 FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it should be
 STRIH_NAME = "strih.lan"  # what every camera box calls its venue's strih
 DARK_FRESH_S = 30  # vcapture looks at its picture every 5 s
-# why the shading made no step on a camera that is off, or that the load leaves alone; any other reason is the panel's
-CAMERA_AWAY = ("relay-unreachable", "no-camera-link", "camera-not-answering", "on program")
+# why the shading made no step on a camera without its control; "on program" is said only of one that has it, and any
+# other reason is the panel's
+CAMERA_AWAY = ("relay-unreachable", "no-camera-link", "camera-not-answering")
 DISAGREED = "the reads did not agree"  # among a readiness step's `unready`
 NOT_JUDGED = "not ready, not judged here: "  # a line of a readiness that passed all the same (the release test)
 
