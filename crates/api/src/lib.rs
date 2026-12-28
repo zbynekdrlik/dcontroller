@@ -7,6 +7,8 @@ pub mod chan;
 pub mod clock;
 mod events;
 pub use events::*;
+mod locks;
+pub use locks::*;
 pub mod losses;
 pub mod netcfg;
 mod rename;

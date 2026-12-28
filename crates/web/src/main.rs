@@ -29,6 +29,7 @@ mod hist;
 mod lamps;
 mod lat;
 mod leg;
+mod locks;
 mod losing;
 mod machine;
 mod map;
@@ -517,10 +518,13 @@ fn App() -> impl IntoView {
         }
     });
     // The plan of the venue's events (#386), read while its page shows.
+    // With it who works in the venue's sets (#406).
     let ev = events::provide(move || view_now.get_untracked() == View::Events);
+    let lo = locks::provide(move || view_now.get_untracked() == View::Events);
     Effect::new(move |_| {
         if view_now.get() == View::Events {
             events::load(ev);
+            locks::load(lo);
         }
     });
     // A tab open across a deploy keeps running the old app: when the
@@ -535,7 +539,7 @@ fn App() -> impl IntoView {
                 && ctl.renaming.get_untracked().is_none()
                 && ctl.setting.get_untracked().is_none()
                 && !ctl.busy.get_untracked()
-                && !(view_now.get_untracked() == View::Events && ev.editing());
+                && !(view_now.get_untracked() == View::Events && (ev.editing() || lo.busy()));
             if new_version(VERSION, &server) && quiet {
                 leptos::logging::log!("server runs {server}, this page {VERSION}: reloading");
                 let _ = window().location().reload();

@@ -130,7 +130,7 @@ pub fn entry(
 }
 
 /// The plan as it stands now.
-fn report(s: &Shared) -> Result<api::Events, String> {
+pub(crate) fn report(s: &Shared) -> Result<api::Events, String> {
     let production = s.alarms.production() == Some(api::Production::On);
     let plan = s.history.event_plan()?;
     Ok(api::events_at(plan, history::unix_now(), production))

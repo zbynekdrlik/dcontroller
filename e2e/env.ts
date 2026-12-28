@@ -295,6 +295,10 @@ export const EVENT = {
   deviceLink: "test device link",
 } as const;
 
+// Who works in the hall's two sets (#406, `[[lock]]` in the suite's
+// config): only `locks.spec.ts` takes them.
+export const LOCKS = { band: "band-live", master: "master-live" } as const;
+
 // dev1's rig server (#259 step 3): `startRig` in global-setup.ts speaks
 // its contract. `POST /rig-test/start {venue, minutes}` with the box's
 // bearer token answers 202 `{id}`, a second start of that venue while one

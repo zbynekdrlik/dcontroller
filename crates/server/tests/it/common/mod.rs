@@ -44,6 +44,7 @@ pub fn off() -> dcontroller::Shared {
         readiness: std::sync::Arc::default(),
         rigtest: std::sync::Arc::default(),
         alarms: std::sync::Arc::default(),
+        locks: std::sync::Arc::default(),
     }
 }
 

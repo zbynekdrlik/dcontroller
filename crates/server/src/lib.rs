@@ -18,6 +18,7 @@ pub mod history;
 pub mod infopoll;
 pub mod known;
 pub mod latency;
+pub mod locks;
 pub mod losses;
 pub mod machine;
 pub mod mapshow;
@@ -175,6 +176,11 @@ pub struct Config {
     /// judged.
     #[serde(default)]
     pub alarms: Option<alarms::Config>,
+    /// What only one works in at a time (#406): `[[lock]] id, name,
+    /// machine`, a set of the hall's sound computer. Site facts: in the
+    /// box's config. Without one there is nothing to lock.
+    #[serde(default)]
+    pub lock: Vec<dcontroller_api::LockSpec>,
 }
 
 fn default_history_db() -> PathBuf {
@@ -209,6 +215,7 @@ impl Config {
                 .check(&service_ids)
                 .map_err(anyhow::Error::msg)?;
         }
+        dcontroller_api::check_locks(&cfg.lock).map_err(anyhow::Error::msg)?;
         dstackver::check(&cfg.dstack_pins).map_err(anyhow::Error::msg)?;
         addresses::check(&cfg.pages).map_err(anyhow::Error::msg)?;
         if let Some(sw) = &cfg.switches {
@@ -325,6 +332,8 @@ pub struct Shared {
     pub rigtest: std::sync::Arc<rigtest::RigTest>,
     /// The venue's alarms as the box judges them (#259 step 5).
     pub alarms: std::sync::Arc<alarms::Alarms>,
+    /// What only one works in at a time (#406, config `[[lock]]`).
+    pub locks: std::sync::Arc<Vec<dcontroller_api::LockSpec>>,
 }
 
 /// `GET /api/services`: every configured rig service as last read (#197).
@@ -1300,6 +1309,10 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/alarms", get(alarms::route))
         // The plan of the venue's events (#386).
         .route("/api/events", get(events::read).post(events::set))
+        .route("/api/locks", get(locks::read))
+        .route("/api/locks/take", axum::routing::post(locks::take))
+        .route("/api/locks/give", axum::routing::post(locks::give))
+        .route("/api/locks/person", axum::routing::post(locks::person))
         .route("/api/rigtest", get(rigtest::now_route))
         .route("/api/rigtest/start", post(rigtest::start_route))
         .route("/api/switches", get(switches::api::report_route))

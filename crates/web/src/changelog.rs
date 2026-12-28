@@ -19,11 +19,32 @@ fn name_text(n: &Option<String>) -> String {
 /// "default", which only a rename's or a setting's absence means.
 fn value_text(kind: &str, n: &Option<String>) -> String {
     match (kind, n) {
-        // A tally light or a rig test start (#259): no value is a dash,
-        // never "default".
-        ("tally" | "rig-test", None) => "\u{2014}".to_owned(),
+        // A tally light, a rig test start (#259), an event or a lock: no
+        // value is a dash, never "default".
+        ("tally" | "rig-test" | "event" | "lock", None) => "\u{2014}".to_owned(),
         _ => name_text(n),
     }
+}
+
+/// Its values are names or words; any other kind's are sources.
+fn by_name(kind: &str) -> bool {
+    matches!(
+        kind,
+        "rename"
+            | "setting"
+            | "multicast"
+            | "status"
+            | "place"
+            | "scene"
+            | "service"
+            | "port"
+            | "resend"
+            | "addressing"
+            | "tally"
+            | "rig-test"
+            | "event"
+            | "lock"
+    )
 }
 
 /// [`change_target`] with the device's name a link to its place on the Map
@@ -93,6 +114,9 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("rig-test", _) => format!("rig test @ {}", e.rx_device),
         // The plan of the venue's events (#386): a weekday or a date.
         ("event", _) => format!("events of {}", e.rx_label),
+        // Who works in a set (#406): the lock's name.
+        ("lock", "person-back" | "give") => format!("{} given back", e.rx_label),
+        ("lock", _) => format!("{} taken", e.rx_label),
         // A tally light's number (#246): its letter, its service.
         ("tally", w) => format!("tally light {w} @ {} {}", e.rx_label, e.rx_device),
         // A device seen on a new switch port (#215), by its name and MAC.
@@ -193,21 +217,7 @@ async fn fetch_changes() -> Result<Vec<ChangeEntry>, String> {
 /// One logged change or network alarm, as its own row.
 fn change_row(ix: &chan::Index, e: &ChangeEntry) -> AnyView {
     let when = pages::time_text(e.at as i64);
-    let names = matches!(
-        e.kind.as_str(),
-        "rename"
-            | "setting"
-            | "multicast"
-            | "status"
-            | "place"
-            | "scene"
-            | "service"
-            | "port"
-            | "resend"
-            | "addressing"
-            | "tally"
-            | "rig-test"
-    );
+    let names = by_name(&e.kind);
     let cell = |n: &Option<String>, s: &Option<Source>| {
         if names {
             value_text(&e.kind, n)
@@ -427,6 +437,18 @@ pub fn ChangeLog() -> impl IntoView {
 mod tests {
     use super::*;
     use crate::tests::site;
+
+    /// #406: the plan of events (#386) and the locks are logged in words,
+    /// and the page said "nothing" before, asked and after.
+    #[test]
+    fn the_events_and_the_locks_show_their_words() {
+        for kind in ["event", "lock"] {
+            assert!(by_name(kind), "{kind}");
+            assert_eq!(value_text(kind, &Some("free".into())), "free");
+            assert_eq!(value_text(kind, &None), "\u{2014}");
+        }
+        assert!(!by_name("subscription"));
+    }
 
     #[test]
     fn a_map_setting_entry_names_its_device_and_both_words() {
