@@ -760,6 +760,23 @@ def test_two_clocks_lost_are_one_page_that_names_both_and_so_is_the_next_one(kno
     assert [text.partition("(")[2].partition(")")[0] for _, text in known.pages()] == ["cam2, cam5", "cam2, cam5, strih"]
 
 
+def test_lost_pictures_and_sound_page_by_their_lines_again_and_again_while_they_go_on(known):
+    # camera-box#1642: its pager of the same losses goes, the owner keeps what they have today.
+    on = {"RIG_ALARM_WATCH_PAGES": "clocks lost"}
+    known.serve(open=[
+        alarm("lost:dante:stream-pp:dante-input", ago=5, words="stream-pp Dante audio: 415232 samples lost in 5 min"),
+        alarm("lost:jxs:strih-pp:JXS cam7 src", ago=9, words="cam7 → strih-pp: never arrived 12 · late 0 · damaged 1 in 5 min"),
+        alarm("clock:cam2", words="cam2 clock: follower not locked")])
+    known.look(**on)
+    known.look(**on)
+    texts = {key.split(":")[1]: text for key, text in known.pages()}
+    assert sorted(texts) == ["clocks-snv", "lost-snv"] and len(known.pages()) == 2
+    assert "stráca sa obraz alebo zvuk (cam7 → strih-pp, stream-pp Dante audio)" in texts["lost-snv"]
+    known.later(601)
+    known.look(**on)
+    assert sorted(key.split(":")[1] for key, _ in known.pages()) == ["clocks-snv"] * 2 + ["lost-snv"] * 2
+
+
 def test_a_page_of_another_kind_comes_once_however_long_it_lasts(known):
     known.start(alarm("silent:stream-snv"))
     for _ in range(2):
