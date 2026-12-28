@@ -245,6 +245,17 @@ jobs:
           pid=$(systemctl show -p MainPID --value mcontrol)
           test "$(stat -c %U "/proc/$pid")" = mcontrol
           test "$(sudo stat -c '%a %U %G' /etc/mcontrol/config.toml)" = "640 root mcontrol"
+
+          # A program works under a lock (#406): the installer changes nothing.
+          printf '[[lock]]\nid = "ci"\nname = "CI"\n' | sudo tee -a /etc/mcontrol/config.toml >/dev/null
+          sudo "$rel/install.sh"
+          pid=$(systemctl show -p MainPID --value mcontrol)
+          json='content-type: application/json'
+          lease=$(curl -fsS -H "$json" -d '{"locks":["ci"],"who":"ci/ci","reason":"ci","minutes":5}' "$url/api/locks/take" | jq -r .lease)
+          if sudo "$rel/install.sh" 2> "$dir/held"; then echo "installed over a program's lock"; exit 1; fi
+          grep -q 'ci/ci' "$dir/held"
+          test "$(systemctl show -p MainPID --value mcontrol)" = "$pid"
+          test "$(curl -fsS -H "$json" -d "{\"lease\":\"$lease\"}" "$url/api/locks/give" | jq .given)" = true
           cfg_sum=$(sudo sha256sum /etc/mcontrol/config.toml)
 
           # Update path: keeps the config, really restarts, still serves.

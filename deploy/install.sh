@@ -46,6 +46,27 @@ at_exit() {
 }
 trap at_exit EXIT
 trap 'exit 1' INT TERM HUP PIPE
+# A program that works in the hall under one of this server's locks stops
+# when they give no answer for 10 s (docs/work-locks.md): nothing is changed
+# while one holds a lock. DC_OVER_LOCKS=1 goes on all the same.
+locks_free() {
+    local n bind said
+    [ "${DC_OVER_LOCKS:-}" != 1 ] || return 0
+    for n in "$now" "$was"; do
+        [ -x "/opt/$n/$n" ] && [ -f "/etc/$n/config.toml" ] || continue
+        bind=$("/opt/$n/$n" --check-config "/etc/$n/config.toml") || continue
+        said=$(curl -sS -m 5 -w '\n%{http_code}' "http://$bind/api/locks" 2>/dev/null) || continue   # it does not run
+        case ${said##*$'\n'} in
+            200 | 404) ;;   # 404: a release from before the locks
+            *) echo "the running server cannot say yet who works under its locks, try again in a minute; nothing changed" >&2; return 1 ;;
+        esac
+        if grep -q '"state":"program"' <<<"$said"; then
+            echo "a program works under a lock of this server, nothing changed: $(grep -o '"who":"[^"]*"' <<<"$said" | sort -u | tr '\n' ' ')" >&2
+            return 1
+        fi
+    done
+}
+locks_free
 if move_needed; then move_in; fi
 
 id mcontrol >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin mcontrol
