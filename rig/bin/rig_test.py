@@ -475,7 +475,8 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
             raise LeaseLost()
         prev = cur
         ports.sleep(READ_INTERVAL_S)
-    lines = [] if agreed else [f"the reads did not agree in {elapsed:.0f} s ({reads} reads); the last read:"]
+    some = f", not ready in some: {', '.join(seen)}" if seen else ""
+    lines = [] if agreed else [f"{DISAGREED} in {elapsed:.0f} s ({reads} reads){some}; the last read:"]
     kind, body, _ = cur
     if kind == "unreachable":
         return Step("readiness", False, lines + [f"{box} does not answer: {body}"])

@@ -208,8 +208,8 @@ pub fn length(kind: Kind, other: Option<&str>, minutes: u32) -> String {
 }
 
 /// What a report says under its verdict: all OK (under load after a test),
-/// else where
-/// the problems are (the steps that failed, in their order).
+/// that every step passed (a kind not known here), else where the problems
+/// are (the steps that failed, in their order).
 pub fn summary(r: &Report) -> String {
     let failed: Vec<&str> = r
         .steps
@@ -218,6 +218,9 @@ pub fn summary(r: &Report) -> String {
         .map(|s| s.step.as_str())
         .collect();
     match (r.verdict.as_str(), failed.as_slice()) {
+        // Such a run may pass with things that are off: a release test
+        // only says them.
+        ("pass", []) if r.kind == Kind::Other => "every step passed".to_owned(),
         ("pass", []) if r.kind != Kind::Test => "all OK".to_owned(),
         ("pass", []) => "all OK under load".to_owned(),
         (_, []) => "no step failed".to_owned(),

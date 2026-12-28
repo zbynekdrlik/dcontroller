@@ -10,7 +10,8 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   prepare       as the test, and what decodes here: vstack's recording-verdict, ffmpeg, numpy, room on the disk
   lease         the venue's, until everything is put back: the decoding needs no rig
   readiness *   as the test, but what is not ready is only said (between events the stage TVs are off, the test camera has no
-                control); a camera that is not ready ends the run, its pictures would prove nothing
+                control); reads that did not agree are the fault here. A camera that is not ready ends the run, its pictures
+                would prove nothing
   versions *    of every service, as the machines say them, for the caller to compare; vswitcher has to cut on the strih
   painter       the painter runs, plays its marker, says its run id, and its clock is this machine's
   set-up        the stream PC free (as before the test's load), its test scene on; its OBS puts its marker over the program,
