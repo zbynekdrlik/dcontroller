@@ -789,7 +789,7 @@ fn a_clock_that_lost_its_lock_is_one_and_many_at_once_are_one_together() {
         [
             (
                 node.as_str(),
-                "10.0.0.22 clock: PTP not locked (mode NANO)",
+                "strih-snv clock: PTP not locked (mode NANO)",
                 "dsync"
             ),
             ("clock:dsg", "dsg clock: follower not locked", "dsync"),
@@ -803,7 +803,7 @@ fn a_clock_that_lost_its_lock_is_one_and_many_at_once_are_one_together() {
         wrongs(&l),
         [(
             "clocks",
-            "3 clocks lost their lock: dsg, strih-snv-obs, 10.0.0.22",
+            "3 clocks lost their lock: dsg, strih-snv-obs, strih-snv",
             "dsync"
         )]
     );
@@ -2252,7 +2252,7 @@ fn a_dsync_that_does_not_run_on_a_pc_that_runs_is_an_alarm() {
     let l = look(&r);
     assert_eq!(
         wrongs(&l),
-        [(key.as_str(), "10.0.0.22 clock: dsync does not run", "dsync")]
+        [(key.as_str(), "strih-snv clock: dsync does not run", "dsync")]
     );
     // Open, it stays so; a PC switched off later ends it.
     let open = [key.clone()];
@@ -2262,6 +2262,21 @@ fn a_dsync_that_does_not_run_on_a_pc_that_runs_is_an_alarm() {
         Some("Connection Failed: Connect error: No route to host (os error 113)".into());
     let l = judge(&event_set(), &r, &open);
     assert_eq!(l.get(&key), Some(&Verdict::Over("not there")));
+}
+
+#[test]
+fn a_lost_clock_has_its_pcs_name_and_its_address_only_when_no_service_there_says_one() {
+    // The trial of 28.12.2026: "10.77.9.67 clock: dsync does not run".
+    let words = |r: &Reads| wrongs(&look(r)).first().map(|w| w.1.to_owned());
+    let mut r = well();
+    r.clocks.services[0].ptp_phase_locked = Some(false);
+    let named = "strih-snv clock: PTP not locked (mode NANO)";
+    assert_eq!(words(&r).as_deref(), Some(named));
+    for s in &mut r.services {
+        s.machine = None;
+    }
+    let bare = "10.0.0.22 clock: PTP not locked (mode NANO)";
+    assert_eq!(words(&r).as_deref(), Some(bare));
 }
 
 /// Each app of the rig is told to a project that exists: the lip-sync
