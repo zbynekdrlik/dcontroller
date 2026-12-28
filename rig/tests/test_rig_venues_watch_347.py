@@ -256,6 +256,7 @@ def test_the_installed_facts_read_and_every_app_has_a_project_of_the_rig(monkeyp
     assert pairs == [("pp", "snv")]
     names = tomllib.loads((ROOT / "rig" / "facts" / "projects.toml").read_text())["rig"]
     assert set(apps.values()) <= set(names) and apps["vcapture"] == "vstack"
+    assert "dmdns" not in apps, "it comes with the apps of its PC: nobody can bring it up alone"
 
 
 def test_the_unit_runs_the_installed_release_once_a_day_outside_every_event():

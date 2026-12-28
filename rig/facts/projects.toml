@@ -24,12 +24,12 @@ rig = [
 
 # Whose each app of the venues' dcontrollers (`GET /api/services`, `app`) is: who is told that a venue runs an older
 # version of it than the venue it follows (rig/watch/rig_venues_watch.py, dcontroller#347).
+# `dmdns` (a PC's one mDNS process) is not here on purpose: the apps of a PC bring it along, and they are compared themselves.
 [apps]
 bkshading = "shading"
 bkshading-relay = "shading"
 cambox-tally = "tally"
 dlisten = "dstack"
-dmdns = "dstack"
 intercom-cambox = "intercom"
 intercom-hub = "intercom"
 lipsync = "camera-box"
