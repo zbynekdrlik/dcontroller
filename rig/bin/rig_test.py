@@ -25,7 +25,8 @@ below the test's. The steps of the test, in order, each one entry of the report 
                runs all the same (22.12.2026: stage TVs that were off hid what the rig loses). Not read = the end
   load         nothing starts while the stream PC may serve an event: its OBS streams or records, or is not read, or
                its restreamer has an event live (= an error). Then the event load (rig/lib/e2e-production-load.sh,
-               camera-box issue 1569), none on a camera that is not ready: cambox monitors on the intercom NDI,
+               camera-box issue 1569), none on a camera that is not ready, unless it is only switched off and its box
+               sends a black picture: cambox monitors on the intercom NDI,
                phones on the hub's MJPEG or in its call, the shading panel with active shading
   grade        the stream PC read again the same way (rig/bin/obs_outputs.py, restreamer's status): in use = an error,
                the grade does not start and nothing of OBS is stopped. The test scene goes on program
@@ -740,6 +741,7 @@ class RigTest:
         self.screens = ()  # the cameras whose cameraman has a monitor at the event
         self.watching = {}  # the monitors that are their own load: camera -> (frames presented, when) at its start
         self.unready = ()  # something the event needs was not ready: the verdict is fail, whatever the load gives
+        self.dark = []  # the cameras among them that are only switched off: their boxes run and get the load
         # obs_was_off: OBS read both outputs off right before the grade, which then ran: the clean-up checks OBS.
         # grade_refused: it exited 2, so it started nothing. grade_left_on: it may have left an output on (it was
         # interrupted, timed out or killed, or a stop of its `finally` failed); False once it ended by itself with
@@ -846,13 +848,26 @@ class RigTest:
         """What the mode read says against the run."""
         return [f"{x} and the rig stands in TEST" for x in self._stream_pc_busy()] if self.test_camera else []
 
-    def _without_load(self) -> list:
-        """The cameras that are not ready: off, or lent to another project's test, which the load would disturb."""
+    def _cameras_not_ready(self) -> list:
         return [c for c in self.boxes["cameras"] if c in self.unready]
+
+    def _without_load(self) -> list:
+        """The cameras whose box is off, or lent to another project's test, which the load would disturb."""
+        return [c for c in self._cameras_not_ready() if c not in self.dark]
 
     def _left_out(self) -> list:
         out = self._without_load()
-        return [f"not ready, so without load: {' '.join(out)}"] if out else []
+        return ([f"not ready, so without load: {' '.join(out)}"] if out else []) + (
+            [f"a black picture, loaded all the same: {' '.join(self.dark)}"] if self.dark else [])
+
+    def _sends_black(self, cam: str) -> bool:
+        """The box of CAM runs and sends, only its camera is off."""
+        try:
+            v = self.ports.http_json(f"http://{self._host(cam)}:{VCAPTURE_PORT}/video.json", READ_TIMEOUT_S)
+            return v.get("black") is True and any(c.get("kind") == "jxs" and c.get("connected") is True for c in v.get("connections") or [])
+        except (OSError, http.client.HTTPException, ValueError, AttributeError, TypeError) as exc:
+            print(f"rig-test: {cam}'s picture was not read: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return False
 
     def _screen(self, cam: str) -> dict | None:
         """What CAM's own video service says of the cameraman's monitor (vcapture's `display`); None = not read."""
@@ -933,6 +948,7 @@ class RigTest:
         step = self._in_use_before_load()
         if step is not None:
             return step, True
+        self.dark = [c for c in self._cameras_not_ready() if self._sends_black(c)]
         b = self.boxes
         secs = self._load_s()
         cmd = self._with_logins(["bash", str(LOAD_SH), "start", self.work, b["strih_lan"], b["stream"],
