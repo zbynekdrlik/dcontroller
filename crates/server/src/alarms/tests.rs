@@ -36,6 +36,7 @@ fn shared(history: Arc<Store>, alarms: Alarms) -> Shared {
         readiness: Arc::default(),
         rigtest: Arc::default(),
         alarms: Arc::new(alarms),
+        locks: Arc::default(),
     }
 }
 

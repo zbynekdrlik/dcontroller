@@ -231,6 +231,7 @@ pub fn EventsPage() -> impl IntoView {
         <div class="events" data-testid="events-page">
             {move || line().map(|(class, words)| view! { <p class=class data-testid="events-line">{words}</p> })}
             {move || now.get().map(|e| head(&e))}
+            <crate::locks::LocksPanel/>
             <section class="panel" data-testid="events-days">
                 <div class="panel-head">
                     <h2 title=DAYS_HOVER>"Days"</h2>

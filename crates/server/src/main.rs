@@ -266,6 +266,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
             cfg.alarms.clone(),
             cfg.video_nodes_url.as_deref(),
         )),
+        locks: Arc::new(cfg.lock.clone()),
     };
     // The venue's alarms (#259 step 5): judged from the readers above.
     dcontroller::alarms::start(shared.clone(), Arc::clone(&stop));

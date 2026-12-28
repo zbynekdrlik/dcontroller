@@ -93,6 +93,9 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         ("rig-test", _) => format!("rig test @ {}", e.rx_device),
         // The plan of the venue's events (#386): a weekday or a date.
         ("event", _) => format!("events of {}", e.rx_label),
+        // Who works in a set (#406): the lock's name.
+        ("lock", "person-back" | "give") => format!("{} given back", e.rx_label),
+        ("lock", _) => format!("{} taken", e.rx_label),
         // A tally light's number (#246): its letter, its service.
         ("tally", w) => format!("tally light {w} @ {} {}", e.rx_label, e.rx_device),
         // A device seen on a new switch port (#215), by its name and MAC.
