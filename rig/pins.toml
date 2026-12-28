@@ -11,10 +11,10 @@ sha256 = "ac7a97ab9ebbfbbf4920d908ca637ad0c0d4de69c7a1f8f598d2c42dd409b808"
 
 [probe-tools]
 # vstack's measuring tools (vstack#72): ndi-recv-probe is the cambox monitors' NDI receive of the event load,
-# recording-verdict decodes and judges the release test's recordings. The release that camera-box pins for its own
-# release test (its scripts/capture-release.pin): both tests judge by the same rules
-url = "https://github.com/zbynekdrlik/vstack/releases/download/v2.4.0/vcapture-probe-tools-linux-amd64.tar.gz"
-sha256 = "73ca0e3a86beda7de1436c280f2dc50fcc1127a052125eb2cb391f6420e2515b"
+# recording-verdict decodes and judges the release test's recordings. Not older than v2.5.1: before it every picture was
+# read the slow way (vstack#187), over an hour for a test on a busy dev1
+url = "https://github.com/zbynekdrlik/vstack/releases/download/v2.5.1/vcapture-probe-tools-linux-amd64.tar.gz"
+sha256 = "b4e1d0801fc693cd68d07e7a3534923ba0d858767312687c2fbf0b895a43465f"
 
 [intercom-phone]
 # the crew's phones in the event load, for a strih whose intercom hub gives them the picture in the call (v2, beside

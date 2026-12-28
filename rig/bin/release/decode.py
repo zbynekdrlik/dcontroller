@@ -66,8 +66,10 @@ def _verdict(program: Path, *args) -> list:
     return [*NICE, "env", "RUST_LOG=info", str(program), *(str(a) for a in args)]
 
 
-def strih_part(program: Path, recording: Path, out: Path) -> list:
-    return _verdict(program, "--extract-partial", "strih", "--strih", recording, "--capture-fps", FPS, "--out", out)
+def strih_part(program: Path, recording: Path, out: Path, run_id: int) -> list:
+    """RUN_ID as for the stream PC's: a picture without both codes of the painter is then read again (vstack#187)."""
+    return _verdict(program, "--extract-partial", "strih", "--strih", recording, "--capture-fps", FPS, "--cam2-run-id", run_id,
+                    "--out", out)
 
 
 def stream_part(program: Path, recording: Path, out: Path, run_id: int, markers: Path, schedule: Path) -> list:
