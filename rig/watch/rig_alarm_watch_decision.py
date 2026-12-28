@@ -51,14 +51,16 @@ METER = {"mdns": "dstack#286", "mdns-browser": "dstack#319", "network-floor": "d
 class Page:
     kind: str     # its name in RIG_ALARM_WATCH_PAGES and in the page's key
     keys: str     # the alarms' keys, a full match
-    words: str    # the owner's words (Slovak)
+    words: str    # the owner's words (Slovak); {who}: the clocks it is about
+    again_s: int = 0  # so long after a page comes the next one while it lasts; 0: one is enough
 
 
-# The alarms that stop a production: the only ones that may reach the owner's phone, each only when it is switched on.
+# The alarms that stop a production: the only ones that may reach the owner's phone, each only when it is switched on
+# and while a production runs. A lost clock comes again and again (the owner's rule of 13.9.2026).
 PAGES = (
     Page("stream-box", r"silent:stream-.*", "streamovací počítač neodpovedá alebo na ňom nebeží OBS"),
     Page("production", r"production:.*", "streamovanie má poruchu alebo o sebe nedáva vedieť"),
-    Page("clocks", r"clocks", "zariadenia stratili spoločné hodiny, hrozí výpadok zvuku a obrazu"),
+    Page("clocks", r"clocks|clock(-service)?:.*", "stratené spoločné hodiny ({who}), hrozí výpadok zvuku a obrazu", 600),
     Page("network", r"network", "naraz prestala odpovedať väčšina zariadení, pravdepodobne sieť"),
 )
 
@@ -75,7 +77,7 @@ class Record:
     reason: str = ""
     to: str | None = None    # who took the start
     done: bool = False       # the end was taken, too
-    paged: bool = False
+    paged_at: int | None = None  # the owner's phone had it last
     gone: int | None = None  # since when the box does not list it
     trial: bool = False      # it began in our trial that still runs
 
@@ -119,8 +121,8 @@ def restore(raw) -> Venue:
             and _is(v.trial, int, None)
             and _is(v.well, dict) and all(_is(t, int) for t in [*v.wrong.values(), *v.well.values()])
             and all(all(_is(x, str) for x in (r.source, r.key, r.words, r.last, r.project, r.reason))
-                    and all(_is(x, int, None) for x in (r.start, r.end, r.gone))
-                    and _is(r.to, str, None) and _is(r.done, bool) and _is(r.paged, bool)
+                    and all(_is(x, int, None) for x in (r.start, r.end, r.gone, r.paged_at))
+                    and _is(r.to, str, None) and _is(r.done, bool)
                     and _is(r.trial, bool) for r in v.records))
     if not fine:
         raise ValueError("a value of another type")
@@ -376,12 +378,17 @@ def pages_on(words: str) -> list:
     return [p for p in PAGES if p.kind in names]
 
 
-def page_of(r: Record, on: list) -> Page | None:
-    """The page an open alarm still needs."""
-    if r.source != "box" or r.end is not None or r.paged or r.trial:
+def page_of(v: Venue, r: Record, on: list, now: int) -> Page | None:
+    """The page an open alarm of V needs now."""
+    if r.source != "box" or r.end is not None or r.trial or v.production != "on":
         return None
-    return next((p for p in on if re.fullmatch(p.keys, r.key)), None)
+    page = next((p for p in on if re.fullmatch(p.keys, r.key)), None)
+    if page and r.paged_at is not None and not (page.again_s and now - r.paged_at >= page.again_s):
+        return None
+    return page
 
 
 def page_text(name: str, r: Record, page: Page, url: str) -> str:
-    return f"Rig {name.upper()}, od {_at(r.start)}: {page.words}. Hlásenie má {r.to or r.project}. {url}"
+    # "cam2 clock: why" or "3 clocks lost their lock: cam2, cam3, strih"
+    who = r.last.partition(": ")[2] if r.key == "clocks" else r.last.partition(" clock: ")[0]
+    return f"Rig {name.upper()}, od {_at(r.start)}: {page.words.format(who=who)}. Hlásenie má {r.to or r.project}. {url}"

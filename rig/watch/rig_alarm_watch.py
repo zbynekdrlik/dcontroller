@@ -210,7 +210,8 @@ class Look:
     def page(self, on: list) -> None:
         for name, v in self.venues.items():
             for r in v.records:
-                page = decision.page_of(r, on)
+                now = common.clock()
+                page = decision.page_of(v, r, on, now)
                 if page is None or time.monotonic() >= self.until:
                     continue
                 check = f"{page.kind}-{name}"
@@ -222,7 +223,7 @@ class Look:
                 if word == "dedup":  # one page per check in 10 minutes: another alarm of this kind had it
                     print(f"the page of {name} {r.key} waits: {check} paged within 10 minutes", flush=True)
                 elif word in ("sent", "suppressed"):
-                    r.paged = True
+                    r.paged_at = now
                     self.save()
                     if word == "sent":
                         print(f"the owner's phone has {name} {r.key}", flush=True)
