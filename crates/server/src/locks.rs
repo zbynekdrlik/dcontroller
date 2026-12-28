@@ -209,7 +209,8 @@ fn report(s: &Shared) -> Result<api::Locks, String> {
 /// The plan of events for a program's question: right after a start nobody
 /// can say yet that no production runs past its event.
 fn plan(s: &Shared) -> Result<api::Events, String> {
-    if s.alarms.not_looked() {
+    // A venue with nothing to lock has nothing to wait for.
+    if !s.locks.is_empty() && s.alarms.not_looked() {
         return Err("just started, the production is not read yet".to_owned());
     }
     events::report(s)
@@ -293,19 +294,18 @@ pub async fn give(
 ) -> Result<axum::Json<api::LockGiven>, Failed> {
     let by = user(&headers);
     off("not given back", move || {
+        let had: Vec<_> = (s.locks.iter().map(|l| has(&s, &l.id))).collect();
         let done = s.history.give_locks(&req.lease, history::unix_now())?;
         if let Some((who, locks)) = &done {
             info!(user = %by, %who, ?locks, "locks: given back");
             for lock in locks {
                 let said = format!("{who} gave it back");
-                s.changes.log_made(&entry(
-                    &s,
-                    &by,
-                    "give",
-                    lock,
-                    [Some(who), FREE, FREE],
-                    Ok(said),
-                ));
+                // Another has it still when a person took it meanwhile.
+                let i = s.locks.iter().position(|l| l.id == *lock);
+                let had = i.and_then(|i| had[i].as_deref());
+                let after = has(&s, lock);
+                let values = [had, None, after.as_deref()];
+                (s.changes).log_made(&entry(&s, &by, "give", lock, values, Ok(said)));
             }
         }
         Ok(axum::Json(api::LockGiven {
@@ -332,13 +332,15 @@ pub async fn person(
         .map(axum::Json)
 }
 
+/// Who has a lock now, for the log alone; `None` when that does not read.
+fn has(s: &Shared, id: &str) -> Option<String> {
+    let lock = (report(s).ok()?.locks.into_iter()).find(|l| l.spec.id == id)?;
+    Some(lock.holder.map_or("free".to_owned(), |h| h.who))
+}
+
 /// Stores a person's press and logs it.
 fn press(s: &Shared, by: &str, req: &api::LockPerson) -> Result<Result<(), Failed>, String> {
-    // For the log alone: a press never waits for the plan.
-    let had = report(s).ok().and_then(|l| {
-        let lock = l.locks.into_iter().find(|l| l.spec.id == req.lock)?;
-        Some(lock.holder.map_or("free".to_owned(), |h| h.who))
-    });
+    let had = has(s, &req.lock);
     let done = s.history.person_lock(req, history::unix_now());
     info!(user = %by, who = %req.who, by = %req.by, lock = %req.lock, held = req.held,
         ?done, "locks: a person's press");
@@ -353,13 +355,9 @@ fn press(s: &Shared, by: &str, req: &api::LockPerson) -> Result<Result<(), Faile
         Err(e) => Err(format!("not stored: {e}")),
     };
     let asked = if req.held { Some(who.as_str()) } else { FREE };
-    let after = match &done {
-        Ok(Pressed::Taken) => asked,
-        Ok(Pressed::Back(_)) => FREE,
-        _ => had.as_deref(),
-    };
+    let after = has(s, &req.lock);
     let what = if req.held { "person" } else { "person-back" };
-    let values = [had.as_deref(), asked, after];
+    let values = [had.as_deref(), asked, after.as_deref()];
     (s.changes).log_made(&entry(s, by, what, &req.lock, values, said.clone()));
     done.map(|_| said.map(|_| ()).map_err(|e| (StatusCode::CONFLICT, e)))
 }

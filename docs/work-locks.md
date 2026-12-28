@@ -24,7 +24,7 @@ At SNV: `https://dcontroller.newlevel.media/api/locks`, by that name with no log
 
 `leaving` is a program whose lock a person or an event took and which has not given it back yet.
 
-**No answer, an error or an answer that does not read is never `free`.** For some seconds after dcontroller starts the answer is an error: it has not asked yet whether a production runs. A venue with nothing to lock answers `"locks": []`.
+**No answer, an error or an answer that does not read is never `free`.** For some seconds after dcontroller starts, at most two minutes, the answer is an error: it does not know yet whether a production runs. A venue with nothing to lock answers `"locks": []`.
 
 ## A program
 
@@ -43,7 +43,7 @@ Take: `POST /api/locks/person` `{"lock": "band-live", "held": true, "who": "soun
 
 Give back: the same with `"held": false` and `"since"`, the `holder.since` that was on the screen. `409` and words when the hold is another one by now, so a screen that is behind never ends another person's.
 
-`200` is the locks as they stand after the press. A press is stored also while the plan of events does not read.
+`200` is the locks as they stand after the press, for the screen; a program asks `GET /api/locks`. A press is stored also while the plan of events does not read; an error that begins `stored` says so.
 
 Two places have the press: fohmixer's tablet page and dcontroller's page Events. A session writes it only on the owner's or the engineer's own word, and says so in `by` (`fohmixer's session, the owner's word`).
 

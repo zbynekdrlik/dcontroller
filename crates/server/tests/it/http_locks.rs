@@ -180,10 +180,11 @@ async fn the_engineer_takes_the_band_from_a_program_and_no_program_gets_it() {
     );
     let who = |n: usize| {
         let e = s.changes.list().unwrap().remove(n);
-        [e.name_before, e.name_asked, e.name_after].map(Option::unwrap)
+        [e.name_before, e.name_asked, e.name_after].map(|n| n.unwrap_or("-".into()))
     };
     assert_eq!(who(0), ["sound engineer", "free", "free"]);
-    assert_eq!(who(2), ["zbynekdrlik/dasio", "free", "free"]);
+    // The program went while the engineer had it: it is theirs still.
+    assert_eq!(who(2), ["sound engineer", "-", "sound engineer"]);
     assert_eq!(
         who(3),
         ["zbynekdrlik/dasio", "sound engineer", "sound engineer"]
@@ -228,6 +229,20 @@ async fn a_press_that_is_behind_ends_nobody_elses_hold() {
         last.message,
         "sound engineer gave back the hold of owner (fohmixer tablet)"
     );
+}
+
+/// The engineer had a look and gives it back: the program that never left
+/// has it again, and the log says so.
+#[tokio::test]
+async fn a_program_that_never_left_has_it_again() {
+    let s = hall();
+    post(&s, "take", dasio(&["band-live"])).await;
+    let (_, seen) = post(&s, "person", engineer()).await;
+    let (_, v) = post(&s, "person", back("sound engineer", &seen)).await;
+    assert_eq!(states(&v), ["program", "free"]);
+    let e = s.changes.list().unwrap().remove(0);
+    let values = [e.name_before, e.name_asked, e.name_after].map(Option::unwrap);
+    assert_eq!(values, ["sound engineer", "free", "zbynekdrlik/dasio"]);
 }
 
 /// Its minutes over, the next program has it: the first one's give takes
@@ -284,7 +299,8 @@ async fn no_program_gets_a_set_into_the_next_event() {
     let (status, no) = post(&s, "take", dasio(&["band-live"])).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let why = no["why"].as_str().unwrap();
-    assert!(why.starts_with("an event begins in 1"), "{why}");
+    let says = ["an event begins in 19 min", "an event begins in 20 min"];
+    assert!(says.contains(&why), "{why}");
 }
 
 /// Right after a start the box has not asked yet whether a production runs
@@ -308,6 +324,12 @@ async fn before_the_first_look_at_the_production_no_lock_is_free() {
         (status, states(&v)),
         (StatusCode::OK, vec!["person", "free"])
     );
+    // A venue with nothing to lock waits for nothing.
+    let none = Shared {
+        locks: Arc::default(),
+        ..s
+    };
+    assert_eq!(read(&none).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
