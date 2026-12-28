@@ -51,7 +51,7 @@ test.describe("devices", () => {
     const listed = ((await (await page.request.get("/api/devices")).json()).devices as unknown[]).length;
     await expect(page.getByTestId("map-device-row")).toHaveCount(listed);
     await expect(page.getByTestId("status")).toHaveText("");
-    await expect(drow).toContainText("dcontroller-e2e test-box");
+    await expect(drow).toContainText("mcontrol-e2e test-box");
     await expect(drow).toContainText("48 kHz · 24 bit · latency 10.00 ms");
 
     // A click on the device shows its channels.
