@@ -691,16 +691,16 @@ mod tests {
         latest: &Latest,
         run: u64,
         of: Option<Vec<FlowLoss>>,
-        listed: &[(&str, u16)],
+        listed: &[(&str, u16, u8)],
     ) -> Vec<(Option<String>, u64)> {
         let devices: Vec<Device> = listed
             .iter()
-            .map(|&(name, port)| Device {
+            .map(|&(name, port, id)| Device {
                 name: name.into(),
                 arc: SocketAddrV4::new([10, 77, 7, 32].into(), port - 15),
                 dbc: Some(SocketAddrV4::new([10, 77, 7, 32].into(), port)),
                 cmc: None,
-                device_id: None,
+                device_id: Some([id; 8]),
                 txt: Default::default(),
             })
             .collect();
@@ -732,19 +732,19 @@ mod tests {
             &latest,
             1,
             Some(vec![flow(1, 1, (32, 4456), 100, 0)]),
-            &[("mbc-snv", 4456)],
+            &[("mbc-snv", 4456, 1)],
         );
         heard(
             &latest,
             1,
             Some(vec![flow(1, 1, (32, 4456), 900, 40)]),
-            &[("mbc-snv", 4456)],
+            &[("mbc-snv", 4456, 1)],
         );
         let after = heard(
             &latest,
             1,
             Some(vec![flow(1, 2, (32, 4470), 90, 5)]),
-            &[("mbc-snv", 4470)],
+            &[("mbc-snv", 4470, 1)],
         );
         assert_eq!(after, [(Some("mbc-snv".into()), 45)]);
     }
@@ -755,8 +755,8 @@ mod tests {
     fn a_loss_stays_with_the_one_that_had_the_port_then() {
         let latest = Latest::default();
         let (before, after) = (
-            [("mbc-snv", 4456), ("smixer-snv", 4470)],
-            [("mbc-snv", 4470), ("smixer-snv", 4456)],
+            [("mbc-snv", 4456, 1), ("smixer-snv", 4470, 2)],
+            [("mbc-snv", 4470, 1), ("smixer-snv", 4456, 2)],
         );
         heard(
             &latest,
@@ -791,7 +791,7 @@ mod tests {
     fn one_answer_about_the_flows_that_is_lost_takes_no_name_away() {
         let latest = Latest::default();
         let one = |gaps| Some(vec![flow(1, 1, (32, 4456), 100 + gaps, gaps)]);
-        let mbc = [("mbc-snv", 4456)];
+        let mbc = [("mbc-snv", 4456, 1)];
         heard(&latest, 1, one(0), &mbc);
         heard(&latest, 1, one(40), &mbc);
         assert_eq!(
@@ -803,6 +803,26 @@ mod tests {
             [],
             "another run: nothing is known of it"
         );
+    }
+
+    /// A transmitter that is renamed is the same one: its loss goes with it.
+    #[test]
+    fn a_loss_goes_with_a_transmitter_that_is_renamed() {
+        let latest = Latest::default();
+        let (was, is) = ([("mbc-snv", 4456, 1)], [("band-snv", 4456, 1)]);
+        let one = |number, packets, gaps| flow(1, number, (32, 4456), packets, gaps);
+        heard(&latest, 1, Some(vec![one(1, 100, 0)]), &was);
+        heard(&latest, 1, Some(vec![one(1, 900, 40)]), &was);
+        let now = heard(&latest, 1, Some(vec![one(1, 990, 47)]), &is);
+        assert_eq!(now, [(Some("band-snv".into()), 47)]);
+        // ... also of a flow that ended before.
+        let now = heard(
+            &latest,
+            1,
+            Some(vec![one(2, 50, 1)]),
+            &[("rack-snv", 4456, 1)],
+        );
+        assert_eq!(now, [(Some("rack-snv".into()), 48)]);
     }
 
     /// ... but not for good: a device that answers its counts and never its
