@@ -50,6 +50,8 @@ struct Venue {
     unix: i64,
     production: Option<bool>,
     locked: bool,
+    /// The dsync service answers.
+    answers: bool,
     /// strih's OBS's run.
     run: &'static str,
     cuts: &'static str,
@@ -69,6 +71,7 @@ impl Venue {
             unix: UNIX,
             production: None,
             locked: true,
+            answers: true,
             run: "r1",
             cuts: "obs",
         }
@@ -108,6 +111,7 @@ impl Venue {
             *self.s.dsync.write().unwrap() = vec![(
                 api::DsyncNode {
                     node: NODE.into(),
+                    error: (!self.answers).then(|| "no answer: timed out".into()),
                     ptp_phase_locked: Some(self.locked),
                     mode: Some("NANO".into()),
                     ..api::DsyncNode::default()
@@ -274,12 +278,108 @@ fn a_production_service_that_never_answers_is_no_production_said_so() {
     let db = Arc::new(Store::memory().unwrap());
     let mut v = Venue::new(&db);
     v.locked = false;
-    v.looks(900);
+    v.looks(600);
     assert_eq!(v.answer().production, Some(api::Production::Unknown));
     assert_eq!(
         (v.open(), db.ended_alarms(0, 10).unwrap()),
         (vec![], vec![])
     );
+}
+
+#[test]
+fn without_a_production_a_clock_lost_for_ten_minutes_is_an_alarm() {
+    // resolume-pp ran 517 minutes without its lock, 12.12.2026.
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    (v.production, v.locked) = (Some(false), false);
+    v.looks(600);
+    assert_eq!(v.open(), NONE, "it may still lock");
+    v.looks(5);
+    assert_eq!(v.open(), [key()]);
+    let row = db.open_alarms().unwrap().remove(0);
+    assert_eq!(
+        (row.start, row.production, row.project.as_str()),
+        (UNIX + 5, api::Production::Off, "dsync")
+    );
+    assert_eq!(v.answer().production, Some(api::Production::Off));
+    v.locked = true;
+    v.looks(65);
+    assert_eq!(v.open(), NONE);
+    let ended = db.ended_alarms(0, 10).unwrap();
+    assert_eq!(ended[0].reason.as_deref(), Some(track::OVER));
+}
+
+#[test]
+fn without_a_production_nothing_but_a_clock_is_judged() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    v.production = Some(false);
+    v.looks(30);
+    // strih's OBS is gone: with a production `silent:strih-snv`.
+    v.cuts = "";
+    v.looks(900);
+    assert_eq!(v.open(), NONE);
+}
+
+#[test]
+fn a_clock_whose_pc_is_switched_off_is_no_alarm_any_more() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    (v.production, v.locked) = (Some(false), false);
+    v.looks(605);
+    assert_eq!(v.open(), [key()]);
+    v.answers = false;
+    v.looks(60);
+    assert_eq!(v.open(), [key()], "its service may have started again");
+    v.looks(5);
+    assert_eq!(v.open(), NONE);
+    let ended = db.ended_alarms(0, 10).unwrap();
+    assert_eq!(ended[0].reason.as_deref(), Some("does not answer any more"));
+}
+
+#[test]
+fn a_clock_lost_after_the_production_is_no_production_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("h.db");
+    let store = || Arc::new(Store::open(&path).unwrap());
+    let mut v = Venue::new(&store());
+    (v.production, v.locked) = (Some(false), false);
+    v.looks(605);
+    assert_eq!(v.open(), [key()]);
+    drop(v);
+    let db = store();
+    let mut v = Venue::new(&db);
+    v.locked = false;
+    v.looks(5);
+    assert_eq!(v.answer().production, None, "its service said nothing yet");
+    assert_eq!(v.open(), [key()]);
+    v.production = Some(false);
+    v.looks(600);
+    assert_eq!(v.open(), [key()], "the same row goes on");
+    assert_eq!(db.open_alarms().unwrap()[0].start, UNIX + 5);
+    assert_eq!(db.ended_alarms(0, 10).unwrap(), []);
+    // A production begins and ends: this alarm is not of it.
+    v.production = Some(true);
+    v.looks(60);
+    v.production = Some(false);
+    v.looks(120);
+    assert_eq!(v.open(), [key()]);
+    assert_eq!(db.ended_alarms(0, 10).unwrap(), []);
+}
+
+#[test]
+fn a_clock_still_lost_after_the_production_is_an_alarm_again_ten_minutes_later() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::new(&db);
+    (v.production, v.locked) = (Some(true), false);
+    v.looks(30);
+    v.production = Some(false);
+    v.looks(65);
+    assert_eq!(v.open(), NONE, "it ended with the production");
+    v.looks(595);
+    assert_eq!(v.open(), NONE);
+    v.looks(5);
+    assert_eq!(v.open(), [key()]);
 }
 
 #[test]
