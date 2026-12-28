@@ -52,16 +52,18 @@ METER = {"mdns": "dstack#286", "mdns-browser": "dstack#319", "network-floor": "d
 class Page:
     kind: str     # its name in RIG_ALARM_WATCH_PAGES and in the page's key
     keys: str     # the alarms' keys, a full match
-    words: str    # the owner's words (Slovak); {who}: the clocks it is about
+    words: str    # the owner's words (Slovak); {who}: what it is about (`_who`)
     again: bool = False  # it comes again while it lasts
 
 
 # The alarms that stop a production: the only ones that may reach the owner's phone, each only when it is switched on
-# and while a production runs. A lost clock comes again and again (the owner's rule of 13.9.2026).
+# and while a production runs. A lost clock comes again and again (the owner's rule of 13.9.2026), lost pictures and
+# sound too (as camera-box's pager told the owner of them, camera-box#1642).
 PAGES = (
     Page("stream-box", r"silent:stream-.*", "streamovací počítač neodpovedá alebo na ňom nebeží OBS"),
     Page("production", r"production:.*", "streamovanie má poruchu alebo o sebe nedáva vedieť"),
     Page("clocks", r"clocks|clock(-service)?:.*", "stratené spoločné hodiny ({who}), hrozí výpadok zvuku a obrazu", True),
+    Page("lost", r"lost:.*", "stráca sa obraz alebo zvuk ({who})", True),
     Page("network", r"network", "naraz prestala odpovedať väčšina zariadení, pravdepodobne sieť"),
 )
 
@@ -392,8 +394,15 @@ def pages_due(v: Venue, on: list, now: int) -> list:
     return out
 
 
+def _who(r: Record) -> str:
+    """What R is about, out of its words: "cam2 clock: why", "3 clocks lost their lock: cam2, cam3, strih",
+    "cam7 → strih-pp: never arrived 12 ..."."""
+    if r.key == "clocks":
+        return r.last.partition(": ")[2]
+    return r.last.partition(" clock: " if r.key.startswith("clock") else ": ")[0]
+
+
 def page_text(name: str, lasting: list, page: Page, url: str) -> str:
-    # "cam2 clock: why" or "3 clocks lost their lock: cam2, cam3, strih"
-    who = ", ".join(r.last.partition(": ")[2] if r.key == "clocks" else r.last.partition(" clock: ")[0] for r in lasting)
+    who = ", ".join(map(_who, lasting))
     has = ", ".join(sorted({r.to or r.project for r in lasting}))
     return f"Rig {name.upper()}, od {_at(lasting[0].start)}: {page.words.format(who=who)}. Hlásenie má {has}. {url}"
