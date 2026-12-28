@@ -707,7 +707,7 @@ class RigRelease(rt.RigTest):
                                   f"{', to YouTube too' if self.youtube else ''} (#259)",
                                   "rig-release"))
         self._ready()
-        if away := self._without_load():
+        if away := self._cameras_not_ready():
             self.need(rt.Step("cameras", False, [f"not ready, so nothing is recorded: {' '.join(away)}"]))
         self._versions()
         self._painter()

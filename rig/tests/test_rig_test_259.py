@@ -133,6 +133,7 @@ class FakePorts(rt.Ports):
         (logins / "rig-cam-login").write_text("stand-in: the runner only checks that it is there\n")
         self.acquire_then = None
         self.hub = "1.9.77"  # the version of the strih's intercom hub; None = no answer
+        self.pictures = {}  # a camera's address -> its whole video status
         self.displays = {}  # a camera's address -> its video status' `display`s, one per read (the last one stays)
 
     def artifact(self, name):
@@ -150,7 +151,10 @@ class FakePorts(rt.Ports):
                 raise OSError("no route")
             return {"version": self.hub}
         if url.endswith(":8896/video.json"):
-            got = self.displays.get(url.split("/")[2].split(":")[0], [])
+            cam = url.split("/")[2].split(":")[0]
+            if cam in self.pictures:
+                return self.pictures[cam]
+            got = self.displays.get(cam, [])
             if not got:
                 raise OSError("no route")
             return {"display": got.pop(0) if len(got) > 1 else got[0]}
@@ -355,6 +359,36 @@ def test_a_camera_that_is_not_ready_gets_no_load(tmp_path):
     assert env["CAMERA_ACTIVE_SET"] == "cam1 cam4 cam6 cam7" and env["PREFLIGHT_EXCLUDED_CAMS"] == "cam4"
     load = next(s for s in report["steps"] if s["step"] == "load")
     assert load["ok"] and load["lines"][0] == "not ready, so without load: cam4"
+
+
+def _sends(black=True, connected=True, sink="strih.lan:7004", seen="2026-12-28T10:24:02Z", kind="jxs"):
+    return {"black": black, "read_at": "2026-12-28T10:24:06Z", "capture_window_at": seen,
+            "connections": [{"kind": kind, "direction": "out", "connected": connected, "sink": sink}]}
+
+
+@pytest.mark.parametrize("sink", ["strih.lan:7004", "10.77.8.202:7004"])
+def test_a_camera_that_is_only_switched_off_gets_the_load_and_fails_the_test(tmp_path, sink):
+    """Its box runs and sends, the picture is black: PP's cameras are on during a service only, when nothing is tested."""
+    ports = FakePorts(tmp_path, reads=[_screens("cam4", "cam6", cam4="idle", cam6="idle")] * 4)
+    ports.pictures = {"10.76.9.64": _sends(sink=sink)}
+    rc, report = _run(tmp_path, ports)
+    assert rc == 1 and report["verdict"] == "fail", "the camera is still not ready"
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["PREFLIGHT_EXCLUDED_CAMS"] == "cam6" and env["E2E_LOAD_DISPLAY_CAMS"] == "cam4"
+    load = next(s for s in report["steps"] if s["step"] == "load")
+    assert load["ok"] and load["lines"][:2] == ["not ready, so without load: cam6", "a black picture, loaded all the same: cam4"]
+
+
+@pytest.mark.parametrize("status", [
+    _sends(black=False), _sends(connected=False), _sends(sink="dev1.lan:7999"), _sends(sink=None), _sends(kind="ndi"),
+    _sends(seen="2026-12-28T10:20:00Z"), _sends(seen=None), dict(_sends(), connections=5), dict(_sends(), connections=[]),
+    {"black": True}, [], {}])
+def test_a_camera_whose_box_does_not_send_its_black_picture_to_the_strih_gets_no_load(tmp_path, status):
+    ports = FakePorts(tmp_path, reads=[_off("cam4", "health bad")] * 4)
+    ports.pictures = {"10.76.9.64": status}
+    _run(tmp_path, ports)
+    _, _, env = next(c for c in ports.calls if c[0] == "load-start")
+    assert env["PREFLIGHT_EXCLUDED_CAMS"] == "cam4"
 
 
 def test_a_camera_not_ready_in_any_of_reads_that_disagree_gets_no_load(tmp_path):
@@ -1236,6 +1270,21 @@ def test_a_shading_load_without_one_step_fails_with_each_cameras_reason():
                           "shading: no step on cam7: the panel refused its kelvin\nshading: 4 failed on cam7\n", [], 0)
     assert none.lines[:2] == ["the active shading: 4 of 4 steps failed (cam7 4)",
                               "the active shading made no step: cam7: the panel refused its kelvin"]
+
+
+def test_no_shading_step_is_no_fault_when_only_switched_off_cameras_were_left():
+    """PP between two services: every camera is off, so there is nothing to shade; one that is on still has to be shaded."""
+    text = ("shading: previews=1782 preview_errors=0 steps=0 step_errors=0 skipped=9\n"
+            "shading: no step on cam1: relay-unreachable\nshading: no step on cam4: no-camera-link\n")
+    said = "the active shading made no step: cam1: relay-unreachable, cam4: no-camera-link"
+    dark = rt.load_totals(text, [], 0, dark=("cam1", "cam4", "cam6"))
+    assert dark.ok and said in dark.lines
+    assert not rt.load_totals(text, [], 0, dark=("cam1",)).ok and not rt.load_totals(text, [], 0).ok
+    assert not rt.load_totals("shading: previews=1782 preview_errors=0 steps=0 step_errors=0 skipped=9\n", [], 0, dark=("cam1",)).ok
+    for why in ("the panel did not answer", "the panel does not list it"):
+        assert not rt.load_totals(text.replace("relay-unreachable", why), [], 0, dark=("cam1", "cam4")).ok, "the panel's own fault"
+    failed = "shading: previews=9 preview_errors=0 steps=0 step_errors=2 skipped=0\nshading: no step on cam1: x\n"
+    assert not rt.load_totals(failed, [], 0, dark=("cam1",)).ok, "a step that failed is a fault"
 
 
 def test_the_planned_load_comes_from_the_start_line():

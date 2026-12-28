@@ -25,7 +25,8 @@ below the test's. The steps of the test, in order, each one entry of the report 
                runs all the same (22.12.2026: stage TVs that were off hid what the rig loses). Not read = the end
   load         nothing starts while the stream PC may serve an event: its OBS streams or records, or is not read, or
                its restreamer has an event live (= an error). Then the event load (rig/lib/e2e-production-load.sh,
-               camera-box issue 1569), none on a camera that is not ready: cambox monitors on the intercom NDI,
+               camera-box issue 1569), none on a camera that is not ready, unless it is only switched off and its box
+               sends a black picture: cambox monitors on the intercom NDI,
                phones on the hub's MJPEG or in its call, the shading panel with active shading
   grade        the stream PC read again the same way (rig/bin/obs_outputs.py, restreamer's status): in use = an error,
                the grade does not start and nothing of OBS is stopped. The test scene goes on program
@@ -440,6 +441,10 @@ def read_readiness(ports: Ports, url: str, address: str | None = None, test_came
 
 NO_CAMERA = "no strih camera to load"  # e2e_load_plan's word (rig/lib/e2e-production-load.sh)
 FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it should be
+STRIH_NAME = "strih.lan"  # what every camera box calls its venue's strih
+DARK_FRESH_S = 30  # vcapture looks at its picture every 5 s
+# why the shading made no step on a camera that is off, or that the load leaves alone; any other reason is the panel's
+CAMERA_AWAY = ("relay-unreachable", "no-camera-link", "camera-not-answering", "on program")
 DISAGREED = "the reads did not agree"  # among a readiness step's `unready`
 NOT_JUDGED = "not ready, not judged here: "  # a line of a readiness that passed all the same (the release test)
 
@@ -522,12 +527,14 @@ _NO_STEP = re.compile(r"^shading: no step on (\S+): (.+)")
 _FAILED_ON = re.compile(r"^shading: (\d+) failed on (\S+)")
 
 
-def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()), secs: float = 0) -> Step:
+def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()), secs: float = 0, dark: tuple = ()) -> Step:
     """The load's totals at its stop (the lib's e2e-load.txt): every monitor a frame rate above 0, every phone
     viewer bytes above 0, a phone in the hub's call its pictures over the SECS the load ran at least and one call for
     all of them, the shading panel previews above 0, its active shading at least one step and none failed.
     A generator missing from the totals fails; each camera that got no step is named with its reason. WATCHED: the
-    fails and notes of the cameramen's own monitors."""
+    fails and notes of the cameramen's own monitors. DARK: the cameras that are only switched off; there is nothing to
+    shade on them, so no step is no fault when none was left but them
+    and the camera is the reason."""
     fails, notes = list(watched[0]), list(watched[1])
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     for cam in monitors:
@@ -570,7 +577,8 @@ def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()
             fails.append(f"the active shading: {failed} of {steps + failed} steps failed" + (f" ({where})" if where else ""))
         if not steps:
             why = ", ".join(f"{x.group(1)}: {x.group(2)}" for x in unshaded) or "no reason in the totals"
-            fails.append(f"the active shading made no step: {why}")
+            only_dark = unshaded and all(x.group(1) in dark and x.group(2) in CAMERA_AWAY for x in unshaded)
+            (notes if only_dark else fails).append(f"the active shading made no step: {why}")
         notes.append(f"shading: {m.group(1)} previews, {m.group(2)} errors, {steps} steps, {failed} failed")
         if steps:
             notes += [x.group(0) for x in unshaded]
@@ -740,6 +748,7 @@ class RigTest:
         self.screens = ()  # the cameras whose cameraman has a monitor at the event
         self.watching = {}  # the monitors that are their own load: camera -> (frames presented, when) at its start
         self.unready = ()  # something the event needs was not ready: the verdict is fail, whatever the load gives
+        self.dark = []  # the cameras among them that are only switched off: their boxes run and get the load
         # obs_was_off: OBS read both outputs off right before the grade, which then ran: the clean-up checks OBS.
         # grade_refused: it exited 2, so it started nothing. grade_left_on: it may have left an output on (it was
         # interrupted, timed out or killed, or a stop of its `finally` failed); False once it ended by itself with
@@ -846,13 +855,28 @@ class RigTest:
         """What the mode read says against the run."""
         return [f"{x} and the rig stands in TEST" for x in self._stream_pc_busy()] if self.test_camera else []
 
-    def _without_load(self) -> list:
-        """The cameras that are not ready: off, or lent to another project's test, which the load would disturb."""
+    def _cameras_not_ready(self) -> list:
         return [c for c in self.boxes["cameras"] if c in self.unready]
+
+    def _without_load(self) -> list:
+        """The cameras whose box is off, or lent to another project's test, which the load would disturb."""
+        return [c for c in self._cameras_not_ready() if c not in self.dark]
 
     def _left_out(self) -> list:
         out = self._without_load()
-        return [f"not ready, so without load: {' '.join(out)}"] if out else []
+        return ([f"not ready, so without load: {' '.join(out)}"] if out else []) + (
+            [f"a black picture, loaded all the same: {' '.join(self.dark)}"] if self.dark else [])
+
+    def _sends_black(self, cam: str) -> bool:
+        """The box of CAM captures and sends to the strih now, only its camera is off."""
+        try:
+            v = self.ports.http_json(f"http://{self._host(cam)}:{VCAPTURE_PORT}/video.json", READ_TIMEOUT_S)
+            seen, read = (datetime.fromisoformat(v[k]) for k in ("capture_window_at", "read_at"))
+            sinks = [str(c.get("sink")).rsplit(":", 1)[0] for c in v["connections"] if c.get("kind") == "jxs" and c.get("connected") is True]
+            return v["black"] is True and (read - seen).total_seconds() <= DARK_FRESH_S and any(s in (STRIH_NAME, self.boxes["strih_lan"]) for s in sinks)
+        except (OSError, http.client.HTTPException, ValueError, AttributeError, KeyError, TypeError) as exc:
+            print(f"rig-test: {cam}'s picture was not read: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return False
 
     def _screen(self, cam: str) -> dict | None:
         """What CAM's own video service says of the cameraman's monitor (vcapture's `display`); None = not read."""
@@ -933,6 +957,7 @@ class RigTest:
         step = self._in_use_before_load()
         if step is not None:
             return step, True
+        self.dark = [c for c in self._cameras_not_ready() if self._sends_black(c)]
         b = self.boxes
         secs = self._load_s()
         cmd = self._with_logins(["bash", str(LOAD_SH), "start", self.work, b["strih_lan"], b["stream"],
@@ -1282,7 +1307,7 @@ class RigTest:
                 except OSError as exc:
                     text = ""
                     print(f"rig-test: no load totals: {exc}", file=sys.stderr)
-                ok = self.add(load_totals(text, monitors, phones, watched, ran)).ok and ok
+                ok = self.add(load_totals(text, monitors, phones, watched, ran, tuple(self.dark))).ok and ok
             return ok
         except Exception as exc:  # noqa: BLE001 - the report still gets its verdict
             traceback.print_exc()
