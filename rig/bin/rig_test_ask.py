@@ -6,12 +6,14 @@ venue, start the test through the rig server, follow its report, end by its verd
   rig-test-ask --venue snv [--youtube] --caller <project>@<version> [--wait-min 120] --out <dir>
 
 Exit 0 = the test passed; 1 = it measured a fault; 2 = nothing proven: refused, the rig held to the end of the wait, an
-error of the test, no report. `<dir>/report.json` is the report as GET /rig-test.json lists it, whenever there is one;
-with $GITHUB_STEP_SUMMARY it is written there in words too.
+error of the test or of this program, no report. `<dir>/report.json` is the last report read, as GET /rig-test.json lists it,
+whenever there is one; with $GITHUB_STEP_SUMMARY it is written there in words too.
 
-Nothing is started while an event runs at the venue or begins within an hour (its dcontroller's plan of events), nor while
-the plan or the lease cannot be read. A test that ended only because somebody took the rig between the look and its start is asked for again while the wait lasts;
-nothing else is measured twice. This program's own end never stops a started test: the test puts the rig back itself.
+Nothing is started while an event runs at the venue or begins before the longest test would be off the rig (its
+dcontroller's plan of events), nor while the plan or the lease cannot be read. A holder that is dead (`stale`) is not waited
+for: the test's own acquire takes the lease over. A test that ended only because somebody took the rig between the look and
+its start is asked for again, RACES times at most; nothing else is measured twice. This program's own end never stops a
+started test: the test puts the rig back itself.
 """
 from __future__ import annotations
 
@@ -36,7 +38,8 @@ store = rtr.store
 SERVER = "http://127.0.0.1:8890"
 POLL_S = 20
 HTTP_S = 30
-ROOM_S = 3600  # before an event: the test holds the rig for half an hour, the crew finds it as it stands
+ROOM_S = 7500  # before an event: longer than a release test may hold the rig (rig_release.hold_s), so it is back by then
+RACES = 3  # so many tests that found the rig taken: the look and the test's own lease do not agree
 READINESS, EVENTS = "/api/readiness", "/api/events"
 AWAY_S = 600  # the rig server restarts in seconds; one that is away for this long is not coming back by itself
 TEST_MAX_S = rtr.RELEASE_MAX_S + rtr.RELEASE_STOP_GRACE_S  # the unit's own end
@@ -83,6 +86,8 @@ class RigServer:
             token = Path(self.token_file).read_text(encoding="utf-8").strip()
         except OSError as exc:
             raise Away(f"the token of a start is not readable: {exc.strerror}") from exc
+        if not re.fullmatch(r"[!-~]+", token):  # its text would stand in the exception of the request, in a public log
+            raise Away("the token of a start is no token")
         return self._ask(urllib.request.Request(self.url + rtr.START_PATH, json.dumps(body).encode(), {
             "Content-Type": "application/json", "Authorization": f"Bearer {token}"}))
 
@@ -123,43 +128,56 @@ def in_the_way(listing: dict, venue: str) -> str:
     leases = listing.get("leases")
     if not isinstance(leases, dict):
         return str(listing.get("leases_error") or "the rig server did not say who holds the venue")
-    holders = leases.get(venue, {}).get("holders", [])
+    holders = [h for h in leases.get(venue, {}).get("holders", []) if h.get("stale") is not True]
     return "; ".join(f"{h.get('repo')} holds {', '.join(h.get('resources') or [])}"
                      + (f" ({h['job']})" if h.get("job") else "")
                      + (f", expected back {h['expected_release_at']}" if h.get("expected_release_at") else "")
                      for h in holders)
 
 
-def only_the_rig_was_taken(report: dict) -> bool:
-    """The test never had the venue: its lease was refused, and that is its only fault."""
-    return [s.get("step") for s in report.get("steps") or [] if s.get("ok") is not True] == ["lease"]
+def started_since(listing: dict, seen: set, venue: str) -> str | None:
+    """The release test of VENUE that runs now and did not in SEEN: a start whose answer was lost."""
+    return next((str(r.get("id")) for r in listing.get("running") or []
+                 if r.get("venue") == venue and r.get("kind") == "release" and r.get("id") not in seen), None)
 
 
 def ask(server: RigServer, events, venue: str, youtube: bool, wait_s: float, *, now=time.monotonic, sleep=time.sleep, say=print) -> tuple:
-    """EVENTS reads the venue's plan of events -> (the exit code, the report or None)."""
+    """EVENTS reads the venue's plan of events -> (the exit code, the last report read or None)."""
     body = {"venue": venue, "kind": "release", **({"youtube": True} if youtube else {})}
-    until, told = now() + wait_s, None
+    until, told, report, races = now() + wait_s, None, None, 0
+    seen = None  # the tests known when a start was sent whose answer is still missing
     while True:
         try:
-            why = an_event(events()) or in_the_way(server.listing(), venue)
-            if not why:
+            listing = server.listing()
+            run_id = started_since(listing, seen, venue) if seen is not None else None
+            seen = None
+            why = "" if run_id else an_event(events()) or in_the_way(listing, venue)
+            if not run_id and not why:
+                seen = {r.get("id") for r in listing["runs"]}
                 status, answer = server.start(body)
+                seen = None
                 if status == 202:
-                    say(f"the release test {answer.get('id')} started")
-                    code, report = follow(server, str(answer.get("id")), now=now, sleep=sleep, say=say)
-                    if report is None or not only_the_rig_was_taken(report):
-                        return code, report
-                    why = "somebody took the rig before the test could"
+                    run_id = str(answer.get("id"))
                 elif status == 409:
                     why = str(answer.get("error"))
                 else:
                     say(f"the rig server refused the start: HTTP {status} {answer.get('error', '')}")
-                    return 2, None
+                    return 2, report
+            if run_id:
+                say(f"the release test {run_id} started")
+                code, report = follow(server, run_id, now=now, sleep=sleep, say=say)
+                if report is None or not store.rig_was_held(report):
+                    return code, report
+                races += 1
+                why = "somebody took the rig before the test could"
+                if races == RACES:
+                    say(f"{why}, {RACES} times")
+                    return 2, report
         except Away as exc:
             why = str(exc)
         if now() >= until:
             say(f"{venue} did not come free in {wait_s / 60:.0f} min: {why}")
-            return 2, None
+            return 2, report
         if why != told:
             say(f"waiting for {venue}: {why}")
             told = why
@@ -179,7 +197,7 @@ def follow(server: RigServer, run_id: str, *, now, sleep, say) -> tuple:
         except Away as exc:
             if now() - answered >= AWAY_S:
                 say(f"{exc}; the test goes on without us and puts the rig back itself")
-                return 2, None
+                return 2, report
             continue
         answered, report = now(), found
         steps = report.get("steps") or []

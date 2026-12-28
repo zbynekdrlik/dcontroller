@@ -13,9 +13,11 @@ import sys
 import threading
 
 import pytest
+import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "rig" / "bin"), str(ROOT / "rig" / "lease"), str(ROOT / "rig" / "tests")]
+import rig_release  # noqa: E402
 import rig_test_ask as ask  # noqa: E402
 import rig_test_store as store  # noqa: E402
 from test_rig_test_routes_259 import Server, Systemd  # noqa: E402
@@ -70,14 +72,15 @@ def run(world, token, *, venue="snv", youtube=True, wait_s=7200, url=None, event
                    say=world.said.append)
 
 
-def hold(server, repo="zbynekdrlik/songplayer", resource="resolume-snv"):
+def hold(server, repo="zbynekdrlik/songplayer", resource="resolume-snv", stale=False):
     """What the server answers while REPO holds one resource of the venue; `.free()` ends it."""
     class Hold:
         real = server.routes._leases
 
         def __init__(self):
             server.routes._leases = lambda: {"leases": {"snv": {"holders": [
-                {"repo": repo, "job": "e2e", "expected_release_at": "2026-12-28T08:30:27Z", "resources": [resource]}]}}}
+                {"repo": repo, "job": "e2e", "expected_release_at": "2026-12-28T08:30:27Z", "stale": stale,
+                 "resources": [resource]}]}}}
 
         def free(self):
             server.routes._leases = self.real
@@ -142,6 +145,16 @@ def test_a_rig_that_stays_held_ends_with_2_when_the_wait_is_over(tmp_path, token
     assert "songplayer" in w.said[-1]
 
 
+def test_a_dead_holder_is_not_waited_for(tmp_path, token):
+    """Nobody clears a dead lease but the next acquire, which is the test's own."""
+    with Server(tmp_path) as s:
+        w = World(s)
+        hold(s, stale=True)
+        w.happens = [w.end("pass", OK)]
+        assert run(w, token)[0] == 0
+    assert w.t == ask.POLL_S and len(s.systemd.lines) == 1
+
+
 def test_a_lease_that_cannot_be_read_is_not_a_free_rig(tmp_path, token):
     with Server(tmp_path) as s:
         w = World(s)
@@ -188,6 +201,60 @@ def test_a_box_that_does_not_answer_with_its_plan_is_no_free_rig(tmp_path, token
         w = World(s)
         assert run(w, token, wait_s=60, events=silent) == (2, None)
     assert s.systemd.lines == [] and "timed out" in w.said[-1]
+
+
+def test_a_rig_found_taken_again_and_again_ends_with_its_report(tmp_path, token):
+    with Server(tmp_path) as s:
+        w = World(s)
+        w.happens = [w.end("error", TAKEN), lambda: None, w.end("error", TAKEN), lambda: None, w.end("error", TAKEN)]
+        code, report = run(w, token)
+    assert code == 2 and store.rig_was_held(report) and len(s.systemd.lines) == ask.RACES == 3
+
+
+@pytest.mark.parametrize("line", ["the lease of snv could not be taken (rc 4)", "the lease of snv was not answered in 60 s", None])
+def test_a_lease_that_could_not_be_taken_is_a_fault_not_a_taken_rig(tmp_path, token, line):
+    lease = {"step": "lease", "ok": False, "lines": [line, "the rig (snv) is held by nobody we know"] if line else []}
+    with Server(tmp_path) as s:
+        w = World(s)
+        w.happens = [w.end("error", [TAKEN[0], lease, TAKEN[2]])]
+        assert run(w, token)[0] == 2
+    assert len(s.systemd.lines) == 1
+
+
+def test_the_report_of_a_taken_rig_is_kept_when_the_wait_is_over(tmp_path, token):
+    with Server(tmp_path) as s:
+        w = World(s)
+
+        def taken():
+            w.end("error", TAKEN)()
+            hold(s)
+        w.happens = [taken]
+        code, report = run(w, token, wait_s=300)
+    assert code == 2 and report["verdict"] == "error" and "songplayer" in w.said[-1]
+
+
+def test_a_start_whose_answer_is_lost_is_followed_not_started_again(tmp_path, token):
+    with Server(tmp_path) as s:
+        w = World(s)
+        server = ask.RigServer(f"http://{s.host}:{s.port}", token)
+        real = server.start
+
+        def lost(body):
+            assert real(body)[0] == 202
+            raise ask.Away("no answer of the rig server: timed out")
+        server.start = lost
+        w.happens = [lambda: None, w.end("pass", OK)]
+        code, report = ask.ask(server, plan, "snv", True, 7200, now=w.now, sleep=w.sleep, say=w.said.append)
+    assert code == 0 and report["verdict"] == "pass" and len(s.systemd.lines) == 1
+
+
+def test_a_token_file_that_holds_no_token_never_shows_its_text(tmp_path, token):
+    with Server(tmp_path) as s:
+        w = World(s)
+        broken = tmp_path / "broken"
+        broken.write_text("first-half\nsecond-half\n")
+        assert run(w, str(broken), wait_s=0) == (2, None)
+    assert "is no token" in w.said[-1] and "half" not in "".join(w.said)
 
 
 def test_a_lost_lease_after_the_start_is_not_measured_again(tmp_path, token):
@@ -342,24 +409,48 @@ def test_every_venue_with_a_release_test_has_its_plan_beside_its_readiness():
         ask.events_url("https://dcontroller.example/readiness")
 
 
+def test_a_fault_of_the_program_itself_is_never_the_1_of_a_measured_one(tmp_path, token, box):
+    with Server(tmp_path) as s:
+        s.routes.listing = lambda: {"runs": [], "running": [], "leases": {"snv": {"holders": 5}}}
+        r = command(s, token, tmp_path / "out", "--venue", "snv", "--caller", "me@1", readiness=box)
+    assert r.returncode == 2 and "Traceback" in r.stderr
+
+
+def test_the_room_before_an_event_is_longer_than_a_release_test_may_hold_the_rig():
+    assert ask.ROOM_S >= rig_release.hold_s(7, True)
+
+
+# --- the lane --------------------------------------------------------------------------------------------
+
+HOSTED = {"ubuntu-latest", "ubuntu-24.04"}
+
+
+def workflow(path):
+    """A workflow as GitHub reads it: its triggers (YAML reads the key `on` as true) and its jobs."""
+    doc = yaml.safe_load(path.read_text())
+    on = doc[True]
+    return doc, set(on if isinstance(on, (dict, list)) else [on]), doc["jobs"]
+
+
 def test_a_wait_as_long_as_the_lane_allows_and_a_test_fit_into_its_limit():
-    minutes = int(re.search(r"timeout-minutes: (\d+)", WORKFLOW.read_text()).group(1))
-    assert minutes * 60 >= ask.WAIT_MAX_MIN * 60 + ask.TEST_MAX_S
+    _, _, jobs = workflow(WORKFLOW)
+    assert jobs["release-test"]["timeout-minutes"] * 60 >= ask.WAIT_MAX_MIN * 60 + ask.TEST_MAX_S
 
 
-def test_no_code_of_a_pull_request_reaches_the_rigs_own_machine():
+def test_the_lane_on_the_rigs_own_machine_runs_the_installed_program_alone():
     """The repository is public and the lane runs on dev1 as the account with the rig's logins."""
-    text = "\n".join(line for line in WORKFLOW.read_text().splitlines() if not line.lstrip().startswith("#"))
-    triggers = re.search(r"^on:\n((?:[ ]+.*\n|\n)+)", text, re.MULTILINE).group(1)
-    assert re.findall(r"^  (\w+):", triggers, re.MULTILINE) == ["workflow_dispatch"]
-    assert "actions/checkout" not in text and "secrets." not in text
-    assert re.search(r"^permissions: \{\}$", text, re.MULTILINE)
-    for script in re.findall(r"run: \|\n((?: {10,}.*\n|\n)+)", text):
-        assert "${{" not in script, "an input goes in as an environment variable, never into the script's text"
-    assert "/opt/rig-live/current/bin/rig-test-ask" in text
+    doc, on, jobs = workflow(WORKFLOW)
+    assert on == {"workflow_dispatch"} and doc["permissions"] == {} and list(jobs) == ["release-test"]
+    ask_step, report_step = jobs["release-test"]["steps"]
+    assert "${{" not in ask_step["run"], "an input goes in as an environment variable, never into the script's text"
+    assert "/opt/rig-live/current/bin/rig-test-ask" in ask_step["run"] and "uses" not in ask_step
+    assert re.fullmatch(r"actions/upload-artifact@[0-9a-f]{40}", report_step["uses"]) and "run" not in report_step
+    assert "secrets." not in WORKFLOW.read_text()
 
 
-def test_every_other_workflow_stays_off_the_rigs_own_machine():
-    for path in sorted(WORKFLOW.parent.glob("*.yml")):
-        if path != WORKFLOW:
-            assert not re.search(r"^\s*runs-on:.*(self-hosted|camera-lan)", path.read_text(), re.MULTILINE), path.name
+def test_every_other_workflow_stays_on_githubs_machines():
+    others = [p for p in sorted(WORKFLOW.parent.iterdir()) if p != WORKFLOW]
+    assert {p.name for p in others} >= {"ci.yml", "rig.yml"}
+    for path in others:
+        for name, job in workflow(path)[2].items():
+            assert job.get("runs-on") in HOSTED, f"{path.name}: {name}"

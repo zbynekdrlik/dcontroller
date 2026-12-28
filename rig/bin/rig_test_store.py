@@ -63,6 +63,18 @@ class StoreError(Exception):
     """The report dir or the venues file cannot be used: the reason in plain words."""
 
 
+def held_line(group: str, who: str) -> str:
+    """What the `lease` step says when somebody else holds the rig, and nothing but that."""
+    return f"the rig ({group}) is held by {who}"
+
+
+def rig_was_held(report: dict) -> bool:
+    """The run never had its venue: somebody else held it, and that is its only fault."""
+    faults = [s for s in report.get("steps") or [] if s.get("ok") is not True]
+    return [s.get("step") for s in faults] == ["lease"] and any(
+        re.match(r"the rig \([^)]*\) is held by ", str(line)) for line in (faults[0].get("lines") or [])[:1])
+
+
 def report_dir() -> str:
     return os.environ.get("RIG_TEST_DIR") or DEFAULT_DIR
 
