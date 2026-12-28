@@ -696,6 +696,10 @@ class RigRelease(rt.RigTest):
         return rt.Step("readiness", True, [rt.NOT_JUDGED + x for x in ready.lines[:said]] + ready.lines[said:],
                        screens=ready.screens)
 
+    def _unshaded_ok(self) -> tuple:
+        """Between events no camera may have its control: readiness says so of each, and no release fails for it."""
+        return tuple(self.boxes["cameras"])
+
     def steps(self) -> None:
         self.need(self.prepare(), error=True)
         mode = self.mode()

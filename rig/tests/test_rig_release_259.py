@@ -414,6 +414,22 @@ def test_a_camera_that_is_not_ready_ends_the_run_before_anything_is_changed(tmp_
     assert lines(report, "cameras") == ["not ready, so nothing is recorded: cam6"] and ports.vsw.told == []
 
 
+@pytest.mark.parametrize("why, passes", [("no-camera-link", True), ("the panel did not answer", False), ("on program", False)])
+def test_no_camera_with_its_shading_control_fails_no_release(tmp_path, monkeypatch, why, passes):
+    """28.12.2026 14:18, the first run through the workflow: readiness said "not judged here" of every shading
+    control, and the load's totals failed the release for the same reason. A camera last seen on program has its
+    control: it was off program most of the time, so something else kept it from a step."""
+    ports = ReleasePorts(tmp_path, monkeypatch)
+    ports.totals = (ports.totals[:ports.totals.index("shading:")]
+                    + "shading: previews=3336 preview_errors=0 steps=0 step_errors=0 skipped=205\n"
+                    f"shading: no step on cam4: {why}\nshading: no step on cam6: relay-unreachable\n")
+    rc, report = release(ports, tmp_path)
+    said = f"the active shading made no step: cam4: {why}, cam6: relay-unreachable"
+    assert said in lines(report, "load totals"), report
+    assert [s for s, ok in _steps(report) if not ok] == ([] if passes else ["load totals"])
+    assert rc == (0 if passes else 1)
+
+
 def test_what_is_only_switched_off_between_events_is_said_and_fails_no_release(tmp_path, monkeypatch, capsys):
     # 28.12.2026: the stage TVs are off and the test camera stands without its camera's control: no run could ever pass
     off = {"items": [{"name": "cam4", "state": "ok", "why": ""}, {"name": "cam6", "state": "ok", "why": ""},

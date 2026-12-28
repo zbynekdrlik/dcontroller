@@ -443,8 +443,9 @@ NO_CAMERA = "no strih camera to load"  # e2e_load_plan's word (rig/lib/e2e-produ
 FINE = ("ok", rig_check.ON_PURPOSE)  # the states of an item that is as it should be
 STRIH_NAME = "strih.lan"  # what every camera box calls its venue's strih
 DARK_FRESH_S = 30  # vcapture looks at its picture every 5 s
-# why the shading made no step on a camera that is off, or that the load leaves alone; any other reason is the panel's
-CAMERA_AWAY = ("relay-unreachable", "no-camera-link", "camera-not-answering", "on program")
+# why the shading made no step on a camera without its control; "on program" is said only of one that has it, and any
+# other reason is the panel's
+CAMERA_AWAY = ("relay-unreachable", "no-camera-link", "camera-not-answering")
 DISAGREED = "the reads did not agree"  # among a readiness step's `unready`
 NOT_JUDGED = "not ready, not judged here: "  # a line of a readiness that passed all the same (the release test)
 
@@ -532,8 +533,8 @@ def load_totals(text: str, monitors: list, phones: int, watched: tuple = ((), ()
     viewer bytes above 0, a phone in the hub's call its pictures over the SECS the load ran at least and one call for
     all of them, the shading panel previews above 0, its active shading at least one step and none failed.
     A generator missing from the totals fails; each camera that got no step is named with its reason. WATCHED: the
-    fails and notes of the cameramen's own monitors. DARK: the cameras that are only switched off; there is nothing to
-    shade on them, so no step is no fault when none was left but them
+    fails and notes of the cameramen's own monitors. DARK: the cameras that may be without their control (the run's
+    `_unshaded_ok`: those only switched off, in a release test any), so no step is no fault when none was left but them
     and the camera is the reason."""
     fails, notes = list(watched[0]), list(watched[1])
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -1230,6 +1231,10 @@ class RigTest:
         """What this kind of run makes of a readiness that was read: here every item has to be ready."""
         return ready
 
+    def _unshaded_ok(self) -> tuple:
+        """The cameras on which no shading step is no fault when the camera itself is the reason."""
+        return tuple(self.dark)
+
     def _loaded(self) -> None:
         """The step `load`: no camera ready for it fails the test, which goes on."""
         step, error = self.load()
@@ -1307,7 +1312,7 @@ class RigTest:
                 except OSError as exc:
                     text = ""
                     print(f"rig-test: no load totals: {exc}", file=sys.stderr)
-                ok = self.add(load_totals(text, monitors, phones, watched, ran, tuple(self.dark))).ok and ok
+                ok = self.add(load_totals(text, monitors, phones, watched, ran, self._unshaded_ok())).ok and ok
             return ok
         except Exception as exc:  # noqa: BLE001 - the report still gets its verdict
             traceback.print_exc()
