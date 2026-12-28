@@ -12,6 +12,7 @@ from . import box
 REQUEST, LOG = "/run/rig-pilot-tones", "/run/rig-pilot-tones.csv"
 CHANNELS = 2
 SHOWN = 5  # events of a channel named in the report
+WAY_S = 3  # from the painter's word to the recording: through FOH, the mixer and OBS's delay a tone takes about 1 s
 COVERAGE_MIN = 0.7  # program_audio_tones.MIN_COVERAGE (it needs numpy, the runner does not)
 
 

@@ -32,8 +32,8 @@ Source: `zbynekdrlik/camera-box`, commit `5f2ca3889c72992d8b496c6039d5415bf993cf
 
 | Here | camera-box path | Blob | Changed |
 |---|---|---|---|
-| `rig/bin/release/program_audio_tones.py` | `scripts/program_audio_tones.py` | `ead031e7b022` | reads the raw float32 sound that `release/decode.py` writes (was: any recording through ffmpeg, by `read_channel` of `scripts/vban_sine_continuity.py`, which is not here); no `--stream` |
-| `rig/tests/test_program_audio_tones_1659.py` | `tests/python/test_program_audio_tones_1659.py` | `3998dee0f58e` | the module path; the track through the recording's codec (`test_the_recording_codec_keeps_the_fault_and_the_clean_track`) needs ffmpeg, which CI does not have: each channel is judged alone from a raw file in its place |
+| `rig/bin/release/program_audio_tones.py` | `scripts/program_audio_tones.py` | `ead031e7b022` | reads the raw float32 sound that `release/decode.py` writes (was: any recording through ffmpeg, by `read_channel` of `scripts/vban_sine_continuity.py`, which is not here); no `--stream`; since 1.16.4 a step is judged by the two tones against each other, not by both together alone (#259) |
+| `rig/tests/test_program_audio_tones_1659.py` | `tests/python/test_program_audio_tones_1659.py` | `3998dee0f58e` | the module path; the track through the recording's codec (`test_the_recording_codec_keeps_the_fault_and_the_clean_track`) needs ffmpeg, which CI does not have: each channel is judged alone from a raw file in its place; the glide and the blocks of 912 and 1008 samples (#259) |
 
 Written anew from the same commit, each a part of a module of `rig/bin/release/`: the painter's proof and its marker log and the arguments of `recording-verdict` (`lib/av-soak.sh`), the tones' request (`lib/program-audio-tones.sh`), the marker on the stream PC's OBS (`obs_burn_filter.py`), the paced copy (`lib/rec-pull-paced.sh`), vswitcher's counters (`vswitcher_e2e_judge.py`), the counters that are lost sound (`dante_loss_figures.py`), the windows (`switch_schedule.py`: here from the cuts that were made).
 

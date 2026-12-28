@@ -384,6 +384,7 @@ class RigRelease(rt.RigTest):
             why = _why(exc)
         self._go_on(rt.Step("tones", why is None, [f"{cam}: the tones are not on: {why}" if why else
                                                   f"{cam} plays its two tones, for {secs} s at most"]))
+        self._wait(tones.WAY_S, "tones")
 
     def _cuts(self) -> None:
         # its OBS streams for this test then; one that records already refuses the recording by itself

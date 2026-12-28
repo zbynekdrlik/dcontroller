@@ -10,12 +10,14 @@ the recording, also when that box sends its hole on in a gapless flow:
   gone   the tones are missing for a while: a long hole.
 
 The pair is not round on purpose. 17500 and 18500 Hz repeat together every 96 samples, so a lost block of 96,
-192 or 480 samples would leave no trace; the smallest trace of TONES_HZ over every block size in use (multiples of
-48, 64 and 128 samples up to 40 ms) is above STEP_MIN (a test pins it).
+192 or 480 samples would leave no trace; a lost block of any size in use (multiples of 48, 64 and 128 samples up to
+40 ms, at 48 and 96 kHz) turns the two of TONES_HZ apart by more than APART_MIN or both of them by more than STEP_MIN (a
+test pins it).
 
 The first recording on the rig (24.12.2026) set the limits. cam2's USB sound card follows the USB clock, so its
 speed wanders by up to 150 ppm: a step is measured against the turn just before and after it, never against the
-whole track. The marker (442 Hz, 23 ms twice a second) is loud: a limiter on the way takes 10 dB off the tones and
+whole track. Now and then its time also glides by a sixth of a sample within 5 ms (28.12.2026): that turns both tones by
+the same angle, and is no step. The marker (442 Hz, 23 ms twice a second) is loud: a limiter on the way takes 10 dB off the tones and
 lets them back within 0.2 s, so only a drop far below that is `gone`; around the marker clicks are not judged and
 only a big step counts. `coverage` says how much was measured in full. Each channel is judged alone.
 
@@ -46,7 +48,9 @@ STEP_WIN = 160            # 1/300 s: the other tone, 901 Hz away, averages out o
 STEP_LAG = 88             # the tone's phase is read this far before and after: 3.7 ms apart
 NOISE_WIN = 320
 NOISE_OFF_HZ = 450        # the noise line: 3 turns of NOISE_WIN from both tones
-STEP_MIN = 0.38           # |change of the unit phasors|, both tones together; the wander alone reached 0.30
+# Six recordings of 27. and 28.12.2026, 371 s each: the wander alone reached 0.079 between the tones, 0.42 of both
+APART_MIN = 0.12          # |change of the unit phasor| of one tone against the other's
+STEP_MIN = 0.6            # |change of the unit phasors|, both tones together
 STEP_MIN_MARKER = 1.3     # around the marker, where the wander alone reached 0.89
 GONE_DB = -20.0           # against the tone's own level; the limiter takes 10 dB
 MIN_LEVEL_DB = -60.0      # a tone weaker than this in the recording is not a measurement
@@ -119,6 +123,7 @@ def _chunk_faults(x, levels):
     side = 4 * d              # clear of the windows of the step itself
     change = np.zeros(len(range(0, n, HOP)))
     lost = np.zeros(len(change), bool)
+    turned = []
     for mixer, (level, _noise) in zip(mixers, levels):
         z = _moving_mean(x * mixer, STEP_WIN)[::HOP]
         gone = 2.0 * np.abs(z) < 10 ** ((level + GONE_DB) / 20.0)
@@ -128,10 +133,12 @@ def _chunk_faults(x, levels):
         around = np.ones(len(z), complex)
         around[side:-side] = turn[:-2 * side] + turn[2 * side:]
         around /= np.maximum(np.abs(around), 1e-20)
-        change += np.where(_widen(gone, side + d), 0.0, np.abs(turn * np.conj(around) - 1.0) ** 2)
+        turned.append(np.where(_widen(gone, side + d), 1.0, turn * np.conj(around)))
+        change += np.abs(turned[-1] - 1.0) ** 2
         lost |= gone
     full = usable[::HOP]
-    step = np.sqrt(change) > np.where(full, STEP_MIN, STEP_MIN_MARKER)
+    apart = np.abs(turned[0] * np.conj(turned[1]) - 1.0) > APART_MIN
+    step = np.where(full, apart | (np.sqrt(change) > STEP_MIN), np.sqrt(change) > STEP_MIN_MARKER)
     faults[~usable] = 0
     at = np.flatnonzero(step) * HOP
     faults[at[faults[at] == 0]] = 2
