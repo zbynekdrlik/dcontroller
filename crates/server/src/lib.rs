@@ -1,5 +1,6 @@
 //! dcontroller server: serves the built PWA and a small JSON API.
 
+pub mod address;
 pub mod addresses;
 pub mod alarms;
 pub mod asked;

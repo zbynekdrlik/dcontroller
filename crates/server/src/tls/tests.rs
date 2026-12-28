@@ -46,7 +46,7 @@ pub(super) fn showing(chain: &str, key: &str) -> rustls::ServerConfig {
 
 /// The self-signed certificate alone.
 pub(super) fn own() -> rustls::ServerConfig {
-    wstack_https::config(Arc::new(Always(self_signed(NAME).unwrap().0))).unwrap()
+    wstack_https::config(Arc::new(Always(self_signed(&[NAME.into()]).unwrap().0))).unwrap()
 }
 
 /// A TLS connection to `addr` for `name` (SNI) that trusts only the CA
@@ -143,6 +143,7 @@ pub(super) fn cfg() -> Config {
         ],
         proxied: Vec::new(),
         name: "dcontroller.example.org".into(),
+        also: Vec::new(),
         token_file: default_token_file(),
         store: default_store(),
     }
@@ -151,7 +152,7 @@ pub(super) fn cfg() -> Config {
 #[test]
 fn the_self_signed_certificate_covers_the_name_for_a_year() {
     let now = now_secs();
-    let (shown, until) = self_signed(NAME).unwrap();
+    let (shown, until) = self_signed(&[NAME.into()]).unwrap();
     assert!((until - (now + SELF_SIGNED_SECS)).abs() < 60);
     let (_, read) = x509_parser::parse_x509_certificate(&shown.cert[0]).unwrap();
     assert_eq!(read.validity().not_after.timestamp(), until);
@@ -162,7 +163,7 @@ fn the_self_signed_certificate_covers_the_name_for_a_year() {
     );
     // Its key goes with it; two are never the same.
     shown.keys_match().unwrap();
-    assert_ne!(self_signed(NAME).unwrap().0.cert, shown.cert);
+    assert_ne!(self_signed(&[NAME.into()]).unwrap().0.cert, shown.cert);
 }
 
 #[test]
@@ -244,6 +245,52 @@ async fn a_stored_certificate_is_shown_from_the_first_connection_on() {
         running.https.stop(Duration::from_millis(10));
         assert!(running.https.stopped(Duration::from_secs(5)).await);
     }
+}
+
+#[tokio::test]
+async fn each_name_shows_its_own_stored_certificate_from_the_first_connection_on() {
+    const OLD: &str = "old.example.org";
+    let dir = tempfile::tempdir().unwrap();
+    let ca = TestCa::new();
+    let store = wstack_https::Store::new(&dir.path().join("tls"));
+    let ends = [now_secs() + 90 * DAY, now_secs() + 60 * DAY];
+    for (name, end, store) in [
+        (NAME, ends[0], store.clone()),
+        (OLD, ends[1], store.also(OLD)),
+    ] {
+        let (chain, key) = ca.leaf(&[name], now_secs() - DAY, end);
+        let kept = wstack_https::Certificate::read(format!("{key}{chain}"), name).unwrap();
+        store.keep_certificate(&kept).unwrap();
+    }
+    let config = Config {
+        listen: vec![free()],
+        name: NAME.into(),
+        also: vec![OLD.into()],
+        token_file: dir.path().join("no.token"),
+        store: dir.path().join("tls"),
+        ..cfg()
+    };
+    let state = Arc::new(State::new(&config));
+    let running = start(&config, &state, axum::Router::new()).unwrap();
+    while !state.snapshot(now_secs()).listen[0].bound {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        handshake(config.listen[0], NAME, &ca.pem).await,
+        Ok(ends[0])
+    );
+    assert_eq!(handshake(config.listen[0], OLD, &ca.pem).await, Ok(ends[1]));
+    let s = state.snapshot(ends[1] - 30 * DAY);
+    assert_eq!((s.name.as_str(), s.not_after), (NAME, ends[0]));
+    let old = NameStatus {
+        name: OLD.into(),
+        source: Source::Issued,
+        not_after: ends[1],
+        days_left: 30,
+        error: None,
+    };
+    assert_eq!(s.also, [old]);
+    running.https.stop(Duration::from_millis(10));
 }
 
 #[tokio::test]
@@ -658,6 +705,9 @@ fn tls_config_defaults_and_its_check() {
     refused(&|c| c.name = "localhost".into(), "a DNS name");
     refused(&|c| c.name = "dc.example.org.".into(), "a DNS name");
     refused(&|c| c.name = "*.example.org".into(), "a DNS name");
+    refused(&|c| c.also = vec!["old".into()], "also \"old\": a DNS name");
+    let twice = |c: &mut Config| c.also = vec!["DController.example.org".into()];
+    refused(&twice, "named twice");
     refused(&|c| c.listen.clear(), "at least one ip:port");
     refused(
         &|c| c.listen = vec!["127.0.0.1:0".parse().unwrap()],
