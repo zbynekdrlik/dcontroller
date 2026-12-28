@@ -14,7 +14,7 @@ import { nav, newEntries, root, routed, run } from "../env";
 // line, its tiles and its chart show it; dropping the resends too leaves
 // holes still missing, the line turns red, and after 60 s without a lease
 // the receiver's own record says why, amber on its box. The source renamed
-// outside dcontroller (#217): a link switched off stays off under the new
+// outside mcontrol (#217): a link switched off stays off under the new
 // name only with the confirmed re-route, and back. The test device
 // (`low_latency`) lists no link, so its line has no switch; a receiver
 // older than v0.6.313 (the real answer passed on as one) has one on every

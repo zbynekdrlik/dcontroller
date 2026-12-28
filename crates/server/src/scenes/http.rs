@@ -165,7 +165,7 @@ pub(crate) async fn scene_delete(
 }
 
 /// `POST /api/scenes/rename`: the scene takes the new names of devices
-/// renamed outside dcontroller that the operator confirmed (#251). The
+/// renamed outside mcontrol that the operator confirmed (#251). The
 /// answer is its preview under them; a refusal (they moved since) is a
 /// `200` with `ok: false`.
 pub(crate) async fn scene_rename(

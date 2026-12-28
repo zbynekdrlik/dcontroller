@@ -94,7 +94,7 @@ impl Tracker {
                     s,
                     false,
                     format!(
-                        "{} devices answer as {}: {} (dcontroller changes nothing)",
+                        "{} devices answer as {}: {} (mcontrol changes nothing)",
                         s.devices.len(),
                         s.name,
                         s.addresses()

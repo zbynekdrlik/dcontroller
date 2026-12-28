@@ -187,7 +187,7 @@ pub struct ChannelPlan {
     pub reset: bool,
 }
 
-/// A device renamed outside dcontroller (Dante Controller, a far
+/// A device renamed outside mcontrol (Dante Controller, a far
 /// sender's dtray with "Rename only"; #217): the same device (its clock id
 /// on its ARC port, else its MAC at its ARC address) listed under `new`
 /// while `receivers` still subscribe to `old`.

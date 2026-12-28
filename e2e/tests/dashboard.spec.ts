@@ -58,7 +58,7 @@ test.describe("dashboard", () => {
     const href = await page.locator('link[rel="manifest"]').getAttribute("href");
     expect(href).toBe("/manifest.webmanifest");
     const manifest = await page.evaluate((u) => fetch(u).then((r) => r.json()), href!);
-    expect(manifest.name).toBe("dcontroller");
+    expect(manifest.name).toBe("mcontrol");
     expect(manifest.display).toBe("standalone");
     expect(manifest.start_url).toBe("/");
     expect(manifest.icons.length).toBeGreaterThan(0);

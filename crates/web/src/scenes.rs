@@ -278,7 +278,7 @@ struct Page {
 }
 
 /// The hover of "Use new names…" (#251).
-const RENAME_HOVER: &str = "Renamed outside dcontroller. The scene takes these names on your \
+const RENAME_HOVER: &str = "Renamed outside mcontrol. The scene takes these names on your \
      confirm; until then their rows are not sent. No device is changed.";
 
 /// How long a result's levels are read.

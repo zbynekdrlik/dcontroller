@@ -130,7 +130,7 @@ test("the clock tab lists every device's clock status as the server read it", as
   await expect(down.getByTestId("dsync-service-version")).toHaveText("–");
   await expect(newer).toHaveAttribute("data-state", "bad", { timeout: 75_000 });
   await expect(newer.getByTestId("dsync-service-state")).toHaveText(
-    "its status is schema 2, newer than this dcontroller reads (1): update dcontroller",
+    "its status is schema 2, newer than this mcontrol reads (1): update mcontrol",
   );
   await expect(page.getByTestId("dsync-service-summary")).toHaveText(
     `2 of 4 service nodes locked · in trouble: ${DSYNC.down}, ${DSYNC.newer}`,

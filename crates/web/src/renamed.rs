@@ -1,4 +1,4 @@
-//! A device renamed outside dcontroller (#217): Dante Controller, or a
+//! A device renamed outside mcontrol (#217): Dante Controller, or a
 //! far sender's dtray with "Rename only". Dante routes by name, so the
 //! receivers still on the old name have no source. The page shows it as a
 //! device's trouble is shown (an alarm on every page, a line on its card)

@@ -443,7 +443,7 @@ mod tests {
         let (state, why) = n.health();
         assert_eq!(state, "bad");
         assert!(
-            why.contains("schema 2, newer than this dcontroller reads (1)"),
+            why.contains("schema 2, newer than this mcontrol reads (1)"),
             "{why}"
         );
     }

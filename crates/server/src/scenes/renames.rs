@@ -1,4 +1,4 @@
-//! Devices a scene names that were renamed outside dcontroller (#251, SNV
+//! Devices a scene names that were renamed outside mcontrol (#251, SNV
 //! 12.12.2026: `mixed` named `songplayer`, the box listed `songplayer-snv`,
 //! and a switch would have subscribed dsg to a name not on the network).
 //! Each name the scene uses that is not listed now gets its [`Fate`]: off
@@ -47,7 +47,7 @@ pub enum Fate {
     Offline,
     /// Never listed here, and nothing answers at its saved address.
     Unknown,
-    /// Renamed outside dcontroller: `new` is surely its box (`by`: how it
+    /// Renamed outside mcontrol: `new` is surely its box (`by`: how it
     /// is known).
     Renamed { new: String, by: String },
     /// Its box or its saved address answers under another name, but not
@@ -60,7 +60,7 @@ impl Fate {
     pub fn scene_line(&self, old: &str) -> Option<String> {
         match self {
             Fate::Renamed { new, by } => Some(format!(
-                "{old} is {new} now (renamed outside dcontroller, {by}): its rows are not set \
+                "{old} is {new} now (renamed outside mcontrol, {by}): its rows are not set \
                  until the scene takes the new name"
             )),
             Fate::Unsure { why } => Some(format!(
@@ -489,7 +489,7 @@ pub fn none_renamed(old: &api::Scene, fates: &Fates, kept: &[String]) -> Result<
         for name in std::iter::once(rx.as_str()).chain(sources) {
             if let Some(Fate::Renamed { new, by }) = fates.of(name) {
                 return Err(format!(
-                    "{name} is {new} now (renamed outside dcontroller, {by}): preview the scene \
+                    "{name} is {new} now (renamed outside mcontrol, {by}): preview the scene \
                      and use the new names first, or take {rx} out"
                 ));
             }

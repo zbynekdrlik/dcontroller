@@ -1,8 +1,8 @@
-//! Who changed a subscription outside dcontroller (#175). A dstack device
+//! Who changed a subscription outside mcontrol (#175). A dstack device
 //! since v0.6.250 keeps its last 32 subscription changes, each with the
 //! requester's `ip:port` (dstack #533), read over UDP 8700 with
 //! `dstack::info::client::sub_changes`. When a read shows a subscription
-//! changed outside dcontroller, the device's record is read once and each
+//! changed outside mcontrol, the device's record is read once and each
 //! change is matched by RX channel and new source. Other devices keep no
 //! such record: their changes say "unknown controller".
 
@@ -12,14 +12,12 @@ use dcontroller_api as api;
 use dstack::info::client::{self as info_client, InfoError, SubChanges};
 use dstack::info::sub_changes::{Change, Source};
 
-use crate::dante::OUTSIDE;
-
 /// What an outside subscription change says when the device named no
 /// controller.
-pub const UNKNOWN: &str = "seen on the network: changed outside dcontroller by an unknown controller (the device keeps no record of who)";
+pub const UNKNOWN: &str = "seen on the network: changed outside mcontrol by an unknown controller (the device keeps no record of who)";
 
 /// What one saved by the device says.
-pub const KNOWN: &str = "seen on the network: changed outside dcontroller";
+pub const KNOWN: &str = "seen on the network: changed outside mcontrol";
 
 /// The outside subscription changes in `found`.
 pub fn wanted(found: &[api::ChangeEntry]) -> bool {
@@ -27,7 +25,7 @@ pub fn wanted(found: &[api::ChangeEntry]) -> bool {
 }
 
 fn is_outside_subscription(e: &api::ChangeEntry) -> bool {
-    e.user == OUTSIDE && e.kind == "subscription"
+    e.outside() && e.kind == "subscription"
 }
 
 fn same(a: Option<&Source>, b: Option<&api::Source>) -> bool {
@@ -100,6 +98,7 @@ pub fn read_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dante::OUTSIDE;
     use std::net::SocketAddrV4;
 
     fn src(c: &str, d: &str) -> api::Source {
@@ -116,7 +115,7 @@ mod tests {
             rx_device: "strih-obs".into(),
             rx_channel: channel,
             after,
-            message: "seen on the network: changed outside dcontroller".into(),
+            message: "seen on the network: changed outside mcontrol".into(),
             ok: true,
             ..api::ChangeEntry::default()
         }
@@ -170,7 +169,7 @@ mod tests {
         assert_eq!(found[3].controller, None);
         assert_eq!(
             found[3].message,
-            "seen on the network: changed outside dcontroller"
+            "seen on the network: changed outside mcontrol"
         );
     }
 

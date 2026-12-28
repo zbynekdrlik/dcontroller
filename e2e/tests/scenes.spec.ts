@@ -325,7 +325,7 @@ test.describe("scenes", () => {
     }
   });
 
-  test("a device renamed outside dcontroller is matched, never sent to, and renamed in the scene on a confirm", async ({ page }) => {
+  test("a device renamed outside mcontrol is matched, never sent to, and renamed in the scene on a confirm", async ({ page }) => {
     // #251 (SNV 12.12.2026: `mixed` named songplayer, now songplayer-snv).
     // Its waits add up to ~6 min at the worst (start, MAC, the known write, the rename, switched off, forget).
     test.setTimeout(540_000);
@@ -389,7 +389,7 @@ test.describe("scenes", () => {
         await expect(r).toHaveAttribute("data-held", "true");
         await expect(r).toContainText(`the receiver is ${RENAMED} now: this row cannot be set until the scene takes the new name`);
       }
-      await expect(page.getByTestId("scene-warning").filter({ hasText: `${SONGS} is ${RENAMED} now (renamed outside dcontroller, the same box on ARC port` })).toHaveCount(1);
+      await expect(page.getByTestId("scene-warning").filter({ hasText: `${SONGS} is ${RENAMED} now (renamed outside mcontrol, the same box on ARC port` })).toHaveCount(1);
 
       // A switch sends none of them: Stage R stays on the new name, and the songs wait under no old name.
       await page.getByTestId("scene-switch").click();

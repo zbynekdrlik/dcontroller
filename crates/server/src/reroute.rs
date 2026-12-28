@@ -516,7 +516,7 @@ pub fn seen_renamed(renamed: &[api::Renamed], old: &str, new: &str) -> bool {
 }
 
 /// `POST /api/reroute`: the operator confirmed re-routing the receivers of
-/// a device renamed outside dcontroller (#217); refused unless the server
+/// a device renamed outside mcontrol (#217); refused unless the server
 /// still sees that rename.
 pub async fn reroute_route(
     State(s): State<crate::Shared>,

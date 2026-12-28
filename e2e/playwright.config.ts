@@ -37,7 +37,7 @@ if (!process.env.TEST_WORKER_INDEX) {
   // A certificate of a fresh test CA in the server's store (#376), before
   // the server starts. There is no token: nothing here asks for another one.
   rmSync(TLS.store, { recursive: true, force: true });
-  execFileSync(resolve(root, "target/debug/examples/store_certificate"), [TLS.store, TLS.name, TLS.caPem]);
+  execFileSync(resolve(root, "target/debug/examples/store_certificate"), [TLS.store, TLS.caPem, TLS.name, TLS.older]);
   // The rig service's switch token (#260), as a box keeps it: others may
   // not read it (`writeFileSync`'s mode is only a new file's, so set it).
   writeFileSync(SERVICE.tokenFile, `${SERVICE.token}\n`);
@@ -75,7 +75,7 @@ writeFileSync(
     // The switch ports (#215): the stand-in switches on e2e1.
     `[switches]\ncommunity = "${SWITCHES.community}"\ninterface = "e2e1"\n` +
     // The web UI's own TLS (#247).
-    `[tls]\nlisten = ["${routed.ip}:${TLS.port}", "127.0.0.1:${TLS.port}"]\nname = "${TLS.name}"\n` +
+    `[tls]\nlisten = ["${routed.ip}:${TLS.port}", "127.0.0.1:${TLS.port}"]\nname = "${TLS.name}"\nalso = ["${TLS.older}"]\n` +
     `token_file = "${TLS.tokenFile}"\nstore = "${TLS.store}"\n`,
 );
 

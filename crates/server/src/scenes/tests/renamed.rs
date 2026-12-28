@@ -1,8 +1,8 @@
-//! #251: rows of a scene naming a device renamed outside dcontroller.
+//! #251: rows of a scene naming a device renamed outside mcontrol.
 use super::*;
 use crate::known::beside::Beside;
 
-// #251: a device a scene names was renamed outside dcontroller (Dante
+// #251: a device a scene names was renamed outside mcontrol (Dante
 // Controller), as at SNV on 12.12.2026: `mixed` still names `songplayer`,
 // `strih-obs`, while the box lists `songplayer-snv`, `strih-snv-obs`.
 
@@ -190,7 +190,7 @@ fn a_device_renamed_outside_is_matched_by_its_box_and_its_rows_are_never_sent() 
     let all = p.warnings.join(" | ");
     assert!(
         all.contains(
-            "songplayer is songplayer-snv now (renamed outside dcontroller, the same box on ARC \
+            "songplayer is songplayer-snv now (renamed outside mcontrol, the same box on ARC \
              port 4440): its rows are not set until the scene takes the new name"
         ),
         "{all}"

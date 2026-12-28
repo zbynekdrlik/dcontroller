@@ -204,7 +204,7 @@ pub struct PreviewRow {
     /// answering, no such channel): a switch cannot set this row.
     pub missing: bool,
     /// A name of this row is not on the network under the scene's name
-    /// (#251): its source was renamed outside dcontroller, is not surely
+    /// (#251): its source was renamed outside mcontrol, is not surely
     /// one device, or was never listed here; or its receiver was renamed.
     /// Never sent, never a change; the reason is its first warning.
     pub held: bool,
@@ -231,7 +231,7 @@ pub struct ScenePreview {
     pub settings: Vec<SettingsPreview>,
 }
 
-/// A device a scene names that was renamed outside dcontroller (#251):
+/// A device a scene names that was renamed outside mcontrol (#251):
 /// the one device that is its box now.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

@@ -38,13 +38,14 @@ function overTls(
   body?: string,
   headers: Record<string, string> = {},
   from?: string,
+  name: string = TLS.name,
 ): Promise<{ status: number; text: string; cert: PeerCertificate }> {
   return new Promise((done, fail) => {
     const req = httpsRequest(
       {
         host,
         port: TLS.port,
-        servername: TLS.name,
+        servername: name,
         ca,
         path,
         method,
@@ -133,7 +134,7 @@ test.describe("own TLS", () => {
     const leafPem = `-----BEGIN CERTIFICATE-----\n${leaf.cert.raw.toString("base64")}\n-----END CERTIFICATE-----\n`;
     const browser = await chromium.launch({
       args: [
-        `--host-resolver-rules=MAP ${TLS.name} ${routed.ip}`,
+        `--host-resolver-rules=MAP ${TLS.name} ${routed.ip}, MAP ${TLS.older} ${routed.ip}`,
         `--ignore-certificate-errors-spki-list=${spki(ca)},${spki(leafPem)}`,
       ],
     });
@@ -159,6 +160,15 @@ test.describe("own TLS", () => {
       // A secure context: the service worker runs there too.
       const scope = await tlsPage.evaluate(async () => (await navigator.serviceWorker.ready).scope);
       expect(scope).toBe(`${origin}/`);
+      // An old link (#197): the older name has a certificate of its own, the
+      // API answers there, and a page opened there goes on to the one
+      // address, at the same place.
+      const old = await overTls(routed.ip, ca, "/api/version", "GET", undefined, {}, undefined, TLS.older);
+      expect([old.status, old.text.trim(), old.cert.subjectaltname]).toEqual([200, api.trim(), `DNS:${TLS.older}`]);
+      await tlsPage.goto(`https://${TLS.older}:${TLS.port}/#switches`);
+      await expect(tlsPage).toHaveURL(`${origin}/#switches`);
+      await expect(tlsPage).toHaveTitle("mcontrol");
+      await expect(label).toHaveText(VERSION_RE);
       expect(msgs).toEqual([]);
     } finally {
       await browser.close();

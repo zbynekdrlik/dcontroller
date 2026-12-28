@@ -255,7 +255,7 @@ pub fn trouble(
     let newer = |n: &DsyncNode| n.schema.is_some_and(|s| s > dcontroller_api::DSYNC_SCHEMA);
     let pcs: Vec<String> = [
         pcs("dsync not locked", &|n| n.error.is_none() && !newer(n)),
-        pcs("dsync newer than dcontroller reads", &|n| {
+        pcs("dsync newer than mcontrol reads", &|n| {
             n.error.is_none() && newer(n)
         }),
         pcs("dsync not running", &DsyncNode::stopped),
@@ -490,10 +490,7 @@ mod tests {
         };
         assert_eq!(
             at(newer).1,
-            Some((
-                "dsync newer than dcontroller reads: foh.lan".to_owned(),
-                "bad"
-            ))
+            Some(("dsync newer than mcontrol reads: foh.lan".to_owned(), "bad"))
         );
     }
 

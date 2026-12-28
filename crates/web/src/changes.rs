@@ -40,7 +40,7 @@ impl Outage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
-    /// A change someone made, here or outside dcontroller.
+    /// A change someone made, here or outside mcontrol.
     Change(ChangeEntry),
     /// A network alarm's start or end (mDNS sender, 96 s browser, floor).
     Alarm(ChangeEntry),

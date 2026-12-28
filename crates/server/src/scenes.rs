@@ -8,7 +8,7 @@
 //! scene asks, keeps going past a failed row, then reads every receiver
 //! back and reports each row. A switch is never made on its own; the
 //! receivers of the last one that come online after it get their rows set
-//! ([`follow`], #252). A row naming a device renamed outside dcontroller,
+//! ([`follow`], #252). A row naming a device renamed outside mcontrol,
 //! or a source never on the network here, is held: never sent; the scene
 //! takes the new names only on a confirm ([`renames`], #251). A scene also
 //! holds the settings of the rig services ticked at its save, set by the
