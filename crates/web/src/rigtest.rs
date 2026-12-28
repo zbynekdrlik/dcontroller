@@ -686,7 +686,9 @@ mod tests {
         let mut soak = report("pass", vec![step("grade", true)]);
         soak.kind = Kind::Other;
         soak.other_kind = Some("soak".into());
-        assert_eq!(summary(&soak), "all OK");
+        // A release test passes with stage TVs that are off, which its
+        // readiness only says (28.12.2026): never "all OK".
+        assert_eq!(summary(&soak), "every step passed");
         assert_eq!(length(soak.kind, soak.other_kind.as_deref(), 10), "soak");
     }
 
