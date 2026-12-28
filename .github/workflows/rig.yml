@@ -1,7 +1,7 @@
 name: rig
 
 # The rig code's own lane on GitHub's runners (#259, intake design point 3): only for changes under
-# rig/, this file or release-test.yml. The product CI (ci.yml) never waits for it, and it never builds the crates.
+# rig/ or a workflow (its tests read them all). The product CI (ci.yml) never waits for it, and it never builds the crates.
 # What runs on the rig's own machine (the self-hosted camera-lan runner) is release-test.yml alone.
 
 on:
@@ -9,14 +9,12 @@ on:
     branches: [dev, main]
     paths:
       - "rig/**"
-      - ".github/workflows/rig.yml"
-      - ".github/workflows/release-test.yml"
+      - ".github/workflows/**"
   pull_request:
     branches: [main]
     paths:
       - "rig/**"
-      - ".github/workflows/rig.yml"
-      - ".github/workflows/release-test.yml"
+      - ".github/workflows/**"
 
 permissions:
   contents: read

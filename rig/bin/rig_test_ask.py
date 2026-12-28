@@ -52,6 +52,14 @@ class Away(Exception):
     """The rig server gave no usable answer: why."""
 
 
+class Lost(Away):
+    """No usable answer to a request the server may have taken."""
+
+
+class NoToken(Exception):
+    """This machine has no usable token of a start: waiting does not help."""
+
+
 class RigServer:
     """The two routes of the rig server (lease/rig_test_routes.py)."""
 
@@ -65,14 +73,15 @@ class RigServer:
         except urllib.error.HTTPError as exc:
             with exc:
                 status, raw = exc.code, exc.read(MAX_ANSWER)
-        except (OSError, ValueError) as exc:
-            raise Away(f"no answer of the rig server: {exc}") from exc
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            never_sent = isinstance(getattr(exc, "reason", exc), ConnectionRefusedError)
+            raise (Away if never_sent else Lost)(f"no answer of the rig server: {exc}") from exc
         try:
             answer = json.loads(raw)
         except ValueError as exc:
-            raise Away(f"no answer of the rig server in JSON (HTTP {status})") from exc
+            raise Lost(f"no answer of the rig server in JSON (HTTP {status})") from exc
         if not isinstance(answer, dict):
-            raise Away(f"no JSON object from the rig server (HTTP {status})")
+            raise Lost(f"no JSON object from the rig server (HTTP {status})")
         return status, answer
 
     def listing(self) -> dict:
@@ -85,9 +94,9 @@ class RigServer:
         try:
             token = Path(self.token_file).read_text(encoding="utf-8").strip()
         except OSError as exc:
-            raise Away(f"the token of a start is not readable: {exc.strerror}") from exc
+            raise NoToken(f"the token of a start is not readable: {exc.strerror}") from exc
         if not re.fullmatch(r"[!-~]+", token):  # its text would stand in the exception of the request, in a public log
-            raise Away("the token of a start is no token")
+            raise NoToken("the token of a start is no token")
         return self._ask(urllib.request.Request(self.url + rtr.START_PATH, json.dumps(body).encode(), {
             "Content-Type": "application/json", "Authorization": f"Bearer {token}"}))
 
@@ -135,27 +144,31 @@ def in_the_way(listing: dict, venue: str) -> str:
                      for h in holders)
 
 
-def started_since(listing: dict, seen: set, venue: str) -> str | None:
-    """The release test of VENUE that runs now and did not in SEEN: a start whose answer was lost."""
-    return next((str(r.get("id")) for r in listing.get("running") or []
-                 if r.get("venue") == venue and r.get("kind") == "release" and r.get("id") not in seen), None)
+def started_since(listing: dict, seen: set, body: dict) -> str | None:
+    """The test that runs now, did not in SEEN and is what BODY asked for: a start whose answer was lost."""
+    running = {r.get("id") for r in listing.get("running") or []}
+    return next((str(r["id"]) for r in listing["runs"]
+                 if r.get("id") in running - seen and r.get("venue") == body["venue"] and r.get("kind") == body["kind"]
+                 and (r.get("youtube") is True) == (body.get("youtube") is True)), None)
 
 
 def ask(server: RigServer, events, venue: str, youtube: bool, wait_s: float, *, now=time.monotonic, sleep=time.sleep, say=print) -> tuple:
     """EVENTS reads the venue's plan of events -> (the exit code, the last report read or None)."""
     body = {"venue": venue, "kind": "release", **({"youtube": True} if youtube else {})}
     until, told, report, races = now() + wait_s, None, None, 0
-    seen = None  # the tests known when a start was sent whose answer is still missing
+    seen = None  # the tests there were when a start was sent whose answer is still missing
     while True:
         try:
             listing = server.listing()
-            run_id = started_since(listing, seen, venue) if seen is not None else None
+            run_id = started_since(listing, seen, body) if seen is not None else None
             seen = None
             why = "" if run_id else an_event(events()) or in_the_way(listing, venue)
             if not run_id and not why:
-                seen = {r.get("id") for r in listing["runs"]}
-                status, answer = server.start(body)
-                seen = None
+                try:
+                    status, answer = server.start(body)
+                except Lost:
+                    seen = {r.get("id") for r in listing["runs"]}
+                    raise
                 if status == 202:
                     run_id = str(answer.get("id"))
                 elif status == 409:
@@ -173,6 +186,9 @@ def ask(server: RigServer, events, venue: str, youtube: bool, wait_s: float, *, 
                 if races == RACES:
                     say(f"{why}, {RACES} times")
                     return 2, report
+        except NoToken as exc:
+            say(str(exc))
+            return 2, report
         except Away as exc:
             why = str(exc)
         if now() >= until:

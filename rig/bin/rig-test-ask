@@ -6,9 +6,8 @@ import sys
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-import rig_test_ask  # noqa: E402
-
 try:
+    import rig_test_ask
     code = rig_test_ask.cli()
 except Exception:  # noqa: BLE001 - a bug here proves nothing: 2, never the 1 of a measured fault
     traceback.print_exc()

@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -233,19 +234,50 @@ def test_the_report_of_a_taken_rig_is_kept_when_the_wait_is_over(tmp_path, token
     assert code == 2 and report["verdict"] == "error" and "songplayer" in w.said[-1]
 
 
+class Unheard(ask.RigServer):
+    """A rig server whose first answer to a start gets lost; TAKEN: whether it took that start."""
+
+    def __init__(self, server, token, taken, error):
+        super().__init__(f"http://{server.host}:{server.port}", token)
+        self.taken, self.error, self.starts = taken, error, 0
+
+    def start(self, body):
+        self.starts += 1
+        if self.starts > 1:
+            return super().start(body)
+        if self.taken:
+            assert super().start(body)[0] == 202
+        raise self.error("no answer of the rig server: timed out")
+
+
 def test_a_start_whose_answer_is_lost_is_followed_not_started_again(tmp_path, token):
     with Server(tmp_path) as s:
         w = World(s)
-        server = ask.RigServer(f"http://{s.host}:{s.port}", token)
-        real = server.start
-
-        def lost(body):
-            assert real(body)[0] == 202
-            raise ask.Away("no answer of the rig server: timed out")
-        server.start = lost
         w.happens = [lambda: None, w.end("pass", OK)]
-        code, report = ask.ask(server, plan, "snv", True, 7200, now=w.now, sleep=w.sleep, say=w.said.append)
+        code, report = ask.ask(Unheard(s, token, True, ask.Lost), plan, "snv", True, 7200, now=w.now, sleep=w.sleep, say=w.said.append)
     assert code == 0 and report["verdict"] == "pass" and len(s.systemd.lines) == 1
+
+
+@pytest.mark.parametrize(("error", "youtube"), [(ask.Lost, False), (ask.Away, False), (ask.Away, True)])
+def test_somebody_elses_test_is_never_taken_for_the_lost_one(tmp_path, token, error, youtube):
+    """Ours never reached the server, and another release test begins meanwhile: without YouTube, or as ours."""
+    with Server(tmp_path) as s:
+        w = World(s)
+        other = {"venue": "snv", "kind": "release", "youtube": youtube}
+        w.happens = [lambda: s.request("POST", "/rig-test/start", other), w.end("pass", OK), w.end("fail", OK)]
+        code, report = ask.ask(Unheard(s, token, False, error), plan, "snv", True, 7200, now=w.now, sleep=w.sleep, say=w.said.append)
+    assert code == 1 and report["youtube"] is True and len(s.systemd.lines) == 2, "its own test, after the other one"
+
+
+def test_only_a_refused_connection_proves_that_nothing_was_sent(tmp_path, token):
+    pathlib.Path(token).write_text("any\n")
+    with pytest.raises(ask.Away) as away:
+        ask.RigServer("http://127.0.0.1:9", token).start({})
+    assert not isinstance(away.value, ask.Lost)
+    with socket.create_server(("127.0.0.1", 0)) as mute:
+        threading.Thread(target=lambda: mute.accept()[0].close(), daemon=True).start()
+        with pytest.raises(ask.Lost):
+            ask.RigServer(f"http://127.0.0.1:{mute.getsockname()[1]}", token).start({})
 
 
 def test_a_token_file_that_holds_no_token_never_shows_its_text(tmp_path, token):
@@ -253,7 +285,7 @@ def test_a_token_file_that_holds_no_token_never_shows_its_text(tmp_path, token):
         w = World(s)
         broken = tmp_path / "broken"
         broken.write_text("first-half\nsecond-half\n")
-        assert run(w, str(broken), wait_s=0) == (2, None)
+        assert run(w, str(broken)) == (2, None) and w.t == 0
     assert "is no token" in w.said[-1] and "half" not in "".join(w.said)
 
 
@@ -284,7 +316,7 @@ def test_a_refused_start_ends_at_once_with_the_servers_words(tmp_path, token):
         other = tmp_path / "other-token"
         other.write_text("another\n")
         assert run(w, str(other)) == (2, None)
-        assert run(w, str(tmp_path / "none"), wait_s=0) == (2, None) and "not readable" in w.said[-1]
+        assert run(w, str(tmp_path / "none")) == (2, None) and "not readable" in w.said[-1] and w.t == 0
         w.said.pop()
     assert "401" in w.said[-1] and "unauthorized" in w.said[-1] and "another" not in "".join(w.said)
 
