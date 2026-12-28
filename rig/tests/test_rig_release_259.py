@@ -414,6 +414,29 @@ def test_a_camera_that_is_not_ready_ends_the_run_before_anything_is_changed(tmp_
     assert lines(report, "cameras") == ["not ready, so nothing is recorded: cam6"] and ports.vsw.told == []
 
 
+def test_what_is_only_switched_off_between_events_is_said_and_fails_no_release(tmp_path, monkeypatch):
+    # 28.12.2026: the stage TVs are off and the test camera stands without its camera's control: no run could ever pass
+    off = {"items": [{"name": "cam4", "state": "ok", "why": ""}, {"name": "cam6", "state": "ok", "why": ""},
+                     {"name": "stage TV SD2", "state": "idle", "why": 'health is "bad", wanted "ok"'},
+                     {"name": "cam4 shading control", "state": "off", "why": ""}]}
+    ports = ReleasePorts(tmp_path, monkeypatch, reads=[off])
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and report["verdict"] == "pass", _faults(report)
+    assert lines(report, "readiness")[:2] == ['not ready, not judged here: stage TV SD2: idle (health is "bad", wanted "ok")',
+                                              "not ready, not judged here: cam4 shading control: off"], report
+
+
+@pytest.mark.parametrize("read, says", [
+    (OSError("no route to host"), "does not answer: OSError: no route to host"),
+    ({"items": []}, "names nothing the event needs"),
+])
+def test_a_readiness_that_was_not_read_ends_the_release_test(tmp_path, monkeypatch, read, says):
+    ports = ReleasePorts(tmp_path, monkeypatch, reads=[read])
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and _steps(report)[-2:] == [("readiness", False), ("clean-up", True)]
+    assert says in lines(report, "readiness")[-1] and ports.vsw.told == []
+
+
 # --- it ends in the middle -----------------------------------------------------------------------------------
 
 def test_a_stop_in_the_middle_of_the_cuts_puts_everything_back(ports, tmp_path):
