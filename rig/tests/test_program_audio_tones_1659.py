@@ -37,13 +37,17 @@ def marker(n, rng, every_s=0.5):
     return out
 
 
-def track(seconds=20.0, level=LEVEL, noise_db=-75.0, seed=3, edit=None, tones=pt.TONES_HZ):
+def track(seconds=20.0, level=LEVEL, noise_db=-75.0, seed=3, edit=None, tones=pt.TONES_HZ, glide=None):
     """The recorded program as the rig gave it on 24.12.2026: cam2's sound card wanders by up to 150 ppm, a limiter
-    takes 10 dB off the tones at each marker; `edit` is applied to that, then the analogue noise."""
+    takes 10 dB off the tones at each marker; `edit` is applied to that, then the analogue noise. GLIDE = (at_s, by_s,
+    within_s): the card's time moves by that much more, evenly."""
     rng = np.random.default_rng(seed)
     n = int(seconds * FS)
     t = np.arange(n) / FS
     t = t + 1e-6 * (3000 * np.sin(2 * np.pi * t / 60) / 6.3 * 3 + 3 * np.sin(2 * np.pi * 9 * t))
+    if glide is not None:
+        at, by, within = glide
+        t = t - by * np.clip((np.arange(n) / FS - at) / within, 0.0, 1.0)
     marks = marker(n, rng)
     since = (np.arange(n) - FS // 4) % (FS // 2) / FS
     limiter = 10 ** (-10 / 20 * np.where(np.arange(n) >= FS // 4, np.exp(-since / .08), 0.0))
@@ -86,21 +90,34 @@ def test_a_hole_fails_and_is_named(samples):
 
 
 @pytest.mark.parametrize("edit", [drop, repeat])
-@pytest.mark.parametrize("samples", [1, 16, 48, 96, 192, 256, 480, 960])
+@pytest.mark.parametrize("samples", [1, 16, 48, 96, 192, 256, 480, 912, 960, 1008])
 def test_a_lost_or_repeated_block_without_silence_fails(edit, samples):
     v = pt.judge(track(edit=edit(8.45, samples)))
     assert v["verdict"] == "FAIL", v
     assert abs(v["events"][0]["at_s"] - 8.45) < 0.03
 
 
-def test_the_round_frequencies_would_hide_a_block_of_96_samples():
-    """Why the pair is 17527 / 18428: 17500 and 18500 repeat together every 96 samples."""
-    n = np.array(sorted({b * k for b in (48, 64, 128) for k in range(1, 1920 // b + 1)})) / FS
+@pytest.mark.parametrize("by_s, within_s", [(3.4e-6, 0.005), (-3.4e-6, 0.005), (4.0e-6, 0.004)])
+def test_a_glide_of_the_sound_cards_time_is_no_lost_sample(by_s, within_s):
+    """28.12.2026, 19:14:07 CET: cam2's sound card moved by a sixth of a sample within 5 ms, and a release test failed for
+    it. Both tones turn by the same angle then; no lost block does that."""
+    v = pt.judge(track(glide=(8.45, by_s, within_s)))
+    assert v["verdict"] == "PASS", v
 
-    def trace(tones):
-        return min(np.sqrt(sum(np.abs(np.exp(2j * np.pi * f * n) - 1) ** 2 for f in tones)))
-    assert trace((17500, 18500)) < 1e-9
-    assert trace(pt.TONES_HZ) > 1.1 * pt.STEP_MIN
+
+def test_no_lost_block_of_a_size_in_use_looks_like_a_glide():
+    """Why the pair is 17527 / 18428: 17500 and 18500 repeat together every 96 samples. A lost block turns the tones apart
+    or both of them far."""
+    n = np.array(sorted({b * k / fs for fs in (48000, 96000) for b in (48, 64, 128) for k in range(1, int(.04 * fs) // b + 1)}
+                        | {k / fs for fs in (48000, 96000) for k in range(1, 49)}))
+
+    def traces(tones):
+        a, b = (np.exp(2j * np.pi * f * n) for f in tones)
+        return np.abs(a * np.conj(b) - 1), np.sqrt(np.abs(a - 1) ** 2 + np.abs(b - 1) ** 2)
+    apart, together = traces((17500, 18500))
+    assert np.any((apart < 1e-9) & (together < 1e-9))
+    apart, together = traces(pt.TONES_HZ)
+    assert np.all((apart > 1.2 * pt.APART_MIN) | (together > 1.1 * pt.STEP_MIN))
 
 
 @pytest.mark.parametrize("edit", [hole(8.257, 960), drop(8.257, 256)])

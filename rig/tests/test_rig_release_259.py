@@ -252,6 +252,17 @@ def test_a_judge_of_the_sound_that_hangs_leaves_the_picture_judged(ports, tmp_pa
     assert "its sound: not judged in 600 s" in lines(report, "decode") and _steps(report)[-2] == ("picture", True)
 
 
+def test_the_recording_starts_when_the_tones_have_come_all_the_way(ports, tmp_path):
+    """Through FOH, the mixer and OBS's delay of the sound a tone takes a second (28.12.2026): a recording that starts with
+    the painter's word has none at its beginning, and that is no hole."""
+    seen = []
+    ports.at = lambda what: seen.append((ports.clock, str(what)))
+    release(ports, tmp_path)
+    asked = next(at for at, what in seen if "> /run/rig-pilot-tones" in what)
+    recorded = next(at for at, what in seen if f"{rr.STREAM_OBS} record" in what)
+    assert recorded - asked >= 3
+
+
 def test_tones_that_do_not_come_fail_the_run_and_the_picture_is_measured_all_the_same(ports, tmp_path):
     (ports.box / "no-tones").touch()
     ports.sound = [track(6.0, level=0.0)] * 2
