@@ -743,6 +743,23 @@ def test_a_clock_lost_in_a_production_pages_by_its_name_again_and_again_while_it
     assert len(known.pages()) == 2
 
 
+def test_two_clocks_lost_are_one_page_that_names_both_and_so_is_the_next_one(known):
+    # airuleset lets one page of a check out in ten minutes: a page of its own for the second would never go.
+    on = {"RIG_ALARM_WATCH_PAGES": "clocks"}
+    lost = [dict(alarm(f"clock:{who}", ago=20 - n), last=f"{who} clock: follower not locked")
+            for n, who in enumerate(("cam2", "cam5", "strih"))]
+    known.serve(open=[lost[1], lost[0]])
+    known.look(**on)
+    assert [text.partition("(")[2].partition(")")[0] for _, text in known.pages()] == ["cam2, cam5"]
+    known.start(lost[2])
+    for _ in range(5):
+        known.look(**on)
+    assert len(known.pages()) == 1, "it waits its ten minutes without a try"
+    known.later(601)
+    known.look(**on)
+    assert [text.partition("(")[2].partition(")")[0] for _, text in known.pages()] == ["cam2, cam5", "cam2, cam5, strih"]
+
+
 def test_a_page_of_another_kind_comes_once_however_long_it_lasts(known):
     known.start(alarm("silent:stream-snv"))
     for _ in range(2):
