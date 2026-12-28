@@ -164,9 +164,16 @@ impl Tracker {
         steps
     }
 
-    /// Ends every open alarm for `reason` and forgets those on their way.
-    pub fn end_all(&mut self, reason: &str, unix: i64) -> Vec<Step> {
-        let keys: Vec<String> = self.held.keys().cloned().collect();
+    /// The production is over: ends every open alarm of it for `reason` and
+    /// forgets those on their way.
+    pub fn end_production(&mut self, reason: &str, unix: i64) -> Vec<Step> {
+        let of_it = |h: &&Held| h.alarm.production == api::Production::On;
+        let keys: Vec<String> = self
+            .held
+            .values()
+            .filter(of_it)
+            .map(|h| h.alarm.key.clone())
+            .collect();
         keys.iter()
             .filter_map(|k| self.end(k, reason.to_owned(), unix))
             .collect()
@@ -179,6 +186,15 @@ impl Tracker {
                 h.wrong_at = None;
             }
             return None;
+        }
+        // On its way since before the production began or ended: that one
+        // waited by other times.
+        if self
+            .held
+            .get(key)
+            .is_some_and(|h| !h.open && h.alarm.production != production)
+        {
+            self.held.remove(key);
         }
         let h = self.held.entry(key.to_owned()).or_insert_with(|| Held {
             alarm: api::Alarm {

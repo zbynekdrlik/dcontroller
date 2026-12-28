@@ -1,8 +1,8 @@
 //! The venue's open alarms in one line on every page (#259 step 5), where
 //! the clock alarm stands: what the box judged during a production
 //! (`GET /api/alarms`), each alarm by its newest words, a link to its
-//! place. Outside a production there is none and the clock alarm shows as
-//! before. Pure: the line from the answer.
+//! place. Outside a production only a clock's is one, after ten minutes;
+//! until then the clock alarm shows as before. Pure: the line from the answer.
 
 use dcontroller_api::{Alarm, Alarms};
 

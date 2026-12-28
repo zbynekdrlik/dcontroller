@@ -1,7 +1,8 @@
 //! The venue's box judges by itself and keeps its alarms (#259 step 5,
 //! design comment 7892129919). A loop of its own takes the readers' live
 //! state every [`EVERY`] (no page open, no request to any machine); while
-//! a production runs ([`production`]) [`judge`] says what is wrong, and
+//! a production runs ([`production`]) [`judge`] says what is wrong, without
+//! one only which clock has lost its lock for ten minutes, and
 //! one tracker ([`track`]) makes of it alarms with a start and an end, a
 //! row each in the history DB ([`store`]). `GET /api/alarms` gives the
 //! open ones and those of the last days; every page shows the open ones.
@@ -252,7 +253,10 @@ impl Judge {
                     judged, "alarms: open from before the start"
                 );
             }
-            let watch = production::Watch::new(!open.is_empty());
+            // A clock's alarm of a time without a production says nothing
+            // of one.
+            let ran = open.iter().any(|a| a.production == api::Production::On);
+            let watch = production::Watch::new(ran);
             self.track = Some((watch, Tracker::restored(open).judged(judged)));
         }
         let Some((mut watch, mut tracker)) = self.track.take() else {
@@ -303,19 +307,21 @@ impl Judge {
         let steps = match production {
             // Not known yet, right after the start: no look.
             None => Vec::new(),
-            // No production, or a service that never said (#259).
-            Some(api::Production::Off | api::Production::Unknown) => {
-                tracker.end_all(PRODUCTION_OVER, unix)
-            }
             Some(p) => {
-                let after = self.after(up);
-                let losses = s.history.losses(unix, &after);
-                let history = losses
-                    .as_ref()
-                    .err()
-                    .cloned()
-                    .or_else(|| self.failing.clone());
-                let losses = self.kept(losses);
+                // Without a production (or with a service that never said,
+                // #259) only the clocks are judged.
+                let on = p == api::Production::On;
+                let (losses, history) = if on {
+                    let losses = s.history.losses(unix, &self.after(up));
+                    let history = losses
+                        .as_ref()
+                        .err()
+                        .cloned()
+                        .or_else(|| self.failing.clone());
+                    (self.kept(losses), history)
+                } else {
+                    (None, None)
+                };
                 let reads = judge::Reads {
                     ran: up,
                     services,
@@ -339,11 +345,22 @@ impl Judge {
                     dante_gone,
                     dante_at: self.dante_at.clone(),
                 };
-                let open: Vec<String> = tracker.open().into_iter().map(|a| a.key).collect();
-                let look = judge::judge(&s.readiness.entries, &reads, &open);
                 let at = At { up, unix };
-                let steps = tracker.look(&look, at, p);
-                self.remember_parts(&look, &tracker, at);
+                let mut steps = if on {
+                    Vec::new()
+                } else {
+                    tracker.end_production(PRODUCTION_OVER, unix)
+                };
+                let open: Vec<String> = tracker.open().into_iter().map(|a| a.key).collect();
+                let look = if on {
+                    judge::judge(&s.readiness.entries, &reads, &open)
+                } else {
+                    judge::clocks_alone(&reads, &open)
+                };
+                steps.extend(tracker.look(&look, at, p));
+                if on {
+                    self.remember_parts(&look, &tracker, at);
+                }
                 steps
             }
         };

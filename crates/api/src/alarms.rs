@@ -1,5 +1,5 @@
-//! The venue's alarms (#259 step 5): what went wrong during a production,
-//! judged by the venue's own box from the readers' live state, each with
+//! The venue's alarms (#259 step 5): what went wrong during a production
+//! (without one: a clock long without its lock), judged by the venue's own box from the readers' live state, each with
 //! its start and its end. `GET /api/alarms` gives them, every page shows
 //! the open ones.
 

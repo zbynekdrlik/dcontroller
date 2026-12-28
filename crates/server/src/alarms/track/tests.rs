@@ -260,7 +260,7 @@ fn the_wall_clock_set_back_moves_no_wait_and_no_end_before_its_start() {
 fn a_production_that_ends_ends_its_open_alarms_and_forgets_the_rest() {
     let mut t = open();
     look(&mut t, 25, &[("x", wrong("x")), ("y", wrong("y"))]);
-    let steps = t.end_all("the production ended", at(30).unix);
+    let steps = t.end_production("the production ended", at(30).unix);
     assert_eq!(ended(&steps), [("x", "the production ended", 30)]);
     assert_eq!(t.open(), []);
     // `y` starts from nothing in the next one.
