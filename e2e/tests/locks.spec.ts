@@ -41,7 +41,7 @@ test("the sound engineer takes a set from a program, no program gets it, and it 
     lease = (await got.json()).lease;
     await expect(row(LOCKS.band)).toHaveAttribute("data-state", "program", { timeout: 15_000 });
     await expect(row(LOCKS.band).getByTestId("lock-who")).toHaveText("zbynekdrlik/dasio");
-    await expect(row(LOCKS.band).getByTestId("lock-times")).toHaveText(/^driver 1\.0\.23 · since \d\d:\d\d, until \d\d:\d\d/);
+    await expect(row(LOCKS.band).getByTestId("lock-times")).toHaveText(/^driver 1\.0\.23 · since (\d+\.\d+\. )?\d\d:\d\d, until (\d+\.\d+\. )?\d\d:\d\d/);
 
     // A dismissed confirm sends nothing.
     page.once("dialog", (d) => void d.dismiss());
@@ -63,10 +63,10 @@ test("the sound engineer takes a set from a program, no program gets it, and it 
 
     // The program leaves; no program gets the engineer's set.
     expect(await (await page.request.post("/api/locks/give", { data: { lease } })).json()).toEqual({ given: true });
-    await expect(row(LOCKS.band).getByTestId("lock-times")).toHaveText(/^since \d\d:\d\d$/, { timeout: 15_000 });
+    await expect(row(LOCKS.band).getByTestId("lock-times")).toHaveText(/^since (\d+\.\d+\. )?\d\d:\d\d$/, { timeout: 15_000 });
     const no = await take(page, [LOCKS.master, LOCKS.band]);
     expect(no.status()).toBe(409);
-    expect((await no.json()).why).toBe("Band Ableton is held by sound engineer: mcontrol");
+    expect((await no.json()).why).toBe("Band Ableton is held by sound engineer: dcontroller");
     const held = await locks(page);
     expect(held.map((l) => l.state)).toEqual(["person", "free"]);
     expect(held[0].holder!.until).toBeNull();
@@ -87,11 +87,11 @@ test("the sound engineer takes a set from a program, no program gets it, and it 
 
     const mine = newEntries(before, await changes(page)).filter((e) => e.kind === "lock");
     expect(mine.map((e) => [e.what, e.rx_label, e.message, e.ok])).toEqual([
-      ["person-back", "Band Ableton", "sound engineer gave it back (mcontrol)", true],
+      ["person-back", "Band Ableton", "sound engineer gave it back (dcontroller)", true],
       ["person-back", "Band Ableton", "not given back: sound engineer has it by now", false],
       ["give", "Master Ableton", "zbynekdrlik/dasio gave it back", true],
       ["give", "Band Ableton", "zbynekdrlik/dasio gave it back", true],
-      ["person", "Band Ableton", "sound engineer works here (mcontrol)", true],
+      ["person", "Band Ableton", "sound engineer works here (dcontroller)", true],
       ["take", "Master Ableton", "zbynekdrlik/dasio for 30 min: driver 1.0.23", true],
       ["take", "Band Ableton", "zbynekdrlik/dasio for 30 min: driver 1.0.23", true],
     ]);

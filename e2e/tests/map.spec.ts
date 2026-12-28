@@ -591,16 +591,17 @@ test("a device is dragged on the map: to a new place, into another place, up and
   const map = page.getByTestId("map");
   const node = (name: string) => map.locator(`[data-testid="map-node"][data-node="${name}"]`);
   const area = (place: string) => map.locator(`[data-testid="map-area"][data-place="${place}"]`);
-  // A box's place on the screen; the schema is drawn again on a change,
-  // so a box may be gone for a moment.
-  const box = async (l: ReturnType<typeof node>) => {
+  // Where something of the map is on the screen; the schema is drawn again on
+  // a change, so it may be gone for a moment: a box, an area, a title.
+  const drawn = async (l: ReturnType<typeof node>) => {
     for (let i = 0; i < 50; i++) {
-      const b = await l.locator("rect").first().boundingBox().catch(() => null);
+      const b = await l.boundingBox().catch(() => null);
       if (b) return b;
       await page.waitForTimeout(100);
     }
-    throw new Error("the box is not on the map");
+    throw new Error("it is not on the map");
   };
+  const box = (l: ReturnType<typeof node>) => drawn(l.locator("rect").first());
   await expect(node(DEVICE)).toBeVisible({ timeout: 40_000 });
   await expect(node(BRIDGE)).toBeVisible({ timeout: 40_000 });
   // Two sources that are not on the network: boxes of the audio view (the
@@ -647,7 +648,7 @@ test("a device is dragged on the map: to a new place, into another place, up and
 
     // Into that place, under the device there.
     await drag(BRIDGE, async () => {
-      const a = (await area("Stage").boundingBox())!;
+      const a = await drawn(area("Stage"));
       const d = await box(node(DEVICE));
       return { x: a.x + a.width / 2, y: d.y + d.height + 30 };
     });
@@ -659,7 +660,7 @@ test("a device is dragged on the map: to a new place, into another place, up and
 
     // Up: above the first one, and the map stands so.
     await drag(BRIDGE, async () => {
-      const a = (await area("Stage").boundingBox())!;
+      const a = await drawn(area("Stage"));
       const d = await box(node(DEVICE));
       return { x: a.x + a.width / 2, y: d.y + 6 };
     });
@@ -679,7 +680,7 @@ test("a device is dragged on the map: to a new place, into another place, up and
     // Set past the page: it reads the places on its 10 s poll.
     await expect(titles).toHaveText(["Stage", "FOH", "no place set"], { timeout: 30_000 });
     const dragPlace = async (name: string, x: () => Promise<number>) => {
-      const h = (await map.locator(`.col-title[data-place="${name}"]`).boundingBox())!;
+      const h = await drawn(map.locator(`.col-title[data-place="${name}"]`));
       await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
       await page.mouse.down();
       await page.mouse.move(h.x + h.width / 2 + 30, h.y + h.height / 2 + 12, { steps: 4 });
@@ -689,13 +690,13 @@ test("a device is dragged on the map: to a new place, into another place, up and
       await page.mouse.move(await x(), h.y + 60, { steps: 8 });
       await page.mouse.up();
     };
-    await dragPlace("FOH", async () => (await area("Stage").boundingBox())!.x + 10);
+    await dragPlace("FOH", async () => (await drawn(area("Stage"))).x + 10);
     await expect(titles).toHaveText(["FOH", "Stage", "no place set"]);
     expect((await page.request.get("/api/places").then((r) => r.json())).names).toEqual(["FOH", "Stage"]);
     // "no place set" has no handle and stays last: FOH dropped at the far
     // right stands before it.
     await expect(map.locator(".col-title:not([data-place])")).toHaveText(["no place set"]);
-    await dragPlace("FOH", async () => (await area("").boundingBox())!.x + 100);
+    await dragPlace("FOH", async () => (await drawn(area(""))).x + 100);
     await expect(titles).toHaveText(["Stage", "FOH", "no place set"]);
     const order = (await page.request.get("/api/changes").then((r) => r.json())).find((e: any) => e.kind === "place" && e.what === "order");
     expect(order).toMatchObject({ ok: true, rx_label: "FOH", name_asked: "FOH last", name_after: "Stage · FOH" });
@@ -709,7 +710,7 @@ test("a device is dragged on the map: to a new place, into another place, up and
     expect(await stored()).toEqual([`${BRIDGE}@Stage`, `${DEVICE}@Stage`]);
 
     // Out: onto "no place set".
-    await drag(DEVICE, async () => middle((await area("").boundingBox())!));
+    await drag(DEVICE, async () => middle(await drawn(area(""))));
     await expect.poll(stored).toEqual([`${BRIDGE}@Stage`]);
     // Each drop is in the changes log.
     const log = await page.request.get("/api/changes").then((r) => r.json());
