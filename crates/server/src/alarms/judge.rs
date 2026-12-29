@@ -235,7 +235,7 @@ fn project(app: Option<&str>) -> String {
 
 const OURS: &str = "dcontroller";
 /// Who can act on what OBS receives, a camera's capture and a clock.
-pub(super) const OBS: &str = "obs";
+const OBS: &str = "obs";
 const CAMERA: &str = "vstack";
 const CLOCK: &str = "dsync";
 
@@ -834,20 +834,14 @@ struct Down {
     still: bool,
 }
 
-/// A program's own service says it is switched off (`off` and `bad` is one
-/// that runs though it is).
-pub(super) fn is_off(s: &svc::Service) -> bool {
-    s.error.is_none() && s.off() && s.health.as_deref() != Some("bad") && secs(s.age_s) <= STUCK
-}
-
 /// OBS on an OBS box whose node answers (#259: the node's port is
 /// camera-box's follower, which answers on while OBS is down, and serves
 /// OBS's own status too): that status (`app: obs`, `service::programs`)
-/// silent, or saying OBS is off ([`is_off`]), or every input of it that
-/// counts frames ([`STILL_INPUTS`] or more) standing still, whatever the
-/// status says: a crash is in it only once OBS's log was silent for 30 s.
-/// Any other trouble it says is said apart and takes nothing
-/// (`obs_trouble`).
+/// silent, or saying OBS is off (`off` and `bad` is one that runs though it
+/// is switched off), or every input of it that counts frames
+/// ([`STILL_INPUTS`] or more) standing still, whatever the status says: a
+/// crash is in it only once OBS's log was silent for 30 s. Any other trouble
+/// it says is said apart and takes nothing (`obs_trouble`).
 fn obs_down(n: &api::VideoNode, app: &str, r: &Reads) -> Option<Down> {
     let program = api::service::programs(Some(&r.video), &r.services)
         .into_iter()
@@ -856,7 +850,9 @@ fn obs_down(n: &api::VideoNode, app: &str, r: &Reads) -> Option<Down> {
     if let Some(s) = program {
         let how = match s.error.as_deref() {
             Some(e) if e != svc::NOT_ASKED => Some("does not answer"),
-            None if is_off(s) => Some("is off"),
+            None if s.off() && s.health.as_deref() != Some("bad") && secs(s.age_s) <= STUCK => {
+                Some("is off")
+            }
             _ => None,
         };
         if let Some(how) = how {

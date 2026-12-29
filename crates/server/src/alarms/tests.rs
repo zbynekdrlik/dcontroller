@@ -226,8 +226,7 @@ fn a_status_that_stops_saying_whether_it_streams_changes_nothing() {
         for gone in [None, Some("null")] {
             let mut v = Venue::planned(&db);
             (v.production, v.streams) = (Some(true), said);
-            // The start gives every reader its time to answer.
-            v.looks(125);
+            v.looks(30);
             assert_eq!(v.answer().production, Some(is), "{said:?}");
             v.streams = gone;
             v.looks(90);
@@ -286,6 +285,11 @@ fn a_check_during_the_start_waits_for_what_obs_says() {
     (v.production, v.obs) = (Some(true), None);
     v.looks(10);
     assert_eq!(v.answer().production, None);
+    let up = |v: &Venue| v.begun + Duration::from_secs((v.unix - UNIX).unsigned_abs());
+    assert!(
+        !v.judge.can_tell_now(&v.s, up(&v), v.unix),
+        "no look in a hurry"
+    );
     v.obs = OFF;
     v.looks(5);
     assert_eq!(v.answer().production, Some(api::Production::Off));

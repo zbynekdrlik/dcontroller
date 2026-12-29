@@ -305,7 +305,7 @@ def test_every_project_the_judge_names_is_one_a_message_can_reach():
     """The alarm's words come from the venue's judge, the receivers from airuleset's links (read 29.12.2026)."""
     judge = (ROOT / "crates" / "server" / "src" / "alarms" / "judge.rs").read_text()
     owners = re.findall(r'=> "([a-z][a-z-]+)",', judge.split("fn project(")[1].split("\n}")[0])
-    said = dict(re.findall(r'^(?:pub\(super\) )?const ([A-Z_]+): &str = "([a-z][a-z-]+)";', judge, re.M))
+    said = dict(re.findall(r'^const ([A-Z_]+): &str = "([a-z][a-z-]+)";', judge, re.M))
     named = {*owners, *(said[who] for who in ("OURS", "OBS", "CAMERA", "CLOCK"))}
     linked = {"airuleset", "mediabox", "dasio", "dstack", "fohmixer", "iemmixer", "intercom", "mikrotik-nlm", "obs",
               "presenter", "restreamer", "shading", "songplayer", "tally", "vstack", "dcontroller"}

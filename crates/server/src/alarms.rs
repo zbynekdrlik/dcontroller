@@ -176,7 +176,7 @@ pub fn start(s: Shared, stop: Arc<AtomicBool>) {
                     // Right after a start: the locks answer nothing until the
                     // production is known, and a program that works under one
                     // stops without an answer (#406).
-                    if judge.can_tell_now(&s) {
+                    if judge.can_tell_now(&s, Instant::now(), unix_now()) {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -245,13 +245,40 @@ impl Judge {
         }
     }
 
-    /// The production is not known yet and its service has answered.
-    fn can_tell_now(&self, s: &Shared) -> bool {
+    /// The production is not known yet and what says it has answered.
+    fn can_tell_now(&self, s: &Shared, now: Instant, unix: i64) -> bool {
+        let services = s.services.snapshot(now);
+        let up = now.saturating_duration_since(self.begun);
         self.production.is_none()
             && self.track.is_some()
-            && (self.cfg.production)
-                .answer(&s.services.snapshot(Instant::now()))
-                .is_some()
+            && self.says(self.stream, s, &services, up, unix).1.is_some()
+    }
+
+    /// What is known of the `stream` now, and what the production's service
+    /// says and how old that is: an event outside the plan is a production
+    /// only while the stream is on the air (`on_air`, #422). What nobody can
+    /// say hides none, but right after the start it is waited for.
+    fn says(
+        &self,
+        mut stream: production::Stream,
+        s: &Shared,
+        services: &[api::service::Service],
+        up: Duration,
+        unix: i64,
+    ) -> (production::Stream, Option<(bool, Duration)>) {
+        let read = &self.cfg.production;
+        let answer = read.answer(services);
+        let event = answer.is_some_and(|(says, _)| says);
+        let obs = read.obs(services);
+        let known = stream.look(read.streams(services), event, obs, up);
+        if !event || read.on_air.is_none() || crate::events::runs(s, unix) {
+            return (stream, answer);
+        }
+        let on_air = match known {
+            None if obs == production::Obs::Silent && up < START => None,
+            known => Some(known.unwrap_or(true)),
+        };
+        (stream, answer.zip(on_air).map(|((_, age), on)| (on, age)))
     }
 
     /// One look at `now` (`unix` by the wall clock): the readers' state
@@ -286,13 +313,8 @@ impl Judge {
         }
         let mut video = readiness::video_now(&s.video);
         video.left_out.clone_from(&self.left_out);
-        let read = &self.cfg.production;
-        let answer = read.answer(&services);
-        let event = answer.is_some_and(|(says, _)| says);
-        let (says, off) = (read.streams(&services), read.obs_off(&services));
-        let streams = self.stream.look(says, event, off, up);
-        let seen = read.on_air.is_none() || streams || crate::events::runs(s, unix);
-        let answer = answer.map(|(says, age)| (says && seen, age));
+        let (stream, answer) = self.says(self.stream, s, &services, up, unix);
+        self.stream = stream;
         let production = watch.look(answer, up);
         if production != self.production {
             let was = self
