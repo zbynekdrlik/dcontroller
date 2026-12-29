@@ -144,7 +144,7 @@ class Rig:
                 w["seen"] -= seconds
                 if v.get("service") and w["start"] == v["service"] + 1:  # a time of the watch's own: after a service
                     w["start"] -= seconds
-            for at in ("service", "away", "back"):
+            for at in ("service", "away", "back", "read"):
                 if v.get(at):
                     v[at] -= seconds
             if v.get("plan"):
@@ -1028,7 +1028,7 @@ def test_a_state_of_another_version_is_read(idle):
     idle.look()
     state = json.loads(idle.state.read_text())
     for v in state.values():
-        for k in ("plan", "service", "serving", "quiet", "away", "back"):
+        for k in ("plan", "service", "serving", "quiet", "away", "back", "read"):
             v.pop(k, None)
         v["trial"], v["of a later version"] = None, 1
         for r in v["records"]:
@@ -1038,6 +1038,19 @@ def test_a_state_of_another_version_is_read(idle):
     idle.start(alarm("clocks", "dstack", ago=5, words="3 clocks lost their lock: a, b, c"))
     r = idle.look()
     assert (r.returncode, r.stderr, idle.receivers()) == (0, "", ["obs"]), "a production found running then is no service"
+
+
+def test_an_alarm_of_a_test_that_is_over_as_a_service_begins_is_finished(idle):
+    a = alarm(ago=60)
+    idle.lease(borrowed())
+    idle.start(a)
+    assert quiet(idle.look(), idle)
+    idle.end(a)
+    idle.plan(running=SERVICE)
+    idle.look()
+    [(to, text)] = idle.told()
+    assert to == "obs" and "OVER ALREADY" in text
+    assert all(r["done"] and not r["trial"] for r in json.loads(idle.state.read_text())["snv"]["records"])
 
 
 def test_what_began_before_the_test_is_told(idle):
@@ -1071,6 +1084,34 @@ def test_a_box_that_was_switched_off_pages_nobody_again(known):
     known.later(520)
     known.look(**on)
     assert len(known.pages()) == 2, "a production runs and the pictures are still lost"
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["restreamer answers late", "it never does"])
+def test_a_box_back_after_a_long_time_is_not_believed_before_it_read_restreamer(known, answers):
+    """It says "a production runs" of the alarm it left open, for as long as nothing tells it better."""
+    on = {"RIG_ALARM_WATCH_PAGES": "lost"}
+    known.start(alarm(ago=60))
+    known.look(**on)
+    known.off()
+    known.look(**on)
+    known.later(3600)
+    known.on()
+    known.serve(unread_s=5)
+    for _ in range(2):
+        known.look(**on)
+        known.later(400)
+    assert len(known.pages()) == 1
+    if answers:
+        known.serve(unread_s=None)
+        known.look(**on)
+        known.later(100)
+        known.look(**on)
+        assert len(known.pages()) == 1, "its no takes a minute to end the production"
+        known.later(100)
+    else:
+        known.later(120)
+    known.look(**on)
+    assert len(known.pages()) == 2, "a production runs, or nobody can tell for a quarter of an hour"
 
 
 def test_a_box_that_did_not_answer_for_a_moment_pages_at_once(known):
