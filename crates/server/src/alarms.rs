@@ -247,11 +247,12 @@ impl Judge {
 
     /// The production is not known yet and what says it has answered.
     fn can_tell_now(&self, s: &Shared, now: Instant, unix: i64) -> bool {
+        if self.production.is_some() || self.track.is_none() {
+            return false;
+        }
         let services = s.services.snapshot(now);
         let up = now.saturating_duration_since(self.begun);
-        self.production.is_none()
-            && self.track.is_some()
-            && self.says(self.stream, s, &services, up, unix).1.is_some()
+        (self.says(self.stream, s, &services, up, unix).1).is_some()
     }
 
     /// What is known of the `stream` now, and what the production's service
@@ -268,14 +269,15 @@ impl Judge {
     ) -> (production::Stream, Option<(bool, Duration)>) {
         let read = &self.cfg.production;
         let answer = read.answer(services);
-        let event = answer.is_some_and(|(says, _)| says);
+        // Until it answered, an event of before the start may still run.
+        let event = answer.is_none_or(|(says, _)| says);
         let obs = read.obs(services);
         let known = stream.look(read.streams(services), event, obs, up);
         if !event || read.on_air.is_none() || crate::events::runs(s, unix) {
             return (stream, answer);
         }
         let on_air = match known {
-            None if obs == production::Obs::Silent && up < START => None,
+            None if obs == production::Obs::Untold && up < START => None,
             known => Some(known.unwrap_or(true)),
         };
         (stream, answer.zip(on_air).map(|((_, age), on)| (on, age)))
@@ -302,6 +304,7 @@ impl Judge {
             // of one.
             let ran = open.iter().any(|a| a.production == api::Production::On);
             let watch = production::Watch::new(ran);
+            self.stream = production::Stream::new(ran);
             self.track = Some((watch, Tracker::restored(open).judged(judged)));
         }
         let Some((mut watch, mut tracker)) = self.track.take() else {

@@ -302,7 +302,10 @@ fn a_production_obs_died_in_goes_on_after_a_restart_of_the_server() {
     v.looks(60);
     assert_eq!(v.open(), [key()]);
     let mut v = Venue::planned(&db);
-    (v.production, v.obs, v.locked) = (Some(true), OFF, false);
+    // restreamer is not the first to answer.
+    (v.obs, v.locked) = (OFF, false);
+    v.looks(10);
+    v.production = Some(true);
     v.looks(120);
     assert_eq!(v.answer().production, Some(api::Production::On));
     assert_eq!(v.open(), [key()]);

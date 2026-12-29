@@ -81,7 +81,7 @@ impl Read {
     /// What OBS's own service (`app: obs`) on its service's machine says.
     pub fn obs(&self, services: &[Service]) -> Obs {
         let Some(of) = self.of(services) else {
-            return Obs::Silent;
+            return Obs::Untold;
         };
         let machine = |s: &Service| s.machine.as_ref().map(|m| m.name.to_ascii_lowercase());
         let there = |s: &&Service| {
@@ -93,10 +93,10 @@ impl Read {
             let age = s.age_s.and_then(|a| u64::try_from(a).ok());
             s.error.is_none() && age.is_some_and(|a| a <= super::judge::STUCK.as_secs())
         };
-        match obs.filter(heard) {
-            None => Obs::Silent,
-            Some(s) if !s.off() && s.health.as_deref() == Some("ok") => Obs::Runs,
-            Some(_) => Obs::NotSeen,
+        match obs.filter(heard).map(|s| (s.off(), s.health.as_deref())) {
+            Some((false, Some("ok"))) => Obs::Runs,
+            Some((true, Some("ok"))) => Obs::Off,
+            _ => Obs::Untold,
         }
     }
 
@@ -116,11 +116,12 @@ impl Read {
 pub enum Obs {
     /// It runs and is well.
     Runs,
-    /// It is switched off, or its service does not say that it is well: a
-    /// warning is all it says of an OBS that somebody closed by hand.
-    NotSeen,
-    /// Its service does not answer, or the venue has none.
-    Silent,
+    /// It is switched off.
+    Off,
+    /// Nobody can tell: its service does not answer, the venue has none, or
+    /// it says a trouble, which is one of an OBS that runs or that somebody
+    /// closed by hand.
+    Untold,
 }
 
 /// Whether the stream is on the air, over the looks so far (#422). Its
@@ -133,6 +134,13 @@ pub struct Stream {
 }
 
 impl Stream {
+    /// After a start; `ran` while alarms of a production before it are open.
+    pub fn new(ran: bool) -> Self {
+        Self {
+            word: ran.then_some((true, Duration::ZERO)),
+        }
+    }
+
     /// What is known of it at `now`: `says` is its service's word, `event`
     /// whether that one's event runs. A "yes" stands to the end of its
     /// event, also when OBS died in it. A "no" is forgotten only while OBS
@@ -147,11 +155,11 @@ impl Stream {
         self.word = match (says, self.word, obs) {
             (Some(on), _, _) => Some((on, now)),
             (None, Some((true, at)), _) if event => Some((true, at)),
-            (None, _, Obs::NotSeen) | (None, Some((false, _)), Obs::Silent) => Some((false, now)),
-            (None, Some((false, at)), Obs::Runs) if now.saturating_sub(at) < SAID_STANDS => {
-                Some((false, at))
+            (None, Some((false, at)), Obs::Runs) => {
+                (now.saturating_sub(at) < SAID_STANDS).then_some((false, at))
             }
-            (None, _, _) => None,
+            (None, Some(_), _) | (None, None, Obs::Off) => Some((false, now)),
+            (None, None, _) => None,
         };
         self.word.map(|(on, _)| on)
     }
@@ -341,11 +349,12 @@ mod tests {
         for (id, name) in [("stream.lan:8899", "x"), ("10.0.0.24:8899", "STREAM-SNV")] {
             for (state, health, is) in [
                 ("on", "ok", Obs::Runs),
-                ("off", "ok", Obs::NotSeen),
-                // Closed by hand; it failed; it runs though it is off.
-                ("on", "warn", Obs::NotSeen),
-                ("on", "bad", Obs::NotSeen),
-                ("off", "bad", Obs::NotSeen),
+                ("off", "ok", Obs::Off),
+                // An input stands, or OBS was closed by hand; it failed; it
+                // runs though it is off.
+                ("on", "warn", Obs::Untold),
+                ("on", "bad", Obs::Untold),
+                ("off", "bad", Obs::Untold),
             ] {
                 assert_eq!(says(service(id, "obs", name, state, health)), is, "{id}");
             }
@@ -353,35 +362,44 @@ mod tests {
         let runs = service("stream.lan:8899", "obs", "stream-snv", "on", "ok");
         let mut gone = runs.clone();
         gone.error = Some("timed out".into());
-        assert_eq!(says(gone), Obs::Silent);
+        assert_eq!(says(gone), Obs::Untold);
         let mut old = runs.clone();
         old.age_s = Some(181);
-        assert_eq!(says(old), Obs::Silent);
+        assert_eq!(says(old), Obs::Untold);
         let other = service("stream.lan:8896", "vcapture", "stream-snv", "on", "ok");
-        assert_eq!(says(other), Obs::Silent);
-        assert_eq!(read.obs(&[runs]), Obs::Silent, "without its own service");
+        assert_eq!(says(other), Obs::Untold);
+        assert_eq!(read.obs(&[runs]), Obs::Untold, "without its own service");
     }
 
     #[test]
     fn a_word_that_is_not_given_any_more_stands_as_long_as_it_can_be_true() {
-        use Obs::{NotSeen, Runs, Silent};
+        use Obs::{Off, Runs, Untold};
         let mut st = Stream::default();
         assert_eq!(st.look(None, true, Runs, s(5)), None, "never said");
-        assert_eq!(st.look(None, true, Silent, s(6)), None);
-        assert_eq!(st.look(None, true, NotSeen, s(10)), Some(false));
+        assert_eq!(st.look(None, true, Untold, s(6)), None);
+        assert_eq!(st.look(None, true, Off, s(10)), Some(false));
         assert_eq!(st.look(Some(false), true, Runs, s(15)), Some(false));
         assert_eq!(st.look(None, true, Runs, s(134)), Some(false));
         assert_eq!(st.look(None, true, Runs, s(135)), None);
-        // One read of OBS's service that failed brings no old "no" back.
-        assert_eq!(st.look(None, true, Silent, s(140)), None);
+        // A trouble of OBS's, or one failed read, brings no old "no" back.
+        assert_eq!(st.look(None, true, Untold, s(140)), None);
         assert_eq!(st.look(Some(false), true, Runs, s(145)), Some(false));
-        assert_eq!(st.look(None, true, Silent, s(4000)), Some(false));
+        assert_eq!(st.look(None, true, Untold, s(4000)), Some(false));
         assert_eq!(st.look(None, true, Runs, s(4119)), Some(false));
         assert_eq!(st.look(None, true, Runs, s(4120)), None);
         assert_eq!(st.look(Some(true), true, Runs, s(4125)), Some(true));
-        assert_eq!(st.look(None, true, NotSeen, s(8000)), Some(true), "in it");
-        assert_eq!(st.look(None, false, NotSeen, s(8005)), Some(false), "over");
-        assert_eq!(st.look(None, true, NotSeen, s(8010)), Some(false));
+        assert_eq!(st.look(None, true, Off, s(8000)), Some(true), "in it");
+        for obs in [Runs, Off, Untold] {
+            let mut st = st;
+            assert_eq!(st.look(None, false, obs, s(8005)), Some(false), "over");
+            assert_eq!(st.look(None, true, obs, s(8010)), Some(false));
+        }
+        assert_eq!(
+            Stream::new(true).look(None, true, Off, s(5)),
+            Some(true),
+            "alarms of it were open when the server stopped"
+        );
+        assert_eq!(Stream::new(false).look(None, true, Runs, s(5)), None);
     }
 
     #[test]
