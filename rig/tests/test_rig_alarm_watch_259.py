@@ -1099,7 +1099,7 @@ def test_a_box_back_after_a_long_time_is_not_believed_before_it_read_restreamer(
     known.serve(unread_s=5)
     for _ in range(2):
         known.look(**on)
-        known.later(400)
+        known.later(300)
     assert len(known.pages()) == 1
     if answers:
         known.serve(unread_s=None)
@@ -1109,7 +1109,7 @@ def test_a_box_back_after_a_long_time_is_not_believed_before_it_read_restreamer(
         assert len(known.pages()) == 1, "its no takes a minute to end the production"
         known.later(100)
     else:
-        known.later(120)
+        known.later(320)
     known.look(**on)
     assert len(known.pages()) == 2, "a production runs, or nobody can tell for a quarter of an hour"
 
