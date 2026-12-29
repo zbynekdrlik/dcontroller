@@ -103,15 +103,19 @@ impl Read {
             Some("ok") if heard(&s) => Obs::Runs,
             _ => Obs::Untold,
         });
-        // Its `state` is its own word, whatever its trouble. One that does
-        // not answer has none: it may have ended long ago, and an "off" of
-        // OBS's ends no production that runs.
-        let streamer = of(mcontrol_api::STREAMER)
-            .filter(heard)
-            .map(|s| if s.off() { Obs::Off } else { Obs::Runs });
+        // Its `state` is its own word, whatever its trouble. One that fell
+        // silent while on may have crashed in a service; one that did so
+        // long ago, or before mcontrol started, has no word.
+        let streamer = of(mcontrol_api::STREAMER).and_then(|s| {
+            if heard(&s) {
+                return Some(if s.off() { Obs::Off } else { Obs::Runs });
+            }
+            let lately = s.age_s.is_some_and(|a| a <= SERVICE_S);
+            (s.state.as_deref() == Some("on") && lately).then_some(Obs::Untold)
+        });
         match (obs, streamer) {
             (Some(Obs::Runs), _) | (_, Some(Obs::Runs)) => Obs::Runs,
-            (Some(Obs::Off), _) | (None, Some(Obs::Off)) => Obs::Off,
+            (Some(Obs::Off), None | Some(Obs::Off)) | (None, Some(Obs::Off)) => Obs::Off,
             _ => Obs::Untold,
         }
     }
@@ -126,6 +130,9 @@ impl Read {
         Some((readiness::same(says, runs), age))
     }
 }
+
+/// Longer than any service is on the air.
+const SERVICE_S: i64 = 6 * 3600;
 
 /// OBS, or streamer in its place, on the stream's PC, as its own service
 /// says it.
@@ -425,12 +432,23 @@ mod tests {
         ] {
             assert_eq!(says(obs, streamer), is, "{obs:?} {streamer:?}");
         }
-        // A streamer that ended long ago has no word, with OBS or alone.
+        // A streamer that fell silent while on may have crashed in a service;
+        // one that did so long ago, or was off, or is known only from before
+        // the server's start, has no word, with OBS or alone.
         let mut gone = on_pc("8785", "streamer", on);
         gone.error = Some("refused".into());
+        let mut lately = gone.clone();
+        lately.age_s = Some(SERVICE_S);
+        gone.age_s = Some(SERVICE_S + 1);
+        let (mut was_off, mut seen) = (lately.clone(), lately.clone());
+        was_off.state = Some("off".into());
+        seen.state = None;
         let own = on_pc("8910", "restreamer", on);
         let with = |others: &[Service]| read.obs(&[std::slice::from_ref(&own), others].concat());
-        assert_eq!(with(&[on_pc("8899", "obs", off), gone.clone()]), Obs::Off);
+        assert_eq!(with(&[on_pc("8899", "obs", off), lately]), Obs::Untold);
+        for s in [gone.clone(), was_off, seen] {
+            assert_eq!(with(&[on_pc("8899", "obs", off), s]), Obs::Off);
+        }
         assert_eq!(with(&[gone]), Obs::Untold);
         assert_eq!(with(&[on_pc("8785", "streamer", off)]), Obs::Off);
     }

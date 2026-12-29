@@ -980,6 +980,7 @@ fn run(
     // Each strih's OBS beside a vswitcher that is on: its run and the
     // pictures of the cameras it had got at the round before (#329).
     let mut obs_pictures: HashMap<String, vswitcher::Pictures> = HashMap::new();
+    let mut streamer_pictures: HashMap<String, vswitcher::Pictures> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         // An unread list is asked again on the next round, not a minute on.
         let unread = latest
@@ -1067,8 +1068,18 @@ fn run(
                 grew
             };
             let cuts = vswitcher::on(l, &known, held(api::VSWITCHER), || obs_gets(&cameras));
+            // The same of streamer, asked only while OBS gets none.
+            let was = streamer_pictures.remove(&l.name);
+            let gets = |s: &api::service::Service| {
+                let b = ask(&agent, &streamer::url(s)).ok()?;
+                let now = vswitcher::pictures(&streamer::read(&b, &l.name).ok()?, &names);
+                let grew = was.as_ref().and_then(|w| now.grew(w));
+                streamer_pictures.insert(l.name.clone(), now);
+                grew
+            };
             let instead = cuts.map(|s| (api::VSWITCHER, s)).or_else(|| {
-                streamer::on(l, &known, held(api::STREAMER), || obs_gets(&names))
+                let obs_gets = || obs_gets(&names);
+                streamer::on(l, &known, held(api::STREAMER), obs_gets, gets)
                     .map(|s| (api::STREAMER, s))
             });
             let read = match instead {
@@ -1078,7 +1089,7 @@ fn run(
                     vswitcher::read(&b, &quality, &l.name, s, &cameras, t)
                 }),
                 Some((_, s)) => {
-                    ask(&agent, &streamer::url(s)).and_then(|b| streamer::read(&b, &l.name, s))
+                    ask(&agent, &streamer::url(s)).and_then(|b| streamer::read(&b, &l.name))
                 }
                 None => ask(&agent, &l.url).and_then(|b| parse_node(&b)),
             };

@@ -18,21 +18,28 @@ const INPUTS: &str = "/api/v1/inputs";
 /// The strih's program by the name it has on every stream PC.
 const PROGRAM: &str = "PGM";
 
-/// The streamer that has the PC of `node`, by vswitcher's rule: with OBS on
-/// beside it, the one the strih's program comes to. An OBS that said `on`
-/// and answers no more gives no PC away: streamer may only be tried there,
-/// and OBS's silence would not be said.
+/// The streamer that has the PC of `node`. With OBS on beside it, the one
+/// the strih's program comes to (`obs_gets`, `gets`: whether the pictures of
+/// it grow, `None` while not known); while it comes to neither, the strih
+/// may be starting again, and the PC stays whose it was. An OBS that said
+/// `on` and answers no more gives no PC away: streamer may only be tried
+/// there, and OBS's silence would not be said.
 pub fn on<'a>(
     node: &Listed,
     services: &'a [Service],
     held: bool,
     obs_gets: impl FnOnce() -> Option<bool>,
+    gets: impl FnOnce(&Service) -> Option<bool>,
 ) -> Option<&'a Service> {
+    let s = vswitcher::says_on(node, services, api::STREAMER)?;
     let obs = vswitcher::says_on(node, services, api::OBS);
     if !held && obs.is_some_and(|o| o.error.is_some()) {
         return None;
     }
-    vswitcher::on_there(node, services, api::STREAMER, held, obs_gets)
+    vswitcher::on_there(node, services, api::STREAMER, held, || match obs_gets()? {
+        true => Some(true),
+        false => gets(s).filter(|grew| *grew).map(|_| false),
+    })
 }
 
 /// Where it says what arrives.
@@ -48,8 +55,8 @@ struct Inputs {
     picture: Option<vswitcher::Camera>,
 }
 
-/// The read of `node` from what the streamer `s` says arrives.
-pub fn read(body: &str, node: &str, s: &Service) -> Result<NodeRead, String> {
+/// The read of `node` from what its streamer says arrives.
+pub fn read(body: &str, node: &str) -> Result<NodeRead, String> {
     let said: Inputs =
         serde_json::from_str(body).map_err(|e| format!("what arrives is not read: {e}"))?;
     let connections = said.picture.map(|p| {
@@ -61,12 +68,9 @@ pub fn read(body: &str, node: &str, s: &Service) -> Result<NodeRead, String> {
         }
     });
     Ok(NodeRead {
-        // Losses are told apart by the run: the engine's own begins anew.
-        run_id: format!(
-            "{} {}",
-            s.run_id.as_deref().unwrap_or_default(),
-            said.since_ms
-        ),
+        // Its engine starts again under the same `run_id`, and losses and
+        // starts are told apart by the run.
+        run_id: said.since_ms.to_string(),
         connections: connections.into_iter().collect(),
         ..NodeRead::default()
     })
@@ -104,7 +108,8 @@ mod tests {
     fn a_stream_pc_is_streamers_while_it_is_on_and_no_obs_there_is() {
         let pc = listed("stream-a", "obs");
         let on_with = |services: &[Service], held| {
-            on(&pc, services, held, || panic!("no OBS is on")).is_some()
+            let none = || panic!("no OBS is on");
+            on(&pc, services, held, none, |_| none()).is_some()
         };
         let s = |state| service("streamer", state, None);
         assert!(on_with(&[s("on")], false));
@@ -118,7 +123,7 @@ mod tests {
         // Its silence is said of a PC it had; it takes none by it.
         let silent = service("streamer", "on", Some("timed out"));
         assert!(on_with(std::slice::from_ref(&silent), true) && !on_with(&[silent], false));
-        let of = |l: &Listed| on(l, &[s("on")], false, || panic!("no OBS is on")).is_some();
+        let of = |l: &Listed| on(l, &[s("on")], false, || None, |_| None).is_some();
         assert!(!of(&listed("strih-a", "obs")) && !of(&listed("stream-a", "cambox")));
     }
 
@@ -126,20 +131,25 @@ mod tests {
     fn with_both_on_the_stream_pc_is_the_ones_the_strihs_program_comes_to() {
         let both = [service("obs", "on", None), service("streamer", "on", None)];
         for held in [false, true] {
-            let at = |gets| on(&listed("stream-a", "obs"), &both, held, || gets).is_some();
-            // Tried beside an OBS that works; an OBS that crashed says `on` on.
-            assert!(!at(Some(true)) && at(Some(false)));
-            assert_eq!(at(None), held);
+            let at = |obs: Option<bool>, own: Option<bool>| {
+                on(&listed("stream-a", "obs"), &both, held, || obs, |_| own).is_some()
+            };
+            // Tried beside an OBS that works.
+            assert!(!at(Some(true), Some(true)));
+            // OBS crashed, and says `on` on.
+            assert!(at(Some(false), Some(true)));
+            // The strih starts again: its program comes to neither.
+            assert_eq!(at(Some(false), Some(false)), held);
+            assert_eq!(at(Some(false), None), held);
+            assert_eq!(at(None, Some(true)), held);
         }
     }
 
     #[test]
     fn the_strihs_program_has_the_line_it_has_with_obs() {
-        let s = service("streamer", "on", None);
         let body = include_str!("../../../../e2e/fixtures/streamer/inputs.json");
-        let r = read(body, "stream-a", &s).unwrap();
-        // Its engine started again: the service's run is the same.
-        assert_eq!(r.run_id, "r1 1798555034394");
+        let r = read(body, "stream-a").unwrap();
+        assert_eq!(r.run_id, "1798555034394");
         let [l] = &r.connections[..] else {
             panic!("{:?}", r.connections)
         };
@@ -163,8 +173,7 @@ mod tests {
 
     #[test]
     fn what_nobody_counts_has_no_line_and_a_loss_not_said_is_no_clean_one() {
-        let s = service("streamer", "on", None);
-        let at = |body: &str| read(body, "stream-a", &s);
+        let at = |body: &str| read(body, "stream-a");
         assert_eq!(at(r#"{"sinceMs": 1}"#).unwrap().connections.len(), 0);
         let r = at(
             r#"{"sinceMs": 1, "picture": {"from": "strih-a", "way": "jpeg-xs",
