@@ -504,6 +504,9 @@ fn Confirm(id: String, fields: Vec<Field>) -> impl IntoView {
     move || {
         c.ask.get().map(|list| {
             let busy = c.busy.get();
+            let none = list.is_empty().then(|| {
+                view! { <li data-testid="svc-change">"no field changed, all are sent again"</li> }
+            });
             let rows = fields.with_value(|f| {
                 list.iter()
                     .map(|ch| {
@@ -520,7 +523,7 @@ fn Confirm(id: String, fields: Vec<Field>) -> impl IntoView {
                 <div class="modal-back">
                     <div class="modal" role="dialog" data-testid="svc-confirm">
                         <p>{format!("Save to {}:", id.get_value())}</p>
-                        <ul class="svc-changes">{rows}</ul>
+                        <ul class="svc-changes">{none}{rows}</ul>
                         <div class="buttons">
                             <button data-testid="svc-confirm-cancel" disabled=busy
                                 on:click=move |_| c.ask.set(None)>"Cancel"</button>
@@ -547,12 +550,21 @@ pub fn settings_shown(
     !(known_none || read_none)
 }
 
+/// Whether settings nobody changed are sent too (#434): while the service
+/// says a trouble, since one of a damaged file goes only with a save.
+pub fn resent(s: Option<&svc::Service>) -> bool {
+    s.is_some_and(|s| {
+        s.error.is_none() && (!s.problems.is_empty() || s.health.as_deref() != Some("ok"))
+    })
+}
+
 /// The settings part: the form, Save and Read again (the actions of a
 /// service's panel on the Map, #213); nothing for a service that serves no
 /// settings (#202).
 #[component]
 pub fn Settings(id: String) -> impl IntoView {
     let c = expect_context::<SvcCtl>();
+    let m = expect_context::<MapCtl>();
     let shown = {
         let id = id.clone();
         let key = id.to_ascii_lowercase();
@@ -586,7 +598,13 @@ pub fn Settings(id: String) -> impl IntoView {
         });
         let Some(before) = before else { return };
         let list = c.draft.with_untracked(|d| svc::diff(&before, d));
-        if list.is_empty() {
+        let again = m.services.with_untracked(|s| {
+            let all = s.as_ref().and_then(|r| r.as_ref().ok());
+            id.with_value(|id| {
+                resent(all.and_then(|a| a.iter().find(|x| x.id.eq_ignore_ascii_case(id))))
+            })
+        });
+        if list.is_empty() && !again {
             c.note.set(Some((true, "nothing changed".to_owned())));
         } else {
             c.note.set(None);

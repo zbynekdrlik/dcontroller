@@ -1,0 +1,29 @@
+{
+    "sinceMs": 1798555034394,
+    "picture": {
+        "from": "strih-sim",
+        "way": "jpeg-xs",
+        "signal": "ok",
+        "received": 7849,
+        "damaged": 0,
+        "lost": 346,
+        "shown": 7849,
+        "repeated": 346,
+        "dropped": 0,
+        "offClock": 0,
+        "latencyMs": 910,
+        "resendHoldMs": 893,
+        "asked": 0,
+        "askedSlices": 0,
+        "recovered": 0,
+        "tooLate": 0
+    },
+    "sound": {
+        "signal": "ok",
+        "delayMs": 147,
+        "packets": 819470,
+        "lost": 480,
+        "gaps": 0,
+        "underruns": 0
+    }
+}

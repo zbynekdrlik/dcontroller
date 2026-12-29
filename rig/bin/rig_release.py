@@ -54,6 +54,7 @@ sys.path.insert(0, str(HERE))
 import rig_links_check  # noqa: E402
 import rig_test as rt  # noqa: E402
 import rig_test_store as store  # noqa: E402
+import streamer  # noqa: E402
 import vswitcher  # noqa: E402
 from release import box, broadcast, cuts, decode, judge, painter, stream_obs, tones  # noqa: E402
 
@@ -215,6 +216,9 @@ class RigRelease(rt.RigTest):
         ok, lines = judge.versions(snap, self.boxes["cameras"], app)
         if app != vswitcher.APP:
             no = f"FAIL: strih: {vswitcher.APP} does not say that it cuts there; this test cuts and records with it"
+            self.need(rt.Step("versions", False, lines + [no]), error=True)
+        if rig_links_check.cuts(snap["stream"]) == streamer.APP:
+            no = "FAIL: stream: streamer has it, which draws no marker for this test yet (zbynekdrlik/streamer#13)"
             self.need(rt.Step("versions", False, lines + [no]), error=True)
         self._go_on(rt.Step("versions", ok, lines))
 

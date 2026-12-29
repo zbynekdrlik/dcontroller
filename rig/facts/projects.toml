@@ -16,6 +16,7 @@ rig = [
     "shading",
     "smixer",
     "songplayer",
+    "streamer",
     "tally",
     "vstack",
     "vswitcher",
@@ -41,6 +42,7 @@ presenter = "presenter"
 restreamer = "restreamer"
 smixer = "smixer"
 songplayer = "songplayer"
+streamer = "streamer"
 strih-tally = "tally"
 vcapture = "vstack"
 vdisplay = "vstack"

@@ -110,6 +110,8 @@ class Venue:
 
     def get(self, url, quiet=False):
         host, rest = url.removeprefix("http://").split(":", 1)
+        if host == "127.0.0.1":  # the stream PC's streamer (conftest.py)
+            return rlc_get(url, quiet)
         port, again = rest.split("/")[0], self.asked.get(url, 0)
         self.asked[url] = again + 1
         n = None if host in self.sides else int(host.rsplit(".", 1)[1]) - 60

@@ -50,7 +50,8 @@ The steps of a check, every one run whatever the others say (rig_check.py judges
                   burned in are no faults, a stream PC in use (as above) is the first one
   prepare         the helper bundle, the venue's box facts, Python's websocket
   readiness       as the test reads it
-  (a strih that vswitcher cuts, #329, is read from vswitcher, :8780, in the place of its OBS in every step)
+  (a strih that vswitcher cuts, #329, is read from vswitcher, :8780, in the place of its OBS in every step; a stream PC
+  that streamer has, #434, from streamer, :8785, whose TEST is the test scene)
   versions        every app against its pin: mediabox main's read live, else the helper bundle's (the report says
                   which; the test's grade has the same rule, rig_links_check.pins)
   cameras         each camera's input: the format rig/facts/venues.toml declares, pictures counting, not black
@@ -110,6 +111,7 @@ import obs_scene  # noqa: E402
 import rig_check  # noqa: E402
 import rig_http  # noqa: E402
 import rig_links_check  # noqa: E402
+import streamer  # noqa: E402
 import vswitcher  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
@@ -349,7 +351,7 @@ STOP, READ, LEASE_LOST = "--stop", "--until-off", "lease lost"
 def obs_lines(found: dict, how: str) -> tuple:
     """-> (ok, lines) of obs_outputs.py's answer in the clean-up, checked HOW (STOP, READ or LEASE_LOST): what was
     on, what was done, what is still on or not read again (a FAIL line each)."""
-    lines, after = [], found["after"]
+    lines, after, name_of = [], found["after"], streamer.called(found.get("app"))
     for out, key in obs_outputs.OUTPUTS:
         name, was, now = _OBS_NAMES[key], found["before"][key], None if after is None else after[key]
         off = "" if out not in found["off_after"] else f"off after {found['off_after'][out]:g} s"
@@ -369,14 +371,14 @@ def obs_lines(found: dict, how: str) -> tuple:
             said = f"{name} was still on: Stop{out} failed: {found['stop_failed'][out]}" + (f"; {off}" if off else "")
         else:
             said = f"{name} was still on: not stopped"
-        lines.append(f"{OBS_NAME}: {said}" if now is False else f"FAIL: {OBS_NAME}: {said}")
+        lines.append(f"{name_of}: {said}" if now is False else f"FAIL: {name_of}: {said}")
     if after is None:
         again = "after the stop" if how == STOP else "again"
-        return False, lines + [f"FAIL: {OBS_NAME} could not be read {again} ({found['error']}): the stream and the "
+        return False, lines + [f"FAIL: {name_of} could not be read {again} ({found['error']}): the stream and the "
                                "recording may still be on"]
     if _on(after):
         return False, lines
-    return True, lines + [f"{OBS_NAME}: stream and record off"]
+    return True, lines + [f"{name_of}: stream and record off"]
 
 
 def box_facts(scripts: Path, venue: str) -> dict:
@@ -755,6 +757,9 @@ class RigTest:
         # interrupted, timed out or killed, or a stop of its `finally` failed); False once it ended by itself with
         # every stop done, then an output on is somebody else's and the clean-up only reads
         self.obs_was_off, self.grade_refused, self.grade_left_on = False, False, True
+        # the stream PC's program by the newest read of its outputs before its scene was taken: the test drives and
+        # stops that one alone, whatever takes the PC over since
+        self.stream_app = "obs"
         self.scene_state = ""  # obs_scene.py's file, named before its take runs: what was on program before the test
         self.scene_left = []   # what the take said when it changed nothing (no file): the clean-up says it
         self.is_back = None    # what put_back() found, once it ran
@@ -979,9 +984,14 @@ class RigTest:
                         unready=("the load",)), False
         return Step("load", False, self._left_out() + _tail(r.out + r.err) + ["the event load is not running"]), False
 
+    @property
+    def obs_name(self) -> str:
+        return streamer.called(self.stream_app)
+
     def _obs_run(self, flag: str | None, abort: threading.Event | None = None) -> Result:
-        """obs_outputs.py: FLAG None reads once, STOP stops what is on, READ reads until off."""
-        cmd = [sys.executable, str(OBS_OUTPUTS), "--venue", self.venue] + ([flag] if flag else [])
+        """obs_outputs.py: FLAG None reads once, whichever program is there; STOP stops what is on, READ reads until off,
+        both of the program the test drives."""
+        cmd = [sys.executable, str(OBS_OUTPUTS), "--venue", self.venue] + (["--of", self.stream_app, flag] if flag else [])
         return self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), OBS_TIMEOUT_S, abort=abort)
 
     def _event_live(self) -> tuple:
@@ -994,22 +1004,26 @@ class RigTest:
     NO_ANSWER = f"no answer in {OBS_TIMEOUT_S} s"
 
     def _outputs_on(self) -> tuple:
-        """-> (the stream PC's outputs that are on, []), or (None = OBS not read, why in lines)."""
+        """-> (the stream PC's outputs that are on, [], the program they were read of), or (None = not read, why in lines,
+        the program)."""
         try:
             r = self._obs_run(None, abort=self.abort)
         except subprocess.TimeoutExpired:
-            return None, [self.NO_ANSWER]
+            return None, [self.NO_ANSWER], self.obs_name
         found = obs_outputs.parse(r.out) if r.rc in (0, 1) else None
         if found is None or found["after"] is None:
-            return None, [f"rc {r.rc}"] + _tail(r.out + r.err)
-        return _on(found["before"]), []
+            return None, [f"rc {r.rc}"] + _tail(r.out + r.err), self.obs_name
+        app = found.get("app", "obs")
+        if not self.scene_state:
+            self.stream_app = app
+        return _on(found["before"]), [], streamer.called(app)
 
     def _stream_pc_busy(self) -> list:
         """Everything that says the stream PC may serve an event, in words: an output of its OBS on, an event live, any
         of it not read. [] = free."""
-        on, why = self._outputs_on()
-        busy = [f"{OBS_NAME}: not read ({' / '.join(why[:1] + why[-1:] if len(why) > 1 else why)})"] if on is None else \
-            [f"{OBS_NAME}: {obs_scene.are_on(on)}"] if on else []
+        on, why, who = self._outputs_on()
+        busy = [f"{who}: not read ({' / '.join(why[:1] + why[-1:] if len(why) > 1 else why)})"] if on is None else \
+            [f"{who}: {obs_scene.are_on(on)}"] if on else []
         return busy + rig_http.event_busy(*self._event_live())
 
     def _stream_pc_free(self, step: str, what: str = "") -> tuple:
@@ -1021,13 +1035,13 @@ class RigTest:
         the program's sound."""
         what = what or step
         no = f"the {what} did not start"
-        on, unread = self._outputs_on()
+        on, unread, who = self._outputs_on()
         if on is None:
             said = f"did not answer before the {what} in {OBS_TIMEOUT_S} s" if unread == [self.NO_ANSWER] else \
                 f"could not be read before the {what} ({unread[0]})"
-            return Step(step, False, [f"{OBS_NAME} {said}: {no}"] + unread[1:]), []
+            return Step(step, False, [f"{who} {said}: {no}"] + unread[1:]), []
         if on:
-            return Step(step, False, [f"{OBS_NAME}: {' and '.join(on)} {'is' if len(on) == 1 else 'are'} already on: "
+            return Step(step, False, [f"{who}: {' and '.join(on)} {'is' if len(on) == 1 else 'are'} already on: "
                                       f"{no} and nothing is stopped (an event may be live)"]), []
         live, why = self._event_live()
         if live is True:
@@ -1035,13 +1049,14 @@ class RigTest:
         if live is False:
             return None, []
         unsaid = f"{RESTREAMER} does not say whether an event is live ({why})"
-        if self.boxes["dev_scene"] != "clip":
+        # streamer's TEST may be the strih's program, whatever the box facts say of OBS's scene
+        if self.boxes["dev_scene"] != "clip" or self.stream_app == streamer.APP:
             return Step(step, False, [f"{unsaid} and the test scene carries the program's sound: {no}"]), []
         return None, [f"note: {unsaid}; the test scene carries no sound of the program"]
 
     def _scene_run(self, do: str, abort: threading.Event | None = None) -> Result:
         """obs_scene.py: DO `take` (the test scene on program, the one found kept in its file) or `restore`."""
-        cmd = [sys.executable, str(OBS_SCENE), do, "--venue", self.venue, "--state", self.scene_state]
+        cmd = [sys.executable, str(OBS_SCENE), do, "--venue", self.venue, "--state", self.scene_state, "--of", self.stream_app]
         return self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), SCENE_TIMEOUT_S, abort=abort)
 
     def _take_scene(self, step: str = "grade") -> tuple:
@@ -1052,11 +1067,11 @@ class RigTest:
         try:
             r = self._scene_run("take", abort=self.abort)
         except subprocess.TimeoutExpired:
-            return [], Step(step, False, [f"{OBS_NAME}: the test scene was not on program in {SCENE_TIMEOUT_S} s: {no}"])
+            return [], Step(step, False, [f"{self.obs_name}: the test scene was not on program in {SCENE_TIMEOUT_S} s: {no}"])
         if r.rc != 0:
-            return [], Step(step, False, [f"{OBS_NAME}: the test scene is not on program (rc {r.rc}): {no}"]
+            return [], Step(step, False, [f"{self.obs_name}: the test scene is not on program (rc {r.rc}): {no}"]
                             + _tail(r.out + r.err))
-        said = [f"{OBS_NAME}: {ln}" for ln in _tail(r.out)]
+        said = [f"{self.obs_name}: {ln}" for ln in _tail(r.out)]
         if not os.path.exists(self.scene_state):  # the test scene was on already
             self.scene_left = said
             return [], None
@@ -1071,18 +1086,18 @@ class RigTest:
             return True, self.scene_left
         before = f"'{was['program']}' was on program before the test"
         if self.abort.is_set():
-            return False, [f"FAIL: {OBS_NAME}: the scene is not put back: the lease is no longer this run's; {before}"]
+            return False, [f"FAIL: {self.obs_name}: the scene is not put back: the lease is no longer this run's; {before}"]
         try:
             r = self._scene_run("restore", abort=self.abort)
         except LeaseLost:
-            return False, [f"FAIL: {OBS_NAME}: the lease was lost while the scene was put back: check it; {before}"]
+            return False, [f"FAIL: {self.obs_name}: the lease was lost while the scene was put back: check it; {before}"]
         except subprocess.TimeoutExpired:
-            return False, [f"FAIL: {OBS_NAME}: the scene was not put back in {SCENE_TIMEOUT_S} s: {before}"]
+            return False, [f"FAIL: {self.obs_name}: the scene was not put back in {SCENE_TIMEOUT_S} s: {before}"]
         if r.rc == 0:
-            return True, [f"{OBS_NAME}: {ln}" for ln in _tail(r.out)]
+            return True, [f"{self.obs_name}: {ln}" for ln in _tail(r.out)]
         if r.rc == 1 and r.out.strip():
-            return False, [f"FAIL: {OBS_NAME}: {ln}" for ln in _tail(r.out)]
-        return False, [f"FAIL: {OBS_NAME}: the scene could not be put back (rc {r.rc}): {before}"] + _tail(r.out + r.err)
+            return False, [f"FAIL: {self.obs_name}: {ln}" for ln in _tail(r.out)]
+        return False, [f"FAIL: {self.obs_name}: the scene could not be put back (rc {r.rc}): {before}"] + _tail(r.out + r.err)
 
     def grade(self) -> tuple:
         """-> (Step, error): error = the stream PC in use before it, the test scene not on program, the grade refused
@@ -1098,7 +1113,7 @@ class RigTest:
         self.obs_was_off = True  # from here on the clean-up checks OBS; grade_left_on until the grade ends by itself
         result = os.path.join(self.work, "links-check.json")
         cmd = [sys.executable, str(LINKS_CHECK), "--venue", self.venue, "--minutes", str(self.minutes), "--drive",
-               "--out", result] + (["--intercom-off", self.test_camera] if self.test_camera else [])
+               "--out", result, "--of", self.stream_app] + (["--intercom-off", self.test_camera] if self.test_camera else [])
         limit = self.minutes * 60 + GRADE_EXTRA_S
         watch = GradeWatch(self.abort, self._event_live, self.event_every)
         try:
@@ -1150,16 +1165,16 @@ class RigTest:
         after a grade that ended by itself OBS is only read, until both are off (a recording closes its file first):
         an output still on is somebody else's, a FAIL line, never stopped."""
         if self.grade_refused:
-            return True, [f"{OBS_NAME}: not touched: the grade refused (exit 2), so it started nothing"]
+            return True, [f"{self.obs_name}: not touched: the grade refused (exit 2), so it started nothing"]
         how = LEASE_LOST if self.abort.is_set() else STOP if self.grade_left_on else READ
         try:
             r = self._obs_run(STOP if how == STOP else READ)
         except subprocess.TimeoutExpired:
-            return False, [f"FAIL: {OBS_NAME} did not answer in {OBS_TIMEOUT_S} s: the stream and the recording "
+            return False, [f"FAIL: {self.obs_name} did not answer in {OBS_TIMEOUT_S} s: the stream and the recording "
                            "may still be on"]
         found = obs_outputs.parse(r.out) if r.rc in (0, 1) else None
         if found is None:
-            return False, ([f"FAIL: {OBS_NAME} could not be read (rc {r.rc}): the stream and the recording may "
+            return False, ([f"FAIL: {self.obs_name} could not be read (rc {r.rc}): the stream and the recording may "
                             "still be on"] + _tail(r.out + r.err))
         return obs_lines(found, how)
 
@@ -1176,9 +1191,9 @@ class RigTest:
     def _clean_parts(self) -> list:
         parts = []
         if self.obs_was_off:  # right after the grade, before the load's stop, while the lease is held and beaten
-            parts.append((f"{OBS_NAME} check", self._obs))
+            parts.append((f"{self.obs_name} check", self._obs))
         if self.scene_state:
-            parts.append((f"{OBS_NAME} scene", self._restore_scene))
+            parts.append((f"{self.obs_name} scene", self._restore_scene))
         if self.load_tried:
             parts.append(("the load's stop", self._stop_load))
         if self.beater is not None:

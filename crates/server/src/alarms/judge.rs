@@ -239,8 +239,8 @@ const OBS: &str = "obs";
 const CAMERA: &str = "vstack";
 const CLOCK: &str = "dsync";
 
-/// The nodes that cut pictures, each with its program (OBS, or vswitcher in
-/// its place, #329).
+/// The nodes that cut pictures, each with its program (OBS, or in its place
+/// vswitcher, #329, or streamer, #434).
 fn cutting(r: &Reads) -> impl Iterator<Item = (&api::VideoNode, &'static str)> {
     nodes(r).filter_map(|n| Some((n, n.cuts()?)))
 }
@@ -719,13 +719,13 @@ fn boxes(r: &Reads, open: &[String], look: &mut Look) -> Vec<Gone> {
     for (n, app) in cutting(r) {
         let whose = project(Some(app));
         let key = format!("silent:{}", n.name);
-        let device = if app == api::VSWITCHER {
-            "-vswitcher"
-        } else {
-            "-obs"
+        let device = match app {
+            api::VSWITCHER => "-vswitcher",
+            api::STREAMER => "-streamer",
+            _ => "-obs",
         };
         let down = match node_gone(n) {
-            Some(_) => vswitcher_alone(n, r),
+            Some(e) => program_alone(n, app, e, r),
             None if node_heard(n) => obs_down(n, app, r),
             None => None,
         };
@@ -804,22 +804,30 @@ fn boxes(r: &Reads, open: &[String], look: &mut Look) -> Vec<Gone> {
     gone
 }
 
-/// A strih read from its vswitcher (#329) falls silent with that program,
-/// where the follower of OBS's log answers on: while another service of
-/// that PC answers, the program alone is gone. As [`obs_down`].
-fn vswitcher_alone(n: &api::VideoNode, r: &Reads) -> Option<Down> {
-    if n.cuts() != Some(api::VSWITCHER) {
+/// A box read from its vswitcher (#329) or streamer (#434) falls silent with
+/// that program, where the follower of OBS's log answers on: while another
+/// service of that PC answers, the program alone is gone; while its own
+/// status does, only what comes to it is not read (`e`: why). As [`obs_down`].
+fn program_alone(n: &api::VideoNode, app: &str, e: &str, r: &Reads) -> Option<Down> {
+    if n.kind.eq_ignore_ascii_case(api::OBS) {
         return None;
     }
     let here = |s: &&svc::Service| {
         n.host.as_deref().is_some_and(|h| same(h, &s.host))
             || s.machine.as_ref().is_some_and(|m| same(&m.name, &n.name))
     };
-    let own = |s: &&svc::Service| s.app.as_deref().is_some_and(|a| same(a, api::VSWITCHER));
+    let own = |s: &&svc::Service| s.app.as_deref().is_some_and(|a| same(a, app));
     let up = |s: &svc::Service| s.error.is_none() && secs(s.age_s) <= STUCK;
     let there = || r.services.iter().filter(here);
-    there().any(|s| !own(&s) && up(s)).then(|| Down {
-        words: format!("{} on {} does not run", api::VSWITCHER, n.name),
+    let words = if there().any(|s| own(&s) && up(s)) {
+        format!("{app} on {}: what comes to it is not read: {e}", n.name)
+    } else if there().any(up) {
+        format!("{app} on {} does not run", n.name)
+    } else {
+        return None;
+    };
+    Some(Down {
+        words,
         program: there().find(own).map(|s| s.id.clone()).unwrap_or_default(),
         still: false,
     })

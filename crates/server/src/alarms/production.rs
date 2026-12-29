@@ -78,7 +78,9 @@ impl Read {
         self.of(services)?.status.pointer(pointer)?.as_bool()
     }
 
-    /// What OBS's own service (`app: obs`) on its service's machine says.
+    /// What the service of the program that streams on its service's
+    /// machine says: OBS's own (`app: obs`), or streamer (#434). Of the two,
+    /// installed beside each other, the one that runs has the word.
     pub fn obs(&self, services: &[Service]) -> Obs {
         let Some(of) = self.of(services) else {
             return Obs::Untold;
@@ -88,14 +90,32 @@ impl Read {
             s.host.eq_ignore_ascii_case(&of.host)
                 || machine(s).is_some_and(|m| Some(m) == machine(of))
         };
-        let obs = (services.iter().filter(there)).find(|s| s.app.as_deref() == Some("obs"));
+        let of = |app: &str| {
+            let mut there = services.iter().filter(there);
+            there.find(|s| s.app.as_deref() == Some(app))
+        };
         let heard = |s: &&Service| {
             let age = s.age_s.and_then(|a| u64::try_from(a).ok());
             s.error.is_none() && age.is_some_and(|a| a <= super::judge::STUCK.as_secs())
         };
-        match obs.filter(heard).map(|s| (s.off(), s.health.as_deref())) {
-            Some((false, Some("ok"))) => Obs::Runs,
-            Some((true, Some("ok"))) => Obs::Off,
+        let obs = of(mcontrol_api::OBS).map(|s| match s.health.as_deref() {
+            Some("ok") if heard(&s) && s.off() => Obs::Off,
+            Some("ok") if heard(&s) => Obs::Runs,
+            _ => Obs::Untold,
+        });
+        // Its `state` is its own word, whatever its trouble. One that fell
+        // silent while on may have crashed in a service; one that did so
+        // long ago, or before mcontrol started, has no word.
+        let streamer = of(mcontrol_api::STREAMER).and_then(|s| {
+            if heard(&s) {
+                return Some(if s.off() { Obs::Off } else { Obs::Runs });
+            }
+            let lately = s.age_s.is_some_and(|a| a <= SERVICE_S);
+            (s.state.as_deref() == Some("on") && lately).then_some(Obs::Untold)
+        });
+        match (obs, streamer) {
+            (Some(Obs::Runs), _) | (_, Some(Obs::Runs)) => Obs::Runs,
+            (Some(Obs::Off), None | Some(Obs::Off)) | (None, Some(Obs::Off)) => Obs::Off,
             _ => Obs::Untold,
         }
     }
@@ -111,7 +131,11 @@ impl Read {
     }
 }
 
-/// OBS on the stream's PC, as its own service says it.
+/// Longer than any service is on the air.
+const SERVICE_S: i64 = 6 * 3600;
+
+/// OBS, or streamer in its place, on the stream's PC, as its own service
+/// says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Obs {
     /// It runs and is well.
@@ -371,6 +395,62 @@ mod tests {
         let other = service("stream.lan:8896", "vcapture", "stream-snv", "on", "ok");
         assert_eq!(says(other), Obs::Untold);
         assert_eq!(read.obs(&[runs]), Obs::Untold, "without its own service");
+    }
+
+    #[test]
+    fn of_obs_and_streamer_on_one_pc_the_one_that_runs_has_the_word() {
+        // #434: OBS stays installed as the way back.
+        let read: Read =
+            toml::from_str("service = \"stream.lan:8910\"\npointer = \"/event_live\"").unwrap();
+        let on_pc = |id: &str, app: &str, (state, health): (&str, &str)| {
+            service(
+                &format!("stream.lan:{id}"),
+                app,
+                "stream-snv",
+                state,
+                health,
+            )
+        };
+        let says = |obs, streamer| {
+            read.obs(&[
+                on_pc("8910", "restreamer", ("on", "ok")),
+                on_pc("8899", "obs", obs),
+                on_pc("8785", "streamer", streamer),
+            ])
+        };
+        let (on, off, bad) = (("on", "ok"), ("off", "ok"), ("on", "bad"));
+        for (obs, streamer, is) in [
+            (off, on, Obs::Runs),
+            (on, off, Obs::Runs),
+            // Streamer tried beside OBS, whatever it says.
+            (on, bad, Obs::Runs),
+            (off, off, Obs::Off),
+            // Its broadcast is out: it runs.
+            (off, bad, Obs::Runs),
+            // OBS's word stands on a log: its trouble is no "off".
+            (bad, off, Obs::Untold),
+        ] {
+            assert_eq!(says(obs, streamer), is, "{obs:?} {streamer:?}");
+        }
+        // A streamer that fell silent while on may have crashed in a service;
+        // one that did so long ago, or was off, or is known only from before
+        // the server's start, has no word, with OBS or alone.
+        let mut gone = on_pc("8785", "streamer", on);
+        gone.error = Some("refused".into());
+        let mut lately = gone.clone();
+        lately.age_s = Some(SERVICE_S);
+        gone.age_s = Some(SERVICE_S + 1);
+        let (mut was_off, mut seen) = (lately.clone(), lately.clone());
+        was_off.state = Some("off".into());
+        seen.state = None;
+        let own = on_pc("8910", "restreamer", on);
+        let with = |others: &[Service]| read.obs(&[std::slice::from_ref(&own), others].concat());
+        assert_eq!(with(&[on_pc("8899", "obs", off), lately]), Obs::Untold);
+        for s in [gone.clone(), was_off, seen] {
+            assert_eq!(with(&[on_pc("8899", "obs", off), s]), Obs::Off);
+        }
+        assert_eq!(with(&[gone]), Obs::Untold);
+        assert_eq!(with(&[on_pc("8785", "streamer", off)]), Obs::Off);
     }
 
     #[test]

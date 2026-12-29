@@ -18,7 +18,8 @@ Prints one JSON object on stdout (`parse()` reads it back), each box with its ow
     {"strih" | "stream": {"streaming": bool, "recording": bool, "burning": [input, ...],
                           "jxs": {input: {"port": n | null, "camera": n | null, "sender": "" | address | null}},
                           "ndi_cameras": [{"input", "sender", "scenes": [scene, ...]}, ...]} | {"error": "<why>"}}
-`--side` reads one box alone: the strih's OBS does not run while vswitcher cuts there (dcontroller#329).
+`--side` reads one box alone: the strih's OBS does not run while vswitcher cuts there (dcontroller#329). A stream PC that
+streamer has (dcontroller#434) answers for its outputs, with `"app": "streamer"`.
 Exit: 0 printed; 2 the venue's facts did not read (stderr), or usage.
 """
 from __future__ import annotations
@@ -34,6 +35,7 @@ HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 import obs_outputs  # noqa: E402
 import rig_links_check  # noqa: E402
+import streamer  # noqa: E402
 
 SIDES = ("strih", "stream")
 JXS_KIND = "camera_box_jxs_source"
@@ -142,7 +144,8 @@ def main(argv=None) -> int:
     for side in a.side or SIDES:
         try:
             with obs_outputs.limited(a.deadline):
-                found[side] = read(boxes[side])
+                of = rig_links_check.found_on(boxes[side])[0] if side == "stream" else "obs"
+                found[side] = read(boxes[side]) if of == "obs" else streamer.inputs(streamer.Streamer(boxes[side]))
         except (Exception, SystemExit) as exc:  # noqa: BLE001 - the other box is still read; obs_phase2 exits
             found[side] = {"error": f"{type(exc).__name__}: {exc}"}
             print(f"obs-inputs: OBS at {boxes[side]} did not read: {found[side]['error']}", file=sys.stderr)

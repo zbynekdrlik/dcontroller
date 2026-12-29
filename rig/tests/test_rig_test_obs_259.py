@@ -363,8 +363,8 @@ def test_an_unread_restreamer_stops_only_a_test_scene_with_the_programs_sound(tm
 # --- the clean-up ----------------------------------------------------------------------------------------
 
 STREAM_STOP_FAILED = "rig-links-check: StopStream failed: ConnectionResetError: [Errno 104] reset\n"
-READ_ONLY = [sys.executable, str(OBS_OUTPUTS), "--venue", "pp", "--until-off"]
-WITH_STOP = [sys.executable, str(OBS_OUTPUTS), "--venue", "pp", "--stop"]
+READ_ONLY = [sys.executable, str(OBS_OUTPUTS), "--venue", "pp", "--of", "obs", "--until-off"]
+WITH_STOP = [sys.executable, str(OBS_OUTPUTS), "--venue", "pp", "--of", "obs", "--stop"]
 NOT_BY_US = "not stopped by the rig test, check who started it"
 
 

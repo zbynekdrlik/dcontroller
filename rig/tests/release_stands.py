@@ -254,6 +254,9 @@ class ReleasePorts(FakePorts):
         venues["pp"].update(test_camera="cam4", release=dict(RELEASE))
         monkeypatch.setattr(rt.store, "load_venues", lambda: venues)
         monkeypatch.setattr(rt.rig_links_check, "_get", self.machine)
+        status = {"app": "streamer", "state": "on", "version": "0.4.0", "run_id": "s"}
+        monkeypatch.setattr(rt.streamer, "on", lambda host: status if self.streamer else None)
+        monkeypatch.setattr(rt.rig_links_check, "found_on", lambda host: ("streamer", {}))
 
     # -- what a test sets
     def stream(self, **kw):
@@ -290,6 +293,7 @@ class ReleasePorts(FakePorts):
         return of.get(port, {})
 
     cutter = "vswitcher"
+    streamer = False  # it has the stream PC in its OBS's place
 
     def versions(self, host):
         return {STRIH: {"dsync": "1.35.29", "intercom-hub": "2.0.4", **({} if self.cutter == "vswitcher" else {"obs": "0.5.1"})},

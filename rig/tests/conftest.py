@@ -60,6 +60,12 @@ def _never_the_live_alarm_watch(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_the_live_stream_pc(monkeypatch):
+    """dcontroller#434: a test's script asks no real stream PC whether streamer has it, and so never drives one."""
+    monkeypatch.setenv("RIG_STREAMER_AT", "127.0.0.1:9")
+
+
+@pytest.fixture(autouse=True)
 def _every_hour_open(monkeypatch):
     """The owner's restreamer window (00:00-07:00 local, camera-box#1580) would make every test that
     holds the rig as restreamer pass or fail by the clock, in this process and in every server or CLI a

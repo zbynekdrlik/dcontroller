@@ -16,14 +16,16 @@ OBS_PORT = 8899
 OBS_COUNTS_S = 7  # OBS's log gives its counts every 5 s
 
 
+def says_on(get, at: str, app: str) -> dict | None:
+    """The status of the APP that answers at AT (host:port) and says it is on, else None."""
+    status = get(f"http://{at}/api/status", quiet=True)
+    return status if isinstance(status, dict) and status.get("app") == app and status.get("state") == "on" else None
+
+
 def cutting(get, host: str) -> dict | None:
     """The status of the vswitcher that cuts on HOST, None when none runs there, it is off, or OBS cuts."""
-    def on(port: int, app: str) -> dict | None:
-        status = get(f"http://{host}:{port}/api/status", quiet=True)
-        return status if isinstance(status, dict) and status.get("app") == app and status.get("state") == "on" else None
-
-    found = on(PORT, APP)
-    return None if found and on(OBS_PORT, "obs") and _obs_gets_cameras(get, host) else found
+    found = says_on(get, f"{host}:{PORT}", APP)
+    return None if found and says_on(get, f"{host}:{OBS_PORT}", "obs") and _obs_gets_cameras(get, host) else found
 
 
 def _obs_gets_cameras(get, host: str) -> bool:
