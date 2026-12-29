@@ -31,6 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import streamer  # noqa: E402
 import vswitcher  # noqa: E402
 
 # dcontroller#259: the pin files, the box facts (strih-boxes/*.env) and obs_phase2.py are mediabox's, read from its pinned
@@ -251,7 +252,8 @@ def venue(name):
 
 
 def _get(url, quiet=False):
-    """QUIET: a program that may not be there (vswitcher beside an OBS): asked shortly, its silence is not said."""
+    """QUIET: a program that may not be there (vswitcher or streamer beside an OBS): asked shortly, its silence is not
+    said."""
     try:
         with urllib.request.urlopen(url, timeout=3 if quiet else 10) as r:
             answer = json.loads(r.read())
@@ -287,9 +289,10 @@ def _services(host):
 
 
 def _side(host, side):
-    cuts = vswitcher.cutting(_get, host) if side == "strih" else None
-    if cuts:
-        found, own = _services(host), vswitcher.side(_get, host, cuts)
+    of = vswitcher if side == "strih" else streamer
+    status = of.cutting(_get, host) if side == "strih" else of.has(_get, host)
+    if status:
+        found, own = _services(host), of.side(_get, host, status)
         return {**own, "versions": {**found["versions"], **own["versions"]}, "stopped": found["stopped"],
                 "read_at": time.monotonic()}
     return {"connections": _object(f"http://{host}:8899/video-connections.json").get("connections", []), **_services(host)}
@@ -337,6 +340,18 @@ class Obs:
                 "recording": bool(self.call("GetRecordStatus").get("outputActive"))}
 
 
+def stream(host):
+    """What makes the broadcast on the stream PC HOST: its OBS, or streamer in its place (dcontroller#434)."""
+    return streamer.Streamer(host) if streamer.has(_get, host) else Obs(host)
+
+
+def running(host):
+    """Whether the stream PC HOST streams and records now: an OBS output that is on does, a broadcast of streamer's may
+    still connect."""
+    program = stream(host)
+    return program.runs() if isinstance(program, streamer.Streamer) else program.load()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--venue", required=True, choices=("pp", "snv"))
@@ -347,27 +362,27 @@ def main(argv=None):
     p.add_argument("--out", help="write the result JSON here")
     a = p.parse_args(argv)
     v, (pin, pins_are) = venue(a.venue), pins()
-    obs = Obs(v["stream"])
+    program = stream(v["stream"])
     started = []
-    if a.drive and any(obs.load().values()):
+    if a.drive and any(program.load().values()):
         print("rig-links-check: refused, the stream PC is already streaming or recording", file=sys.stderr)
         return 2
     try:
         if a.drive:
             for out in ("Stream", "Record"):
-                obs.call(f"Start{out}")
+                program.call(f"Start{out}")
                 started.append(out)
                 time.sleep(3)
             time.sleep(10)
-        first = snapshot(v, obs.load())
+        first = snapshot(v, running(v["stream"]))
         t0 = time.monotonic()
         time.sleep(a.minutes * 60)
-        last = snapshot(v, Obs(v["stream"]).load())
+        last = snapshot(v, running(v["stream"]))
         took = (time.monotonic() - t0) / 60
     finally:
         for out in reversed(started):
             try:
-                Obs(v["stream"]).call(f"Stop{out}")
+                stream(v["stream"]).call(f"Stop{out}")
             except Exception as e:  # noqa: BLE001 - the other output still has to be stopped
                 print(f"rig-links-check: Stop{out} failed: {e}", file=sys.stderr)
     r = grade(first, last, round(min(took, a.minutes + 1), 2), pin, v["cameras"], a.intercom_off)

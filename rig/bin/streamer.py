@@ -1,0 +1,105 @@
+"""dcontroller#434 -- streamer as the program that makes the broadcast on a stream PC in OBS's place: what the rig tools
+ask of an OBS there, over streamer's HTTP API (its docs/API.md; the status is the rig's service contract v2).
+
+A stream PC is streamer's while streamer says `state: on` and the OBS there does not: beside an OBS that is on, streamer is
+only tried and the services go through OBS (the server's `video::streamer::on` decides by the same).
+
+Its pictures are `pre`, `pro`, `post` and `test`. A client that is no person is a tool, and streamer itself refuses it:
+PRO in any place, every change of the picture while anything is broadcast or recorded, and a start or a stop without
+TEST on the air. A refusal is an OSError with streamer's own words.
+
+GET is the caller's `get(url, quiet)` -> a JSON object or list, {} for no answer.
+"""
+from __future__ import annotations
+
+import os
+
+import rig_http
+from vswitcher import OBS_PORT, SOUND, _kept, says_on
+
+APP = "streamer"
+PORT = 8785
+CLIENT = "dcontroller"  # `x-client`, what streamer's log keeps of a command
+TEST = "test"
+PRO = "pro"             # for people only
+FIRST = "pre"           # a service begins with it
+ANSWER_S = 5.0
+OUTPUTS = {"Stream": "broadcast", "Record": "recording"}
+RUNS = {"broadcast": "live", "recording": "writing"}
+
+
+def called(app: str | None) -> str:
+    """The program of the stream PC in a report's words: APP is what an answer names, None = its OBS."""
+    return f"the stream PC's {APP if app == APP else 'OBS'}"
+
+
+def _at(host: str, port: int) -> str:
+    """Where a program of the stream PC is asked. The environment is the tests' own: they never reach a real box."""
+    return os.environ.get(f"RIG_STREAM_AT_{port}") or f"{host}:{port}"
+
+
+def has(get, host: str) -> dict | None:
+    """The status of the streamer that has the stream PC HOST, None when none runs there, it is off, or OBS is on."""
+    found = says_on(get, _at(host, PORT), APP)
+    return None if found and says_on(get, _at(host, OBS_PORT), "obs") else found
+
+
+class Streamer:
+    """What rig_links_check's `Obs` is for an OBS: its two outputs and their switch; besides, the picture on the air."""
+
+    def __init__(self, host: str):
+        self.api = f"http://{_at(host, PORT)}/api/v1"
+
+    def state(self) -> dict:
+        state = rig_http.get_json(f"{self.api}/state", ANSWER_S)
+        if not isinstance(state, dict) or not all(isinstance(state.get(k), kind) for k, kind in (
+                ("program", str), ("preview", str), ("sources", list), ("broadcast", dict), ("recording", dict))):
+            raise ValueError("streamer's state does not say what is on the air, broadcast and recorded")
+        return state
+
+    def command(self, name: str, **args) -> dict:
+        return rig_http.post_json(f"{self.api}/{name}", args, ANSWER_S, CLIENT)
+
+    def load(self) -> dict:
+        """An output counts as on while it is wanted (an outage of the broadcast is no end) and until it has ended."""
+        state = self.state()
+        return {key: state[of].get("on") is not False or state[of].get("state") != "off"
+                for key, of in (("streaming", "broadcast"), ("recording", "recording"))}
+
+    def runs(self) -> dict:
+        """Whether pictures go out now, and into the file."""
+        state = self.state()
+        return {key: state[of].get("state") == RUNS[of]
+                for key, of in (("streaming", "broadcast"), ("recording", "recording"))}
+
+    def call(self, request: str) -> dict:
+        """OBS's words for the switches (`StartStream`, `StopRecord` ...), the ones the grade and its clean-up use."""
+        on = request.startswith("Start")
+        return self.command(OUTPUTS[request.removeprefix("Start" if on else "Stop")], on=on)
+
+
+PICTURE = {"received": "jxs_frames", "damaged": "jxs_concealed", "lost": "jxs_lost_frames", "resendHoldMs": "resend_hold_ms",
+           "asked": "jxs_asked_datagrams", "recovered": "jxs_recovered", "tooLate": "jxs_too_late", "latencyMs": "latency_ms"}
+
+
+def side(get, host: str, status: dict) -> dict:
+    """What rig_links_check reads of a stream PC: the program's link, the sound and streamer's version. The counts begin
+    at `sinceMs`: the engine that counts can start again under the same `run_id` (zbynekdrlik/streamer#13). What streamer
+    does not say has no link: not read, never a clean one."""
+    inputs = get(f"http://{_at(host, PORT)}/api/v1/inputs")
+    counted = isinstance(inputs, dict) and isinstance(inputs.get("sinceMs"), int)
+    since = {"counters_since": inputs["sinceMs"] if counted else None, "direction": "in"}
+    picture, sound = (inputs.get(k) if counted else None for k in ("picture", "sound"))
+    links = []
+    if isinstance(picture, dict):
+        links.append(dict({"jxs_lost_frames": None, **_kept(picture, PICTURE)}, **since, kind="jxs", sink_input="JXS PGM src",
+                          source=picture.get("from"), jxs_undecodable=0))
+    if isinstance(sound, dict) and "packets" in sound:
+        links.append(dict(_kept(sound, SOUND), **since, kind="dante", sink_input="dante-input"))
+    return {"app": APP, "connections": links, "versions": {APP: status.get("version")}}
+
+
+def inputs(host: str) -> dict:
+    """What obs_inputs.py reads of an OBS: the outputs. streamer has no inputs that somebody sets, no NDI camera and no
+    marker outside TEST."""
+    return {"app": APP, **Streamer(host).load(), "burning": [], "jxs": {}, "ndi_cameras": []}

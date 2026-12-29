@@ -15,7 +15,8 @@ first), since an output on then is somebody else's.
 
 The venue's stream PC and the OBS client are rig_links_check's own (`venue()`, `Obs`): the box facts and
 obs_phase2.py come from mediabox's helper bundle through RIG_MEDIABOX_SCRIPTS (rig/bin/PROVENANCE.md). OBS's
-websocket is on the rig LAN without a login.
+websocket is on the rig LAN without a login. A stream PC that streamer has (dcontroller#434) is read and stopped there
+(`rig_links_check.stream`), and the answer has `"app": "streamer"`.
 
 Prints one JSON object on stdout once OBS was read (`parse()` reads it back):
     {"before": {"streaming": bool, "recording": bool}, "stopped": ["Stream" | "Record", ...],
@@ -42,6 +43,7 @@ from pathlib import Path
 HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 import rig_links_check  # noqa: E402
+import streamer  # noqa: E402
 
 OUTPUTS = (("Stream", "streaming"), ("Record", "recording"))
 # How long a stopped output may take to read off: a recording first closes its file (mediabox's obs_phase2 #355 saw
@@ -86,6 +88,8 @@ def parse(text: str) -> dict | None:
     if not isinstance(off, dict) or not set(off) <= names \
             or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in off.values()):
         return None
+    if found.get("app", streamer.APP) != streamer.APP:
+        return None
     after, error = found.get("after"), found.get("error")
     if not (_is_read(after) or (after is None and isinstance(error, str))):
         return None
@@ -93,11 +97,14 @@ def parse(text: str) -> dict | None:
 
 
 def outputs(host: str, stop: bool, found: dict, wait: float = WAIT_S, until_off: bool = False) -> dict:
-    """Fill FOUND (the caller's: what was done survives an exception) with OBS's two outputs on HOST. With STOP each
+    """Fill FOUND (the caller's: what was done survives an exception) with the two outputs on HOST. With STOP each
     one on is stopped, on a connection of its own as rig_links_check's `finally` does; with STOP or UNTIL_OFF both
     are read every READ_EVERY_S until off or WAIT has passed. A stop that fails is named and the read after it still
     runs; a read that fails raises."""
-    before = rig_links_check.Obs(host).load()
+    program = rig_links_check.stream(host)
+    if isinstance(program, streamer.Streamer):
+        found["app"] = streamer.APP
+    before = program.load()
     found.update(before=before, stopped=[], stop_failed={}, off_after={}, after=None, error=None)
     _log(f"{host}: {_said(before)}")
     if not (stop or until_off) or not any(before.values()):
@@ -107,7 +114,7 @@ def outputs(host: str, stop: bool, found: dict, wait: float = WAIT_S, until_off:
         if not stop or not before[key]:
             continue
         try:
-            rig_links_check.Obs(host).call(f"Stop{out}")
+            rig_links_check.stream(host).call(f"Stop{out}")
         except OutOfTime as exc:  # the stop OBS never answered: named, and the check ends here
             found["stop_failed"][out] = f"{type(exc).__name__}: {exc}"
             _log(f"Stop{out} cut by the deadline: {found['stop_failed'][out]}")
@@ -118,7 +125,7 @@ def outputs(host: str, stop: bool, found: dict, wait: float = WAIT_S, until_off:
             continue
         found["stopped"].append(out)
         _log(f"Stop{out} done")
-    reader, t0 = rig_links_check.Obs(host), time.monotonic()
+    reader, t0 = rig_links_check.stream(host), time.monotonic()
     while True:
         after, took = reader.load(), round(time.monotonic() - t0, 1)
         for out, key in OUTPUTS:

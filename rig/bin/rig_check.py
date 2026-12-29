@@ -18,6 +18,7 @@ from pathlib import Path
 HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 import rig_links_check  # noqa: E402
+import streamer  # noqa: E402
 
 INTERCOM = "intercom-cambox"
 SHADING_PORT = 8770     # the strih's shading panel: its status (contract v2) says for each camera whether its relay answers
@@ -26,7 +27,7 @@ RATE_OFF = 0.01         # how far a rate may be from the declared one: 59.94 is 
 ON_PURPOSE = "off on purpose (TEST)"
 NO_SENDER = "its declared sender: not read"
 LINK_RATE_MIN = 0.9     # of a JPEG XS link's 30 pictures: it delivers (what it lost is the rig test's to grade)
-STRIH, STREAM = "the strih's OBS", "the stream PC's OBS"
+STRIH = "the strih's OBS"
 VSWITCHER = "the strih's vswitcher"  # in OBS's place (#329); it ties no camera to a sender and is set on its own page
 COUNTED_S = 1.0         # vswitcher counts anew once a second: a window of its reads may hold a second less
 
@@ -128,7 +129,8 @@ def versions(snap: dict, cameras: list, pins: dict, pins_are: str) -> tuple:
             continue
         apps = ["vcapture", "dsync"] + ([] if INTERCOM in side["stopped"] else [INTERCOM])
         rig_links_check._versions(cam, side, pins, apps, faults, cutter)
-    for name, apps in (("strih", (cutter, "dsync", "intercom-hub")), ("stream", ("obs", "dsync"))):
+    for name, apps in (("strih", (cutter, "dsync", "intercom-hub")),
+                       ("stream", (rig_links_check.cuts(snap["stream"]), "dsync"))):
         rig_links_check._versions(name, snap[name], pins, apps, faults, cutter)
     return _said(faults, [pins_are])
 
@@ -277,7 +279,7 @@ def outputs(obs: dict, live: bool | None, why: str, test: bool = False) -> tuple
     only when restreamer says no event is live (LIVE, None = it does not say: WHY)."""
     faults, facts = [], []
     strih = VSWITCHER if obs["strih"].get("app") == "vswitcher" else STRIH
-    for name, box in ((strih, obs["strih"]), (STREAM, obs["stream"])):
+    for name, box in ((strih, obs["strih"]), (streamer.called(obs["stream"].get("app")), obs["stream"])):
         if "error" in box:
             faults.append(f"{name}: not read ({box['error']})")
             continue

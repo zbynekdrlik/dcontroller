@@ -41,13 +41,14 @@ import obs_outputs  # noqa: E402
 import obs_scene  # noqa: E402
 import rig_http  # noqa: E402
 import rig_links_check  # noqa: E402
+import streamer  # noqa: E402
 
 KEYS = {"port": "jxs_port", "camera": "jxs_camera", "sender": "jxs_sender"}
 DEADLINE_S = 20.0  # all of it takes well under a second
 AGAIN_S = 5.0      # the second read after a failure
 
 
-STRIH, STREAM = "the strih's OBS", "the stream PC's OBS"
+STRIH = "the strih's OBS"
 ASK_S = 3.0        # restreamer's answer
 
 
@@ -66,9 +67,12 @@ class Strih:
         return self.obs.o._rpc(self.obs.ws, request, data)
 
     def free(self) -> None:
-        for name, load in ((STRIH, self.obs.load), (STREAM, lambda: rig_links_check.Obs(self.stream).load())):
+        for name, of in ((STRIH, lambda: self.obs), (streamer.called(None), lambda: rig_links_check.stream(self.stream))):
             try:
-                on = obs_scene.on_of(load())
+                program = of()
+                if isinstance(program, streamer.Streamer):
+                    name = streamer.called(streamer.APP)
+                on = obs_scene.on_of(program.load())
             except (Exception, SystemExit) as exc:  # noqa: BLE001 - a box that is not read may be on air
                 raise InUse(f"{name}: not read ({type(exc).__name__}: {exc})") from exc
             if on:
