@@ -110,6 +110,28 @@ def test_a_stream_pc_without_streamer_is_obss(here, obs):
     assert rlc.on_stream(PC) == "obs"
 
 
+@pytest.mark.parametrize("answer", [(404, "{}"), (200, "<title>a page</title>"), (200, '{"app": "other", "state": "on"}'), (200, "[]")])
+def test_somebody_elses_answer_on_its_port_is_no_streamer(streamer, obs, here, answer):
+    streamer().status = answer
+    obs.say("yes", streaming=True)
+    assert rt.streamer.on(PC) is None and rlc.found_on(PC) == ("obs", dict(QUIET, streaming=True))
+
+
+@pytest.mark.parametrize("error", [ConnectionRefusedError(111, "refused"), TimeoutError("timed out"), OSError(101, "unreachable")])
+def test_where_no_connection_comes_about_there_is_no_streamer(monkeypatch, error):
+    """A firewall that drops the port, or a way that is down, does not stop a test of an OBS."""
+    def connect(*a, **kw):
+        raise error
+    monkeypatch.setattr("socket.create_connection", connect)
+    assert rt.streamer.on(PC) is None
+
+
+def test_a_streamer_in_trouble_is_not_no_streamer(streamer):
+    streamer().status = (503, "{}")
+    with pytest.raises(OSError, match="streamer's status did not read: HTTP Error 503"):
+        rt.streamer.on(PC)
+
+
 def test_whether_obs_runs_beside_streamer_has_to_be_known(streamer, obs, scripts, tmp_path):
     """An OBS that neither answers nor refuses may be on the air: nothing is read as off, cut or written then."""
     stand, file = streamer(), tmp_path / "scene.json"
@@ -180,7 +202,7 @@ def test_a_streamer_that_does_not_answer_in_time_is_not_no_streamer(streamer, ob
     obs.say("yes")
     stand.slow_s = 7
     r = _script(scripts, OBS_OUTPUTS)
-    assert r.returncode == 2 and "timed out" in r.stderr and r.stdout == ""
+    assert r.returncode == 2 and "streamer's status did not read: TimeoutError" in r.stderr and r.stdout == ""
     monkeypatch.setattr(rt.streamer, "ANSWER_S", 0.2)
     with pytest.raises(OSError):
         rlc.found_on(PC)

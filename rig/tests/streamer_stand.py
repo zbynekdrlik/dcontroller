@@ -65,6 +65,7 @@ class Stand:
         self.inputs, self.grows = copy.deepcopy(INPUTS), {}  # GROWS: what each read of the counts adds {part: {field: n}}
         self.starts = {"broadcast": "live", "recording": "writing"}  # what an output is once it was asked for
         self.slow_s = 0  # how long its status takes
+        self.status = None  # (code, text) it answers for its status instead
         self.breaks = None  # a command it answers with this 5xx, though it does it
         self.asked, self.clients, self.during = [], set(), lambda name: None
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -120,13 +121,17 @@ class Stand:
                 pass
 
             def _answer(self, code: int, body) -> None:
-                raw = json.dumps(body).encode()
+                self._raw(code, json.dumps(body).encode())
+
+            def _raw(self, code: int, raw: bytes) -> None:
                 self.send_response(code)
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
                 self.wfile.write(raw)
 
             def do_GET(self):
+                if stand.status and self.path == "/api/status":
+                    return self._raw(stand.status[0], stand.status[1].encode())
                 got = stand._get(self.path)
                 self._answer(200 if got is not None else 404, got if got is not None else {"error": {"code": "not_found"}})
 

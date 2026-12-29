@@ -12,6 +12,7 @@ GET is the caller's `get(url, quiet)` -> a JSON object or list, {} for no answer
 """
 from __future__ import annotations
 
+import http.client
 import os
 import urllib.error
 
@@ -41,18 +42,18 @@ def _at(host: str) -> str:
 
 def on(host: str) -> dict | None:
     """The status of the streamer that says it is on on HOST, else None. Whether it has the stream PC, or is only tried
-    beside an OBS that runs, is `rig_links_check.on_stream`'s to say. Only a port where nobody listens, or somebody
-    else's, means that there is none: one that does not answer in time may be broadcasting, so that is raised."""
+    beside an OBS that runs, is `rig_links_check.on_stream`'s to say. There is none where no connection comes about, or
+    where somebody else answers. One that takes the connection and does not answer may be broadcasting: that is raised."""
     try:
         status = rig_http.get_json(f"http://{_at(host)}/api/status", ANSWER_S)
     except urllib.error.HTTPError as exc:
         if exc.code < 500:
             return None
-        raise
-    except urllib.error.URLError as exc:
-        if isinstance(exc.reason, ConnectionRefusedError):
-            return None
-        raise
+        raise OSError(f"streamer's status did not read: {exc}") from exc
+    except (urllib.error.URLError, ValueError):
+        return None
+    except (OSError, http.client.HTTPException) as exc:  # the connection stood
+        raise OSError(f"streamer's status did not read: {type(exc).__name__}: {exc}") from exc
     return status if isinstance(status, dict) and status.get("app") == APP and status.get("state") == "on" else None
 
 
