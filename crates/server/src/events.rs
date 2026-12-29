@@ -140,8 +140,15 @@ pub fn entry(
 /// The plan as it stands now.
 pub(crate) fn report(s: &Shared) -> Result<api::Events, String> {
     let production = s.alarms.production() == Some(api::Production::On);
-    let plan = s.history.event_plan()?;
-    Ok(api::events_at(plan, history::unix_now(), production))
+    answer(&s.history, history::unix_now(), production)
+}
+
+fn answer(st: &Store, now: i64, production: bool) -> Result<api::Events, String> {
+    let (plan, unread) = st.plan_read()?;
+    Ok(api::Events {
+        unread,
+        ..api::events_at(plan, now, production)
+    })
 }
 
 /// An event of the plan is today and not over ([`api::event_due`]). A plan

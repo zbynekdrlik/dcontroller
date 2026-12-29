@@ -77,6 +77,7 @@ class Rig:
             self.docs[venue] = {"production": "on", "judged_s": 1, "open": [], "ended": [], "error": None}
             self.serve(venue)
             self.changes(venue)
+            self.plan(venue)
 
     def close(self):
         self.server.shutdown()
@@ -88,6 +89,13 @@ class Rig:
 
     def changes(self, venue="snv", *entries):
         self.server.answers[f"/{venue}/api/changes"] = (200, json.dumps(entries).encode())
+
+    def plan(self, venue="snv", running=None, status=200, next_in=None, unread=0):
+        """The venue's plan of events. RUNNING: the event that is on now; NEXT_IN: seconds to the next one; UNREAD: entries
+        the box could not read and left out."""
+        doc = {"now": int(time.time()), "stop": running is not None, "running": running, "unread": unread, "plan": [],
+               "next": None if next_in is None else dict(SERVICE, start=int(time.time()) + next_in)}
+        self.server.answers[f"/{venue}/api/events"] = (status, json.dumps(doc).encode())
 
     def off(self, venue="snv", host="255.255.255.255"):
         """The venue's box cannot be reached (`Network is unreachable`), as with its power off."""
@@ -132,6 +140,17 @@ class Rig:
         for v in state.values():
             for own in ("wrong", "well"):
                 v[own] = {k: t - seconds for k, t in v.get(own, {}).items()}
+            for w in v.get("quiet", []):
+                w["seen"] -= seconds
+                if v.get("service") and w["start"] == v["service"] + 1:  # a time of the watch's own: after a service
+                    w["start"] -= seconds
+            for at in ("service", "away", "back", "read"):
+                if v.get(at):
+                    v[at] -= seconds
+            if v.get("plan"):
+                v["plan"]["at"] -= seconds
+                if v["plan"]["next"]:
+                    v["plan"]["next"] -= seconds
             for r in v["records"]:
                 for at in ("gone", "paged_at"):
                     if r.get(at):
@@ -722,9 +741,387 @@ def test_only_a_living_trial_of_ours_at_that_venue_keeps_an_alarm(known, lease):
     assert ("the rig lease was not read" in r.stdout) == (lease is None)
 
 
+# --- a test on a leased stream PC (#432) ---------------------------------------------------------------------
+
+SERVICE = {"day": "2026-12-31", "from": "17:00", "to": "21:00", "name": "Thursday service", "start": 1, "end": 2}
+PAGES_ON = {"RIG_ALARM_WATCH_PAGES": "stream-box strih-box clocks lost network"}
+
+
+def borrowed(ago=600, run="bucket-test-1", **keys):
+    """restreamer has the stream PC for a test broadcast."""
+    return dict(held(ago, **{"job": "bucket-test", "repo": "zbynekdrlik/restreamer", "resources": ["stream-snv"], **keys}), run_id=run)
+
+
+@pytest.fixture
+def idle(known):
+    """No production ran for two hours; now one does."""
+    for venue in ("pp", "snv"):
+        known.serve(venue, production="off")
+    assert quiet(known.look(), known)
+    known.later(7200)
+    for venue in ("pp", "snv"):
+        known.serve(venue, production="on")
+    return known
+
+
+def quiet(r, rig):
+    return (r.returncode, r.stderr, rig.told(), rig.pages()) == (0, "", [], [])
+
+
+@pytest.mark.parametrize("holder", [
+    borrowed(), borrowed(resources=None), borrowed(repo="zbynekdrlik/dcontroller", job="rig-test", resources=["snv-cams", "stream-snv"]),
+], ids=["the stream PC", "the whole rig", "our release test"])
+def test_a_test_broadcast_on_a_leased_stream_pc_wakes_nobody_and_pages_nobody(idle, holder):
+    """29.12.2026 01:43-01:51: a check of restreamer made seven alarms at SNV."""
+    idle.lease(holder)
+    a, b = alarm(ago=60), alarm("silent:strih-snv", "vswitcher", ago=60, words="strih-snv does not answer")
+    idle.start(a)
+    idle.start(b)
+    r = idle.look(**PAGES_ON)
+    assert quiet(r, idle), r.stderr
+    assert "kept: a test on the held stream PC made it: snv " in r.stdout
+    idle.end(a)
+    assert quiet(idle.look(**PAGES_ON), idle)
+    # The tester gives the PC back at once; the production goes off a minute after the last picture.
+    idle.lease()
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.later(90)
+    idle.end(b, reason="the production ended")
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.later(180)
+    assert quiet(idle.look(**PAGES_ON), idle)
+    c = alarm(ago=0, words="cam3 → strih: 4 pictures damaged")
+    idle.start(c)
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1, "after the test an alarm is an alarm"
+
+
+def test_what_a_test_leaves_broken_is_told_three_minutes_after_it(idle):
+    idle.lease(borrowed())
+    idle.start(alarm("silent:stream-snv", ago=60, words="OBS on stream-snv does not answer"))
+    idle.look(**PAGES_ON)
+    idle.lease()
+    idle.look(**PAGES_ON)
+    idle.later(170)
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.later(20)
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1
+    assert "stream-snv does not answer" in idle.told()[0][1]
+
+
+def test_an_event_of_the_plan_ends_the_quiet_of_a_test_at_once(idle):
+    """A hold somebody forgot must not hide a service's alarms, nor may the three minutes after one."""
+    idle.lease(borrowed())
+    idle.start(alarm(ago=60))
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.plan(running=SERVICE)
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1
+    idle.start(alarm("clocks", "dstack", ago=0, words="3 clocks lost their lock: a, b, c"))
+    idle.lease()
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs", "dstack"]
+
+
+def test_the_plan_of_a_service_ends_the_minutes_after_a_test(idle):
+    idle.lease(borrowed())
+    idle.look()
+    idle.lease()
+    idle.plan(running=SERVICE)
+    idle.start(alarm(ago=0))
+    idle.look()
+    assert idle.receivers() == ["obs"]
+
+
+@pytest.mark.parametrize("holder", [
+    borrowed(resources=["strih-snv", "resolume-snv"]), borrowed(resources=["stream-pp"]), borrowed(stale=True),
+], ids=["another machine", "another venue", "a dead hold"])
+def test_only_a_living_hold_of_that_stream_pc_keeps_an_alarm(idle, holder):
+    idle.lease(holder)
+    idle.start(alarm(ago=60))
+    r = idle.look()
+    assert (r.returncode, r.stderr, idle.receivers()) == (0, "", ["obs"])
+
+
+@pytest.mark.parametrize("plan", [dict(status=503), dict(unread=1)], ids=["it does not read", "an entry of it does not"])
+def test_a_plan_nobody_could_read_keeps_nothing_back(rig, plan):
+    rig.plan(**plan)
+    rig.serve(production="off")
+    rig.look()
+    rig.serve(production="on")
+    rig.lease(borrowed())
+    rig.start(alarm(ago=60))
+    r = rig.look()
+    assert (r.returncode, r.stderr, rig.receivers()) == (0, "", ["obs"])
+    assert ("snv: its plan of events was not read" in r.stdout) == ("status" in plan)
+
+
+def test_a_plan_that_does_not_read_for_a_moment_stands_as_it_was(idle):
+    """A look's read that fails, or the box started anew in a test, must not ring the phone."""
+    idle.plan(next_in=7200)
+    idle.lease(borrowed())
+    idle.start(alarm("silent:stream-snv", ago=60, words="OBS on stream-snv does not answer"))
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.plan(status=503)
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.later(800)
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.later(120)
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1, "after 15 minutes nobody knows the plan"
+
+
+def test_a_test_is_quiet_again_once_the_plan_reads_again(idle):
+    idle.plan(next_in=86400)
+    idle.lease(borrowed())
+    idle.look()
+    idle.plan(status=503)
+    idle.later(960)
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.plan(next_in=86400)
+    idle.look()
+    idle.start(alarm("silent:stream-snv", ago=0, words="OBS on stream-snv does not answer"))
+    assert quiet(idle.look(**PAGES_ON), idle)
+
+
+def test_an_alarm_told_while_nobody_knew_the_plan_pages_no_more_once_it_reads(idle):
+    idle.plan(next_in=86400)
+    idle.lease(borrowed())
+    a = alarm(ago=60)
+    idle.start(a)
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.plan(status=503)
+    idle.later(960)
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1
+    idle.plan(next_in=86400)
+    for _ in range(3):
+        idle.later(620)
+        idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1
+    idle.end(a)
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs", "obs"], "who has its start gets its end"
+
+
+def test_a_plan_that_does_not_read_ends_with_the_start_of_its_next_event(idle):
+    idle.plan(next_in=600)
+    idle.lease(borrowed())
+    idle.start(alarm(ago=60))
+    assert quiet(idle.look(), idle)
+    idle.plan(status=503)
+    idle.later(700)
+    idle.look()
+    assert idle.receivers() == ["obs"]
+
+
+def test_a_lease_that_does_not_read_for_a_moment_ends_no_test(idle):
+    idle.lease(borrowed())
+    idle.start(alarm(ago=60))
+    assert quiet(idle.look(), idle)
+    idle.lease(status=503)
+    r = idle.look()
+    assert quiet(r, idle) and "the rig lease was not read, no hold is seen" in r.stdout
+    idle.later(190)
+    idle.look()
+    assert idle.receivers() == ["obs"]
+
+
+def test_the_alarms_of_a_service_stay_its_own_when_it_ends_under_a_hold(idle):
+    """The hold is older than the service. No session took them while it ran."""
+    idle.lease(borrowed(ago=7200))
+    idle.plan(running=SERVICE)
+    idle.sessions()
+    over, open_ = alarm(ago=300), alarm("silent:strih-snv", "vswitcher", ago=60, words="strih-snv does not answer")
+    idle.start(over)
+    idle.start(open_)
+    assert idle.look().returncode == 1
+    idle.end(over)
+    idle.serve(production="off")
+    idle.plan()
+    idle.sessions("obs", "vswitcher", "dcontroller")
+    idle.look()
+    told = dict(idle.told()[-2:])
+    assert "OVER ALREADY" in told["obs"] and "STARTED" in told["vswitcher"]
+
+
+def test_a_service_that_runs_over_its_plan_is_no_test(idle):
+    idle.lease(borrowed(ago=7200))
+    idle.plan(running=SERVICE)
+    idle.look()
+    idle.plan()
+    idle.later(600)
+    idle.look()
+    dead = alarm("silent:stream-snv", ago=5, words="OBS on stream-snv does not answer")
+    idle.start(dead)
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1
+    # The production of the service ends; the next one is the holder's test.
+    idle.end(dead, reason="the production ended")
+    idle.serve(production="off")
+    idle.look()
+    assert idle.receivers() == ["obs", "obs"]
+    idle.later(300)
+    idle.serve(production="on")
+    idle.start(alarm("silent:strih-snv", "vswitcher", ago=0))
+    r = idle.look(**PAGES_ON)
+    assert "kept: a test on the held stream PC made it: snv silent:strih-snv started" in r.stdout
+    assert idle.receivers() == ["obs", "obs"] and len(idle.pages()) == 1
+
+
+def test_what_one_test_leaves_broken_is_told_under_the_next_hold_too(idle):
+    idle.lease(borrowed(ago=600))
+    idle.start(alarm("clock:mixer", "dstack", ago=300, words="mixer has no clock"))
+    assert quiet(idle.look(), idle)
+    idle.lease(borrowed(ago=60, repo="zbynekdrlik/mediabox"))
+    idle.start(alarm(ago=30))
+    assert quiet(idle.look(), idle)
+    idle.later(190)
+    idle.look()
+    assert idle.receivers() == ["dstack"], "the second hold keeps back what began in it, no more"
+
+
+def test_a_run_that_takes_the_pc_anew_is_the_same_test(idle):
+    idle.lease(borrowed(ago=600))
+    idle.start(alarm(ago=300))
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.lease(borrowed(ago=10))
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.later(190)
+    assert quiet(idle.look(**PAGES_ON), idle)
+
+
+def test_a_production_the_first_look_finds_running_is_a_service(rig):
+    """The state was lost in a service that runs over its plan; the hold is older than the service."""
+    rig.lease(borrowed(ago=7200))
+    rig.start(alarm(ago=60))
+    rig.look()
+    assert rig.receivers() == ["obs"]
+
+
+def test_an_alarm_that_came_and_went_long_after_a_test_while_the_box_was_silent_is_told(idle):
+    idle.lease(borrowed(ago=600))
+    idle.look()
+    idle.lease()
+    idle.later(3600)
+    a = alarm(ago=600)
+    idle.serve(ended=[dict(a, end=a["start"] + 300, reason="over")])
+    idle.look()
+    [(to, text)] = idle.told()
+    assert to == "obs" and "OVER ALREADY" in text
+
+
+def test_our_own_trial_on_the_stream_pc_has_no_minutes_after_it(idle):
+    idle.lease(held(resources=["stream-snv", "strih-snv"]))
+    idle.start(alarm(ago=60))
+    r = idle.look()
+    assert quiet(r, idle) and "kept: a trial of the alarms made it: snv " in r.stdout
+    idle.lease()
+    idle.look()
+    assert idle.receivers() == ["obs"]
+
+
+def test_a_state_of_another_version_is_read(idle):
+    """The one before has no word of a test, a later one may have words of its own."""
+    idle.start(alarm(ago=60))
+    idle.look()
+    state = json.loads(idle.state.read_text())
+    for v in state.values():
+        for k in ("plan", "service", "serving", "quiet", "away", "back", "read"):
+            v.pop(k, None)
+        v["trial"], v["of a later version"] = None, 1
+        for r in v["records"]:
+            r["of a later version"] = 1
+    idle.state.write_text(json.dumps(state))
+    idle.lease(borrowed())
+    idle.start(alarm("clocks", "dstack", ago=5, words="3 clocks lost their lock: a, b, c"))
+    r = idle.look()
+    assert (r.returncode, r.stderr, idle.receivers()) == (0, "", ["obs"]), "a production found running then is no service"
+
+
+def test_an_alarm_of_a_test_that_is_over_as_a_service_begins_is_finished(idle):
+    a = alarm(ago=60)
+    idle.lease(borrowed())
+    idle.start(a)
+    assert quiet(idle.look(), idle)
+    idle.end(a)
+    idle.plan(running=SERVICE)
+    idle.look()
+    [(to, text)] = idle.told()
+    assert to == "obs" and "OVER ALREADY" in text
+    assert all(r["done"] and not r["trial"] for r in json.loads(idle.state.read_text())["snv"]["records"])
+
+
+def test_what_began_before_the_test_is_told(idle):
+    idle.lease(borrowed(ago=60))
+    idle.start(alarm(ago=300))
+    idle.look()
+    assert idle.receivers() == ["obs"]
+
+
 # --- the owner's phone ------------------------------------------------------------------------------------
 
 KEYS = ("silent:stream-snv", "production:10.0.0.1:8910", "clocks", "network")
+
+
+def test_a_box_that_was_switched_off_pages_nobody_again(known):
+    """The rig went off a minute after the last picture: nobody knows any more whether something is lost."""
+    known.start(alarm(ago=60))
+    on = {"RIG_ALARM_WATCH_PAGES": "lost"}
+    known.look(**on)
+    known.off()
+    for _ in range(3):
+        known.later(620)
+        known.look(**on)
+    assert len(known.pages()) == 1
+    # Switched on again its server says "on" until it knows better: not a word of it before that.
+    known.on()
+    known.look(**on)
+    known.later(100)
+    known.look(**on)
+    assert len(known.pages()) == 1
+    known.later(520)
+    known.look(**on)
+    assert len(known.pages()) == 2, "a production runs and the pictures are still lost"
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["restreamer answers late", "it never does"])
+def test_a_box_back_after_a_long_time_is_not_believed_before_it_read_restreamer(known, answers):
+    """It says "a production runs" of the alarm it left open, for as long as nothing tells it better."""
+    on = {"RIG_ALARM_WATCH_PAGES": "lost"}
+    known.start(alarm(ago=60))
+    known.look(**on)
+    known.off()
+    known.look(**on)
+    known.later(3600)
+    known.on()
+    known.serve(unread_s=5)
+    for _ in range(2):
+        known.look(**on)
+        known.later(300)
+    assert len(known.pages()) == 1
+    if answers:
+        known.serve(unread_s=None)
+        known.look(**on)
+        known.later(100)
+        known.look(**on)
+        assert len(known.pages()) == 1, "its no takes a minute to end the production"
+        known.later(100)
+    else:
+        known.later(320)
+    known.look(**on)
+    assert len(known.pages()) == 2, "a production runs, or nobody can tell for a quarter of an hour"
+
+
+def test_a_box_that_did_not_answer_for_a_moment_pages_at_once(known):
+    known.start(alarm(ago=60))
+    known.down()
+    known.look(RIG_ALARM_WATCH_PAGES="lost")
+    known.later(300)
+    known.serve()
+    known.look(RIG_ALARM_WATCH_PAGES="lost")
+    assert len(known.pages()) == 1
 
 
 def test_no_alarm_pages_while_no_page_is_switched_on(known):

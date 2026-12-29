@@ -80,6 +80,10 @@ pub struct Events {
     /// entry of their own, today first, then each later date with an entry.
     pub upcoming: Vec<EventDay>,
     pub plan: Vec<EventSlot>,
+    /// Entries of the stored plan the server could not read and left out:
+    /// with any, `running` and `next` may miss an event (#432).
+    #[serde(default)]
+    pub unread: usize,
 }
 
 const DAYS: [(&str, Weekday); 7] = [
@@ -264,6 +268,7 @@ pub fn events_at(plan: Vec<EventSlot>, now: i64, production: bool) -> Events {
             .cloned()
             .collect(),
         plan,
+        unread: 0,
     }
 }
 

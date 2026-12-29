@@ -18,13 +18,19 @@ took the start. An alarm that is over before anybody was told is one line, never
 dcontroller proves its alarms on real faults it makes itself, with the venue's machines under its lease (`TRIAL`). A
 `box` alarm that begins in such a trial is nobody's to fix: it stays in the journal, told to no session and no phone
 (#362). One still open when the machines are given back is told then, nobody made it; one that is over is done with.
+
+A test broadcast of any project is the same (#432): what begins while somebody holds the venue's stream PC and no service
+runs there. A service is an event of the venue's plan, and its production for as long as it goes on after the planned
+end; what began in one is never a test's, however old the hold is. A tester gives the PC back at once and the production
+goes off a minute later, so a hold counts for TAIL_S after it was last seen. A plan that does not read stands as it was
+last read for PLAN_S, no longer than to its next event; after that nothing is held back until it reads again.
 """
 from __future__ import annotations
 
 import os
 import re
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -33,6 +39,10 @@ import rig_lease_state as rls  # noqa: E402
 
 US, METER_PROJECT = common.US, "dstack"
 TRIAL = "alarm-trial"  # the lease's `job` of dcontroller's own trial of the alarms
+STREAM = "stream-"     # the stream PC among a venue's atoms in the lease's table
+TAIL_S = 180
+PLAN_S = 900
+LOOKS_S = 60          # two looks: what came and went between them
 CONFIRM_S = 90
 WELL_S = 60
 JUDGED_S = 60     # the judge looks every 5 s; the page says it stopped from here on, too
@@ -42,6 +52,9 @@ KEEP_S = 7 * 86400
 MOST_LINES = 12
 WORDS = 300
 PAGE_GAP_S = 600  # airuleset lets one page of a check out in ten minutes
+AWAY_S = 600      # a box silent this long was off; started again it says "a production runs" of an alarm it left open,
+BACK_S = 180      # until restreamer told it better, and 60 s more
+BACK_MOST_S = 900  # restreamer may be what is dead in a production
 # The judge's word -> the project dcontroller may write to: dsync is reached through dstack (airuleset's peer-links.json).
 ROUTE = {"dsync": "dstack"}
 # The meter's alarms in Changes and the dstack ticket each answers.
@@ -83,10 +96,10 @@ class Record:
     done: bool = False       # the end was taken, too
     paged_at: int | None = None  # the owner's phone had it last
     gone: int | None = None  # since when the box does not list it
-    trial: bool = False      # it began in our trial that still runs
+    trial: bool = False      # it began in our trial or somebody's test that still runs
 
     def due(self) -> bool:
-        return not self.done and not self.trial and (self.to is None or self.end is not None)
+        return not self.done and (not self.trial if self.to is None else self.end is not None)
 
 
 @dataclass
@@ -98,7 +111,16 @@ class Venue:
     wrong: dict = field(default_factory=dict)   # {own key: since when}, before it is an alarm
     well: dict = field(default_factory=dict)    # {own key: since when it is good again}, before that is its end
     records: list = field(default_factory=list)
-    trial: int | None = None                    # since when our trial ran there, as the last look had it
+    plan: dict = field(default_factory=dict)    # {"at", "runs", "next"}: its plan of events as it was last read
+    # A service runs: an event of the plan, or its production still does. A production the first look finds may be one
+    serving: bool = True
+    service: int | None = None                  # the last look in one
+    away: int | None = None                     # the first look its box did not answer, of those in a row
+    back: int | None = None                     # its first answer after AWAY_S of them
+    read: int | None = None                     # since when its judge reads whether a production runs
+    # The holds whose alarms are kept back: {"run": whose, "ours": a trial of ours, "start": what began before it is not its,
+    # "seen": the last look that saw it}
+    quiet: list = field(default_factory=list)
 
 
 def new_venue(now: int, cursor: dict | None) -> Venue:
@@ -120,9 +142,15 @@ def _is(value, *kinds) -> bool:
 
 def restore(raw) -> Venue:
     """The venue `stored` wrote; ValueError, KeyError, TypeError or AttributeError when it does not read."""
-    v = Venue(**dict(raw, cursor=cursor_of(raw["cursor"]), records=[Record(**r) for r in raw["records"]]))
+    def known(kind, d: dict) -> dict:  # another version's state may have more
+        return {f.name: d[f.name] for f in fields(kind) if f.name in d}
+
+    more = {"cursor": cursor_of(raw["cursor"]), "records": [Record(**known(Record, r)) for r in raw["records"]]}
+    v = Venue(**{"serving": False, **known(Venue, raw), **more})
     fine = (_is(v.since, int) and _is(v.production, str, None) and _is(v.blind, bool) and _is(v.wrong, dict)
-            and _is(v.trial, int, None)
+            and _is(v.serving, bool) and all(_is(t, int, None) for t in (v.service, v.away, v.back, v.read))
+            and (v.plan == {} or (_is(v.plan["at"], int) and _is(v.plan["runs"], bool) and _is(v.plan["next"], int, None)))
+            and all(_is(w["run"], str) and _is(w["ours"], bool) and _is(w["start"], int) and _is(w["seen"], int) for w in v.quiet)
             and _is(v.well, dict) and all(_is(t, int) for t in [*v.wrong.values(), *v.well.values()])
             and all(all(_is(x, str) for x in (r.source, r.key, r.words, r.last, r.project, r.reason))
                     and all(_is(x, int, None) for x in (r.start, r.end, r.gone, r.paged_at))
@@ -139,7 +167,7 @@ def alarms_of(doc) -> dict:
     """DOC as GET /api/alarms gives it, its words cleaned; ValueError when it is not that: never read as "no alarm"."""
     if not (isinstance(doc, dict) and isinstance(doc.get("open"), list) and isinstance(doc.get("ended"), list)
             and _is(doc.get("judged_s"), int, None) and _is(doc.get("production"), str, None)
-            and _is(doc.get("error"), str, None)):
+            and _is(doc.get("error"), str, None) and _is(doc.get("unread_s"), int, None)):
         raise ValueError("no list of alarms")
     items = {}
     for a in [*doc["ended"], *doc["open"]]:  # one that ended between the two reads of the box: the open one wins
@@ -149,11 +177,15 @@ def alarms_of(doc) -> dict:
         a = {k: common.plain(v, WORDS) for k, v in a.items()}
         items[a["key"], a["start"]] = a
     return {"items": items, "judged_s": doc.get("judged_s"), "production": common.plain(doc.get("production"), WORDS),
-            "error": common.plain(doc.get("error"), WORDS)}
+            "error": common.plain(doc.get("error"), WORDS), "unread": doc.get("unread_s") is not None}
 
 
 def answered(name: str, v: Venue, doc: dict, now: int) -> str:
     """Take in an answer (`alarms_of`); -> its line for the journal."""
+    if v.away is not None and now - v.away >= AWAY_S:
+        v.back, v.read = now, None
+    v.away = None
+    v.read = None if doc["unread"] else now if v.read is None else min(v.read, now)
     known = {(r.key, r.start): r for r in v.records if r.source == "box"}
     for at, a in doc["items"].items():
         r = known.get(at)
@@ -192,6 +224,7 @@ def silent(name: str, v: Venue, why: str, unreachable: bool, now: int) -> tuple:
     """The box did not answer, or not with its alarms; UNREACHABLE: as when its power is off. -> (its line for the
     journal, whether that is an error)."""
     key = f"box:{name}"
+    v.away = now if v.away is None else min(v.away, now)
     due = v.production == "on" or v.blind or not unreachable
     _own(v, key, f"{name.upper()}'s dcontroller box does not answer, nobody judges that venue: {why}", due, now)
     if due:
@@ -271,35 +304,84 @@ def _meter(v: Venue, e: dict) -> None:
     v.records.append(Record("mdns", key, e["at"], words, words, METER_PROJECT))
 
 
-# --- dcontroller's own trial of the alarms -------------------------------------------------------------------
+# --- our own trial of the alarms, and a test on a leased stream PC -------------------------------------------
 
-def trial_since(doc, atoms) -> int | None:
-    """Since when a living trial of ours holds one of ATOMS in DOC, the lease's answer; None when none does.
-    ValueError when DOC is no such answer."""
+def holds(doc, atoms) -> list:
+    """[(its run, whether it is a trial of ours, since when)] of the living holders in DOC, the lease's answer, that count at the venue
+    with ATOMS: a trial of ours on any of its machines, anybody else on its stream PC. ValueError when DOC is no such
+    answer."""
     if not isinstance(doc, dict) or not isinstance(doc.get("holders"), list):
         raise ValueError("no list of the lease's holders")
-    since = [rls.parse_ts(h.get("acquired_at")) for h in doc["holders"] if isinstance(h, dict)
-             and h.get("job") == TRIAL and common.project_of(h) == US and h.get("stale") is not True
-             and (h.get("resources") is None or set(h["resources"]) & set(atoms))]
-    return min((int(t.timestamp()) for t in since if t is not None), default=None)
-
-
-def keep(v: Venue, since: int | None, heard: bool) -> list:
-    """Hold back what began in the trial that runs SINCE then (None: no trial). What is over at the first answer
-    (HEARD) after a trial was its own too: no look may have seen it. -> the alarms it made, for the journal."""
-    kept, began = [], v.trial if since is None else since
-    if heard or since is not None:
-        v.trial = since
-    for r in v.records:
-        if r.source != "box" or r.to is not None or r.done:
+    out = []
+    for h in doc["holders"]:
+        since = rls.parse_ts(h.get("acquired_at")) if isinstance(h, dict) and h.get("stale") is not True else None
+        if since is None:
             continue
+        ours = h.get("job") == TRIAL and common.project_of(h) == US
+        at = [a for a in atoms if ours or a.startswith(STREAM)]
+        if h.get("resources") is None or set(h["resources"]) & set(at):
+            out.append((f"{h.get('repo')}#{h.get('run_id')}", ours, int(since.timestamp())))
+    return out
+
+
+def planned(v: Venue, doc, now: int) -> None:
+    """Take in the plan, GET /api/events; ValueError when DOC is no such answer."""
+    after = doc.get("next") if isinstance(doc, dict) else None
+    if (not isinstance(doc, dict) or "running" not in doc
+            or not (after is None or (isinstance(after, dict) and _is(after.get("start"), int)))):
+        raise ValueError("no plan of events")
+    # An entry the box could not read may be the event that runs now.
+    v.plan = {"at": now, "runs": doc["running"] is not None or bool(doc.get("unread")), "next": after and after["start"]}
+
+
+def serves(v: Venue, now: int) -> None:
+    """Whether a service runs at V, once its production and its plan are taken in."""
+    p = v.plan
+    event = bool(p) and (p["runs"] or (p["next"] is not None and now >= p["next"]))
+    v.serving = event or (v.serving and v.production == "on")
+    if v.serving:
+        v.service = now
+
+
+def _plan_known(v: Venue, now: int) -> bool:
+    return bool(v.plan) and now - v.plan["at"] < PLAN_S
+
+
+def keep(v: Venue, held: list, heard: bool, now: int) -> tuple:
+    """Hold back what began in a trial of ours or a test: HELD, as `holds` has them. What is over at the first answer
+    (HEARD) after one was its own too: no look may have seen it. One that was told while nobody knew of the test pages no
+    more, and who was told gets its end. -> (the alarms nobody is told of, whether a trial of ours made one), for the
+    journal."""
+    if v.serving:
+        v.quiet, held = [w for w in v.quiet if w["ours"]], [h for h in held if h[1]]
+    here = {h[:2] for h in held}
+
+    def lives(w: dict) -> bool:
+        return (w["run"], w["ours"]) in here or (not w["ours"] and now - w["seen"] < TAIL_S)
+
+    for run, ours, since in held:
+        w = next((w for w in v.quiet if (w["run"], w["ours"]) == (run, ours)), None)
+        if w is None:
+            start = since if ours or v.service is None else max(since, v.service + 1)
+            v.quiet.append(w := {"run": run, "ours": ours, "start": start, "seen": now})
+        w["seen"] = now
+    kept, trial = [], False
+    for r in v.records:
+        if r.source != "box" or r.done:
+            continue
+        its = [w for w in v.quiet if (w["ours"] or _plan_known(v, now)) and w["start"] <= r.start <= w["seen"] + (LOOKS_S if w["ours"] else TAIL_S)]
         if r.end is None:
-            r.trial = since is not None and r.start >= since
-        elif began is not None and r.start >= began:
-            r.done = True
-        if r.trial or r.done:
+            its = [w for w in its if lives(w)]
+        r.trial = bool(its)
+        if r.to is not None:
+            continue
+        r.done = r.end is not None and bool(its)
+        if its:
             kept.append(r)
-    return kept
+            trial = trial or any(w["ours"] for w in its)
+    if heard:
+        v.quiet = [w for w in v.quiet if lives(w)]
+    return kept, trial
 
 
 # --- who is told -------------------------------------------------------------------------------------------
@@ -382,11 +464,17 @@ def pages_on(words: str) -> list:
     return [p for p in PAGES if p.kind in names]
 
 
+def _believed(v: Venue, now: int) -> bool:
+    """Whether its "a production runs" may ring the phone: at once, but not when its box was off."""
+    return (v.back is None or now - v.back >= BACK_MOST_S
+            or (v.read is not None and now - max(v.read, v.back) >= BACK_S))
+
+
 def pages_due(v: Venue, on: list, now: int) -> list:
     """[(page, the open alarms it is about, oldest first)]: what the owner's phone is to be told of V now. One page is
     about all of its kind, and none is tried within PAGE_GAP_S of the last."""
     out = []
-    for page in on if v.production == "on" else []:
+    for page in on if v.production == "on" and _believed(v, now) else []:
         mine = [r for r in v.records if r.source == "box" and re.fullmatch(page.keys, r.key)]
         last = max((r.paged_at for r in mine if r.paged_at is not None), default=None)
         lasting = sorted((r for r in mine if r.end is None and not r.trial), key=lambda r: (r.start, r.key))
