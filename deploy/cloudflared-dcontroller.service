@@ -2,7 +2,7 @@
 Description=Cloudflare Tunnel connector for dcontroller
 Documentation=https://github.com/zbynekdrlik/dcontroller
 Wants=network-online.target
-After=network-online.target dcontroller.service
+After=network-online.target mcontrol.service
 
 [Service]
 Type=simple

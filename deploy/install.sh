@@ -30,44 +30,25 @@ unit=/etc/systemd/system/mcontrol.service
 test -x "$src/mcontrol" || { echo "missing $src/mcontrol" >&2; exit 1; }
 test -f "$src/web/index.html" || { echo "missing $src/web/index.html" >&2; exit 1; }
 
-# An install under this project's older name is moved here first (#197). Any
-# exit before the last line of this script moves it back as it was.
-# shellcheck source=move-in.sh source-path=SCRIPTDIR
-. "$src/move-in.sh"
-swapped=0
-sni_new=""   # the SNI proxy's new config, until it is in place
-at_exit() {
-    # PIPE too: whoever read our words may be gone, and saying the next one
-    # must not end the way back.
-    trap '' INT TERM HUP PIPE
-    set +e
-    if [ -n "$sni_new" ]; then rm -f "$sni_new"; fi
-    move_back
-}
-trap at_exit EXIT
-trap 'exit 1' INT TERM HUP PIPE
 # A program that works in the hall under one of this server's locks stops
 # when they give no answer for 10 s (docs/work-locks.md): nothing is changed
 # while one holds a lock. DC_OVER_LOCKS=1 goes on all the same.
 locks_free() {
-    local n bind said
+    local at said
     [ "${DC_OVER_LOCKS:-}" != 1 ] || return 0
-    for n in "$now" "$was"; do
-        [ -x "/opt/$n/$n" ] && [ -f "/etc/$n/config.toml" ] || continue
-        bind=$("/opt/$n/$n" --check-config "/etc/$n/config.toml") || continue
-        said=$(curl -sS -m 5 -w '\n%{http_code}' "http://$bind/api/locks" 2>/dev/null) || continue   # it does not run
-        case ${said##*$'\n'} in
-            200 | 404) ;;   # 404: a release from before the locks
-            *) echo "the running server cannot say yet who works under its locks, try again in a minute; nothing changed" >&2; return 1 ;;
-        esac
-        if grep -q '"state":"program"' <<<"$said"; then
-            echo "a program works under a lock of this server, nothing changed: $(grep -o '"who":"[^"]*"' <<<"$said" | sort -u | tr '\n' ' ')" >&2
-            return 1
-        fi
-    done
+    [ -x "$opt/mcontrol" ] && [ -f "$cfg" ] || return 0
+    at=$("$opt/mcontrol" --check-config "$cfg") || return 0
+    said=$(curl -sS -m 5 -w '\n%{http_code}' "http://$at/api/locks" 2>/dev/null) || return 0   # it does not run
+    if [ "${said##*$'\n'}" != 200 ]; then
+        echo "the running server cannot say yet who works under its locks, try again in a minute; nothing changed" >&2
+        return 1
+    fi
+    if grep -q '"state":"program"' <<<"$said"; then
+        echo "a program works under a lock of this server, nothing changed: $(grep -o '"who":"[^"]*"' <<<"$said" | sort -u | tr '\n' ' ')" >&2
+        return 1
+    fi
 }
 locks_free
-if move_needed; then move_in; fi
 
 id mcontrol >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin mcontrol
 install -d -m 0755 "$opt"
@@ -88,6 +69,9 @@ healthy() {   # the service answers /api/version within ~15 s
 }
 
 had_old=0
+swapped=0
+sni_new=""   # the SNI proxy's new config, until it is in place
+trap 'if [ -n "$sni_new" ]; then rm -f "$sni_new"; fi' EXIT
 [ -x "$opt/mcontrol" ] && had_old=1
 
 step() { "$@" || echo "rollback step failed: $*" >&2; }
@@ -100,7 +84,6 @@ rollback() {
     trap '' INT TERM HUP PIPE   # finish the restore even if signalled again or nobody reads it
     set +e
     echo "install failed; rolling back" >&2
-    [ "$moved" = 1 ] && exit 1   # `move_back` does it all
     if [ "$had_old" = 1 ] && [ "$swapped" = 0 ]; then
         echo "failed before the swap; the running version is untouched" >&2
     elif [ "$had_old" = 1 ]; then
@@ -214,12 +197,10 @@ systemctl reset-failed mcontrol.service 2>/dev/null || true
 systemctl restart mcontrol.service
 healthy || false
 served=$(curl -fsS -m 2 "http://$bind/api/version")
-trap - ERR
-trap 'exit 1' INT TERM HUP PIPE
+trap - ERR INT TERM HUP PIPE
 echo "mcontrol $served active"
-# The rollback needed the previous release only until the new one answered;
-# a move may still go back, so there it stays to the end.
-if [ "$moved" = 0 ]; then rm -rf "$opt/mcontrol.old" "$opt/web.old" "$unit.old"; fi
+# The rollback needed the previous release only until the new one answered.
+rm -rf "$opt/mcontrol.old" "$opt/web.old" "$unit.old"
 
 # The far senders' bridges (#190): their template unit and the server's
 # right to start, stop and restart them (polkit, that unit only). A running
@@ -283,7 +264,6 @@ if [ -n "$sni_new" ]; then
         systemctl daemon-reload
         systemctl enable -q mcontrol-sni.service
         systemctl reset-failed mcontrol-sni.service 2>/dev/null || true
-        move_proxy
         if systemctl restart mcontrol-sni.service && systemctl is-active -q mcontrol-sni.service; then
             rm -f "$sni_cfg.old" "$sni_unit.old"
             echo "sni proxy: listening ($sni_cfg)"
@@ -310,9 +290,4 @@ if [ -n "$sni_new" ]; then
             exit 1
         fi
     fi
-fi
-
-if [ "$moved" = 1 ]; then
-    move_done
-    rm -rf "$opt/mcontrol.old" "$opt/web.old" "$unit.old"
 fi
