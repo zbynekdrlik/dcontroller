@@ -60,8 +60,8 @@ class Page:
 # and while a production runs. A lost clock comes again and again (the owner's rule of 13.9.2026), lost pictures and
 # sound too (as camera-box's pager told the owner of them, camera-box#1642).
 PAGES = (
-    Page("stream-box", r"silent:stream-.*", "streamovací počítač neodpovedá alebo na ňom nebeží OBS"),
-    Page("strih-box", r"silent:strih-.*", "strih neodpovedá alebo na ňom nebeží program, ktorý strihá"),
+    Page("stream-box", r"silent:stream-.*", "streamovací počítač neodpovedá, nebeží na ňom OBS alebo doň nejde žiadny obraz"),
+    Page("strih-box", r"silent:strih-.*", "strih neodpovedá, nebeží na ňom program, ktorý strihá, alebo doň nejde žiadny obraz"),
     Page("production", r"production:.*", "streamovanie má poruchu alebo o sebe nedáva vedieť"),
     Page("clocks", r"clocks|clock(-service)?:.*", "stratené spoločné hodiny ({who}), hrozí výpadok zvuku a obrazu", True),
     Page("lost", r"lost:.*", "stráca sa obraz alebo zvuk ({who})", True),
