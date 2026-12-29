@@ -61,6 +61,7 @@ class Page:
 # sound too (as camera-box's pager told the owner of them, camera-box#1642).
 PAGES = (
     Page("stream-box", r"silent:stream-.*", "streamovací počítač neodpovedá alebo na ňom nebeží OBS"),
+    Page("strih-box", r"silent:strih-.*", "strih neodpovedá alebo na ňom nebeží program, ktorý strihá"),
     Page("production", r"production:.*", "streamovanie má poruchu alebo o sebe nedáva vedieť"),
     Page("clocks", r"clocks|clock(-service)?:.*", "stratené spoločné hodiny ({who}), hrozí výpadok zvuku a obrazu", True),
     Page("lost", r"lost:.*", "stráca sa obraz alebo zvuk ({who})", True),
