@@ -95,7 +95,13 @@ def _link(label, a, b, minutes, program, fails, notes):
             fails.append(f"{label}: {key} not published")
         elif d:
             fails.append(f"{label}: {d} {what}")
-    fails += _signal(label, b) + [f"{label}: {d} {what}" for key, what in LATE if (d := _delta(a, b, key))]
+    fails += _signal(label, b)
+    for key, what in LATE:
+        d = _delta(a, b, key)
+        if d is None and key in b:
+            fails.append(f"{label}: {key} not published")
+        elif d:
+            fails.append(f"{label}: {d} {what}")
     lost = _delta(a, b, "jxs_lost_frames")  # vswitcher's: a picture that never came, or that the camera left out itself
     if lost is None and "jxs_lost_frames" in b:
         fails.append(f"{label}: jxs_lost_frames not published")
@@ -296,11 +302,14 @@ def _services(host):
                         if s.get("active") in STOPPED and s.get("state") != "on"}}
 
 
-def _instead(host, side):
-    """The program that has the box in its OBS's place and its status, or its OBS's None. A stream PC whose OBS neither
-    answers nor refuses is read as OBS's: what reads or drives that OBS itself says so."""
+def _instead(host, side, app):
+    """The program that has the box in its OBS's place and its status, or its OBS's None. APP: the stream PC's program when
+    a run knows it. A stream PC whose OBS neither answers nor refuses is read as OBS's: what reads or drives that OBS
+    itself says so."""
     if side == "strih":
         return vswitcher, vswitcher.cutting(_get, host)
+    if app:
+        return streamer, (streamer.on(_get, host) or {}) if app == streamer.APP else None
     status = streamer.on(_get, host)
     try:
         return streamer, None if status and _obs_runs(host) else status
@@ -309,9 +318,9 @@ def _instead(host, side):
         return streamer, None
 
 
-def _side(host, side):
-    of, status = _instead(host, side)
-    if status:
+def _side(host, side, app=None):
+    of, status = _instead(host, side, app)
+    if status is not None:
         found, own = _services(host), of.side(_get, host, status)
         return {**own, "versions": {**found["versions"], **own["versions"]}, "stopped": found["stopped"],
                 "read_at": time.monotonic()}
@@ -330,12 +339,12 @@ def _camera(host):
     return dict({k: d.get(k) for k in CAMERA_KEYS}, counters_since=since, **_services(host))
 
 
-def snapshot(v, load):
-    """Every box read once, all at the same time: a box that does not answer costs its own timeout only. A stop
+def snapshot(v, load, app=None):
+    """Every box read once (APP: the stream PC's program, None = the one found), all at the same time: a box that does not answer costs its own timeout only. A stop
     (SIGINT, the lease lost) leaves at once, never after a hung read: the clean-up turns the stream off."""
     pool = ThreadPoolExecutor(max_workers=len(v["cameras"]) + 2)
     try:
-        sides = {side: pool.submit(_side, v[side], side) for side in ("strih", "stream")}
+        sides = {side: pool.submit(_side, v[side], side, app) for side in ("strih", "stream")}
         cams = {cam: pool.submit(_camera, f"{v['camera_net']}.{CAMERA_HOST + int(cam[3:])}") for cam in v["cameras"]}
         return {"load": load, "cams": {cam: d for cam, f in cams.items() if (d := f.result())},
                 **{side: f.result() for side, f in sides.items()}}
@@ -382,6 +391,18 @@ def stream(host, app=None):
     return streamer.Streamer(host) if (app or on_stream(host)) == streamer.APP else Obs(host)
 
 
+def found_on(host):
+    """(which program, its outputs) before something is started on the stream PC HOST: the one that has it, but with both
+    programs running the one that has an output on, for that may be a service."""
+    app = on_stream(host)
+    load = stream(host, app).load()
+    if app == "obs" and not any(load.values()) and streamer.on(_get, host):
+        beside = streamer.Streamer(host).load()
+        if any(beside.values()):
+            return streamer.APP, beside
+    return app, load
+
+
 def running(program):
     """Whether the stream PC's PROGRAM streams and records now: an OBS output that is on does, a broadcast of streamer's
     may still connect."""
@@ -402,7 +423,7 @@ def main(argv=None):
     app = a.of or on_stream(v["stream"])
     program = stream(v["stream"], app)
     started = []
-    if a.drive and any(program.load().values()):
+    if a.drive and any(found_on(v["stream"])[1].values()):
         print("rig-links-check: refused, the stream PC is already streaming or recording", file=sys.stderr)
         return 2
     try:
@@ -412,10 +433,10 @@ def main(argv=None):
                 started.append(out)
                 time.sleep(3)
             time.sleep(10)
-        first = snapshot(v, running(program))
+        first = snapshot(v, running(program), app)
         t0 = time.monotonic()
         time.sleep(a.minutes * 60)
-        last = snapshot(v, running(stream(v["stream"], app)))
+        last = snapshot(v, running(stream(v["stream"], app)), app)
         took = (time.monotonic() - t0) / 60
     finally:
         for out in reversed(started):

@@ -63,6 +63,7 @@ class Stand:
         self.on = state
         self.inputs, self.grows = copy.deepcopy(INPUTS), {}  # GROWS: what each read of the counts adds {part: {field: n}}
         self.starts = {"broadcast": "live", "recording": "writing"}  # what an output is once it was asked for
+        self.breaks = None  # a command it answers with this 5xx, though it does it
         self.asked, self.clients, self.during = [], set(), lambda name: None
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.at = f"127.0.0.1:{self.server.server_address[1]}"
@@ -138,6 +139,8 @@ class Stand:
                     self._answer(403, {"ok": False, "error": {"code": str(exc), "message": "this client is a tool"}})
                 else:
                     dark = name == "program" and any(x["id"] == args["source"] and x["signal"] != "ok" for x in stand.state["sources"])
+                    if stand.breaks:
+                        return self._answer(stand.breaks, {"ok": False, "error": {"code": "unavailable", "message": "no answer"}})
                     self._answer(200, {"ok": True, "rev": 1, **({"warning": "no_signal"} if dark else {})})
 
         return Handler

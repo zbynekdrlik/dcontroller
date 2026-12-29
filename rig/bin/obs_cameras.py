@@ -67,12 +67,13 @@ class Strih:
         return self.obs.o._rpc(self.obs.ws, request, data)
 
     def free(self) -> None:
-        for name, of in ((STRIH, lambda: self.obs), (streamer.called(None), lambda: rig_links_check.stream(self.stream))):
+        for name, read in ((STRIH, lambda: (None, self.obs.load())),
+                           (streamer.called(None), lambda: rig_links_check.found_on(self.stream))):
             try:
-                program = of()
-                if isinstance(program, streamer.Streamer):
-                    name = streamer.called(streamer.APP)
-                on = obs_scene.on_of(program.load())
+                app, load = read()
+                if app == streamer.APP:
+                    name = streamer.called(app)
+                on = obs_scene.on_of(load)
             except (Exception, SystemExit) as exc:  # noqa: BLE001 - a box that is not read may be on air
                 raise InUse(f"{name}: not read ({type(exc).__name__}: {exc})") from exc
             if on:

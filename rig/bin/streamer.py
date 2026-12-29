@@ -94,8 +94,10 @@ def side(get, host: str, status: dict) -> dict:
     picture, sound = (inputs.get(k) if counted else None for k in ("picture", "sound"))
     links = []
     if isinstance(picture, dict):
-        links.append(dict({"jxs_lost_frames": None, **_kept(picture, PICTURE)}, **since, kind="jxs", sink_input="JXS PGM src",
-                          source=picture.get("from"), jxs_undecodable=0))
+        said = dict(dict.fromkeys(("jxs_lost_frames", "repeated", "dropped")), **_kept(picture, PICTURE))
+        if None not in (said["dropped"], picture.get("surplus")):
+            said["dropped"] -= picture["surplus"]  # more pictures than the program takes: none of them missed its slot
+        links.append(dict(said, **since, kind="jxs", sink_input="JXS PGM src", source=picture.get("from"), jxs_undecodable=0))
     if isinstance(sound, dict) and "packets" in sound:
         links.append(dict(_kept(sound, {**SOUND, "signal": "signal"}), **since, kind="dante", sink_input="dante-input"))
     return {"app": APP, "connections": links, "versions": {APP: status.get("version")}}

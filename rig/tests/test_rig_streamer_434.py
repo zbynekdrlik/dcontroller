@@ -161,6 +161,16 @@ def test_a_stop_that_streamer_refuses_is_named(streamer, scripts):
     assert found["stop_failed"]["Stream"] == "Refusal: HTTP 403: this client is a tool"
 
 
+def test_a_service_on_streamer_is_seen_beside_an_idle_obs(streamer, obs, scripts, here):
+    """Somebody opens OBS during a service: nothing is started and no input is written."""
+    streamer(program="pro", preview="post", **ON)
+    obs.say("yes")
+    r = _script(scripts, OBS_OUTPUTS)
+    found = rt.obs_outputs.parse(r.stdout)
+    assert r.returncode == 1 and (found["app"], found["before"]) == ("streamer", BOTH)
+    assert rlc.main(["--venue", "pp", "--minutes", "0.1", "--drive"]) == 2 and obs.asked() == []
+
+
 def test_the_clean_up_stops_only_the_program_the_test_drove(streamer, obs, scripts):
     """Somebody went back to OBS during the test and began the event there."""
     stand = streamer(program="test", preview="post", **ON)
@@ -254,6 +264,25 @@ def test_a_cut_that_streamer_refuses_changed_nothing(streamer, scripts, tmp_path
     assert not file.exists() and _on(stand) == ("post", "pre")
 
 
+def test_a_cut_that_may_still_be_done_is_put_back(streamer, scripts, tmp_path):
+    """streamer answers 503 when its picture is slow, and the command stays in its queue."""
+    stand, file = streamer(program="post", preview="pre"), tmp_path / "scene.json"
+    stand.breaks = 503
+    assert _scene(scripts, "take", file).returncode == 1 and file.exists() and _on(stand) == ("test", "post")
+    stand.breaks = None
+    assert _scene(scripts, "restore", file).returncode == 0 and _on(stand) == ("post", "pre")
+
+
+def test_the_picture_is_changed_in_the_program_the_run_began_with(streamer, obs, scripts, tmp_path):
+    """OBS was opened since the read before the test; its scenes are not touched (the stand-in has none)."""
+    stand, file = streamer(program="post", preview="pre"), tmp_path / "scene.json"
+    obs.say("yes")
+    r = _script(scripts, OBS_SCENE, "take", "--state", str(file), "--of", "streamer")
+    assert r.returncode == 0 and _on(stand) == ("test", "post"), r.stderr
+    r = _script(scripts, OBS_SCENE, "restore", "--state", str(file), "--of", "streamer")
+    assert r.returncode == 0 and _on(stand) == ("post", "pre"), r.stderr
+
+
 def test_a_test_picture_that_is_dark_is_said(streamer, scripts, tmp_path):
     stand = streamer(program="post", preview="pre")
     stand.state["sources"][3]["signal"] = "off"
@@ -315,6 +344,10 @@ def test_pictures_that_come_too_late_are_a_fault(grade):
     stand, main = grade()
     stand.grows = {"picture": {"received": 200, "repeated": 4, "dropped": 5}, "sound": {"packets": 100}}
     assert main()[1] == ["JXS PGM src: 4 pictures shown twice", "JXS PGM src: 5 pictures too late"]
+    # more than the program takes is no fault
+    stand.inputs["picture"]["surplus"] = 0
+    stand.grows = {"picture": {"received": 200, "dropped": 5, "surplus": 5}, "sound": {"packets": 100}}
+    assert main()[1] == []
 
 
 def test_an_outage_that_lasts_at_the_end_is_a_fault_before_it_is_counted(grade):
@@ -340,10 +373,11 @@ def test_the_grade_ends_only_what_it_started(grade, obs):
 
         def takes_over(name):
             if name == "recording" and stand.state["broadcast"]["on"]:
-                obs.say("yes", streaming=True, recording=True)
+                obs.say("yes")
                 stand.on = left
         stand.during = takes_over
-        main()
+        # the window's end is read from streamer too: OBS has no output on and no link
+        assert main()[1] == ([] if left == "on" else ["stream streamer: version not read"])
         assert not stand.busy() and obs.asked() == [], left
 
 
@@ -354,6 +388,9 @@ def test_what_streamer_does_not_say_is_not_read_never_a_pass(grade):
     stand.inputs = {"sinceMs": INPUTS["sinceMs"], "picture": {k: v for k, v in INPUTS["picture"].items() if k != "lost"}}
     stand.grows = {"picture": {"received": 200}}
     assert main()[1] == ["JXS PGM src: jxs_lost_frames not published", "stream sound: not read"]
+    del stand.inputs["picture"]["repeated"], stand.inputs["picture"]["dropped"]
+    stand.inputs["picture"]["lost"] = 0
+    assert main()[1] == ["JXS PGM src: repeated not published", "JXS PGM src: dropped not published", "stream sound: not read"]
 
 
 def test_an_engine_that_started_again_in_the_window_is_named(grade):
@@ -420,8 +457,10 @@ def test_the_rig_check_reads_streamer_and_its_version(streamer, pp, monkeypatch)
     assert pp.faults() == {"OBS": [f"{NAME}: records and no event is live"]}
 
 
-def test_the_strihs_inputs_are_not_put_back_while_streamer_broadcasts(streamer, here):
+@pytest.mark.parametrize("obs_runs", ["no", "yes"])
+def test_the_strihs_inputs_are_not_put_back_while_streamer_broadcasts(streamer, obs, here, obs_runs):
     streamer(broadcast={"on": True, "state": "live"})
+    obs.say(obs_runs)
     strih = rt.obs_cameras.Strih.__new__(rt.obs_cameras.Strih)
     strih.stream, strih.restreamer = "stream-pp.remote.lan", "http://127.0.0.1:9"
     strih.obs = type("O", (), {"load": lambda self: dict(QUIET)})()

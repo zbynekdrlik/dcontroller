@@ -48,7 +48,7 @@ def get_json(url: str, timeout: float, address: str | None = None):
 
 
 class Refusal(OSError):
-    """The box answered and did not do it."""
+    """The box refused the command (4xx): it will not be done. A 5xx says nothing of that: it may still be."""
 
 
 def post_json(url: str, body: dict, timeout: float, client: str):
@@ -65,7 +65,7 @@ def post_json(url: str, body: dict, timeout: float, client: str):
             said = json.loads(said)["error"]["message"]
         except (ValueError, KeyError, TypeError):
             pass  # airuleset:script-ok no words of its own: its answer as it is
-        raise Refusal(f"HTTP {exc.code}: {str(said).strip()[:200]}") from exc
+        raise (Refusal if exc.code < 500 else OSError)(f"HTTP {exc.code}: {str(said).strip()[:200]}") from exc
 
 
 def event_live(read) -> tuple:

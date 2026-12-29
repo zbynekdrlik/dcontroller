@@ -17,7 +17,8 @@ The venue's stream PC and the OBS client are rig_links_check's own (`venue()`, `
 obs_phase2.py come from mediabox's helper bundle through RIG_MEDIABOX_SCRIPTS (rig/bin/PROVENANCE.md). OBS's
 websocket is on the rig LAN without a login. A stream PC that streamer has (dcontroller#434) is read and stopped there
 (`rig_links_check.stream`), and the answer has `"app": "streamer"`. `--of` names the program the run began with: the clean-up
-stops nothing of another one that took the PC over since.
+stops nothing of another one that took the PC over since. Without it, and with both programs running, the one that has an
+output on is the one named: nothing may be started beside it.
 
 Prints one JSON object on stdout once OBS was read (`parse()` reads it back):
     {"before": {"streaming": bool, "recording": bool}, "stopped": ["Stream" | "Record", ...],
@@ -102,10 +103,9 @@ def outputs(host: str, stop: bool, found: dict, wait: float = WAIT_S, until_off:
     one on is stopped, on a connection of its own as rig_links_check's `finally` does; with STOP or UNTIL_OFF both
     are read every READ_EVERY_S until off or WAIT has passed. A stop that fails is named and the read after it still
     runs; a read that fails raises."""
-    of = of or rig_links_check.on_stream(host)
+    of, before = (of, rig_links_check.stream(host, of).load()) if of else rig_links_check.found_on(host)
     if of == streamer.APP:
         found["app"] = of
-    before = rig_links_check.stream(host, of).load()
     found.update(before=before, stopped=[], stop_failed={}, off_after={}, after=None, error=None)
     _log(f"{host}: {_said(before)}")
     if not (stop or until_off) or not any(before.values()):
