@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 from datetime import datetime, timezone
@@ -113,7 +114,8 @@ class Sets:
 
 
 def give_left(kept: Path, client: str) -> str:
-    """The sets that a killed run left held, given back by what it KEPT -> what to say, "" when it left none."""
+    """The sets that a killed run left held, given back by what it KEPT, which goes with it: also when their time is over, or
+    when it cannot be used -> what to say, "" when it left none."""
     try:
         held = json.loads(kept.read_text(encoding="utf-8"))
         names, until, address = ", ".join(held["locks"]), _utc(held["until"]), held["address"]
@@ -121,7 +123,11 @@ def give_left(kept: Path, client: str) -> str:
     except FileNotFoundError:
         return ""
     except NOT_READ as exc:
-        return f"what gives its sets back was not read from {kept}: {type(exc).__name__}"
+        kept.unlink(missing_ok=True)
+        return f"it held a set, and what gives it back could not be used: {type(exc).__name__}: free by itself when its time is over"
+    if held["until"] <= time.time():
+        kept.unlink(missing_ok=True)
+        return f"{names}: the hold is over by itself since {until}"
     try:
         given = rig_http.post_json(url, body, READ_S, client, address)["given"]
         kept.unlink(missing_ok=True)

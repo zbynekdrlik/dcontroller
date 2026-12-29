@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -340,7 +341,7 @@ def test_the_sets_a_killed_release_test_still_held_are_given_back_until_it_is_do
         folder = rtr.decode.root() / run_id
         folder.mkdir(parents=True)
         kept = folder / "lock-lease"
-        kept.write_text(json.dumps({"lease": "l-7", "until": 1_798_300_000, "locks": ["master-live"], "address": None,
+        kept.write_text(json.dumps({"lease": "l-7", "until": int(time.time()) + 3600, "locks": ["master-live"], "address": None,
                                     "url": "https://dc.example/api/readiness"}))
         report = store.read_report(store.report_path(s.report_dir, run_id))
         store.write_report(s.report_dir, dict(report, steps=[{"step": x, "ok": True, "lines": []} for x in steps]))
@@ -349,7 +350,7 @@ def test_the_sets_a_killed_release_test_still_held_are_given_back_until_it_is_do
             assert s.listing()["running"] and told == [], "one that runs keeps them"
         s.systemd.running.clear()
         [run] = s.listing()["runs"]
-        assert run["steps"][-1]["lines"][-1].startswith("master-live may be held until 2026-") and len(told) == 1
+        assert run["steps"][-1]["lines"][-1].startswith("master-live may be held until 20") and len(told) == 1
         s.listing()
         assert len(told) == 1, "not at every look"
         clock[0] += timedelta(seconds=61)

@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import threading
+import time
 from http.server import HTTPServer
 from urllib.error import URLError
 
@@ -263,7 +264,7 @@ def test_the_sets_of_a_killed_run_are_given_back_by_what_it_kept(tmp_path):
     server = HTTPServer(("127.0.0.1", 0), _Gives)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     kept = tmp_path / "lock-lease"
-    left_by = {"lease": "l-9", "until": 1_798_300_000, "locks": ["master-live"], "address": None,
+    left_by = {"lease": "l-9", "until": int(time.time()) + 3600, "locks": ["master-live"], "address": None,
                "url": f"http://127.0.0.1:{server.server_port}/api/readiness"}
     try:
         assert rr.live_lock.give_left(kept, "a test") == "", "it left none"
@@ -277,10 +278,14 @@ def test_the_sets_of_a_killed_run_are_given_back_by_what_it_kept(tmp_path):
         server.server_close()
     kept.write_text(json.dumps(left_by))
     said = rr.live_lock.give_left(kept, "a test")
-    assert said.startswith("master-live may be held until 2026-12-26T") and str(kept) in said and kept.exists()
-    for broken in ("", "l-9\n", "[]", '{"lease": "l-9"}'):
+    assert said.startswith("master-live may be held until 20") and str(kept) in said and kept.exists()
+    kept.write_text(json.dumps(dict(left_by, until=1_798_300_000)))
+    assert rr.live_lock.give_left(kept, "a test") == "master-live: the hold is over by itself since 2026-12-26T15:46:40Z"
+    assert not kept.exists(), "nobody is asked about it any more"
+    for broken in ("", "l-9", "[]", '{"lease": "l-9"}'):
         kept.write_text(broken)
-        assert rr.live_lock.give_left(kept, "a test").startswith("what gives its sets back was not read from ")
+        assert rr.live_lock.give_left(kept, "a test").startswith("it held a set, and what gives it back could not be used: ")
+        assert not kept.exists()
 
 
 def test_a_stop_while_the_sets_are_asked_for_gives_them_back(ports, tmp_path):
