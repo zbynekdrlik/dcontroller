@@ -123,6 +123,7 @@ OBS_CAMERAS = HERE / "obs_cameras.py"
 OBS_INPUTS = HERE / "obs_inputs.py"
 OBS_OUTPUTS = HERE / "obs_outputs.py"
 OBS_SCENE = HERE / "obs_scene.py"
+OBS_NAME = "the stream PC's OBS"
 RESTREAMER = "restreamer on the stream PC"
 EVENT_IS_LIVE = f"{RESTREAMER} has an event live: the test's stream would go out: "
 RESTREAMER_PORT = 8910    # its rig-service status (contract v2), on every stream PC
@@ -756,7 +757,9 @@ class RigTest:
         # interrupted, timed out or killed, or a stop of its `finally` failed); False once it ended by itself with
         # every stop done, then an output on is somebody else's and the clean-up only reads
         self.obs_was_off, self.grade_refused, self.grade_left_on = False, False, True
-        self.obs_name = streamer.called(None)  # the stream PC's program, by the newest read of its outputs
+        # the stream PC's program by the newest read of its outputs before something is started there: the test drives
+        # and stops that one alone, whatever takes the PC over since
+        self.stream_app = "obs"
         self.scene_state = ""  # obs_scene.py's file, named before its take runs: what was on program before the test
         self.scene_left = []   # what the take said when it changed nothing (no file): the clean-up says it
         self.is_back = None    # what put_back() found, once it ran
@@ -981,9 +984,14 @@ class RigTest:
                         unready=("the load",)), False
         return Step("load", False, self._left_out() + _tail(r.out + r.err) + ["the event load is not running"]), False
 
+    @property
+    def obs_name(self) -> str:
+        return streamer.called(self.stream_app)
+
     def _obs_run(self, flag: str | None, abort: threading.Event | None = None) -> Result:
-        """obs_outputs.py: FLAG None reads once, STOP stops what is on, READ reads until off."""
-        cmd = [sys.executable, str(OBS_OUTPUTS), "--venue", self.venue] + ([flag] if flag else [])
+        """obs_outputs.py: FLAG None reads once, whichever program is there; STOP stops what is on, READ reads until off,
+        both of the program the test drives."""
+        cmd = [sys.executable, str(OBS_OUTPUTS), "--venue", self.venue] + (["--of", self.stream_app, flag] if flag else [])
         return self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), OBS_TIMEOUT_S, abort=abort)
 
     def _event_live(self) -> tuple:
@@ -1004,7 +1012,7 @@ class RigTest:
         found = obs_outputs.parse(r.out) if r.rc in (0, 1) else None
         if found is None or found["after"] is None:
             return None, [f"rc {r.rc}"] + _tail(r.out + r.err)
-        self.obs_name = streamer.called(found.get("app"))
+        self.stream_app = found.get("app", "obs")
         return _on(found["before"]), []
 
     def _stream_pc_busy(self) -> list:
@@ -1039,13 +1047,13 @@ class RigTest:
             return None, []
         unsaid = f"{RESTREAMER} does not say whether an event is live ({why})"
         # streamer's TEST may be the strih's program, whatever the box facts say of OBS's scene
-        if self.boxes["dev_scene"] != "clip" or self.obs_name == streamer.called(streamer.APP):
+        if self.boxes["dev_scene"] != "clip" or self.stream_app == streamer.APP:
             return Step(step, False, [f"{unsaid} and the test scene carries the program's sound: {no}"]), []
         return None, [f"note: {unsaid}; the test scene carries no sound of the program"]
 
     def _scene_run(self, do: str, abort: threading.Event | None = None) -> Result:
         """obs_scene.py: DO `take` (the test scene on program, the one found kept in its file) or `restore`."""
-        cmd = [sys.executable, str(OBS_SCENE), do, "--venue", self.venue, "--state", self.scene_state]
+        cmd = [sys.executable, str(OBS_SCENE), do, "--venue", self.venue, "--state", self.scene_state, "--of", self.stream_app]
         return self.ports.run(cmd, dict(os.environ, RIG_MEDIABOX_SCRIPTS=str(self.scripts)), SCENE_TIMEOUT_S, abort=abort)
 
     def _take_scene(self, step: str = "grade") -> tuple:
@@ -1102,7 +1110,7 @@ class RigTest:
         self.obs_was_off = True  # from here on the clean-up checks OBS; grade_left_on until the grade ends by itself
         result = os.path.join(self.work, "links-check.json")
         cmd = [sys.executable, str(LINKS_CHECK), "--venue", self.venue, "--minutes", str(self.minutes), "--drive",
-               "--out", result] + (["--intercom-off", self.test_camera] if self.test_camera else [])
+               "--out", result, "--of", self.stream_app] + (["--intercom-off", self.test_camera] if self.test_camera else [])
         limit = self.minutes * 60 + GRADE_EXTRA_S
         watch = GradeWatch(self.abort, self._event_live, self.event_every)
         try:

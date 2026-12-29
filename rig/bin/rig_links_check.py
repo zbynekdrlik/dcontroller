@@ -56,6 +56,7 @@ MIN_FRAMES = 0.98          # of the expected pictures over the window (two reads
 CAPTURE_LOST_PER_MIN = 1   # a camera's single repeated frame is a note, more is a fault
 PROGRAM_HOLD_MIN_MS = 34   # one program picture: scripts/lib/strih-box-jxs-resend-facts.sh refuses less
 DAMAGE = (("jxs_concealed", "damaged pictures"), ("jxs_undecodable", "unreadable pictures"))
+LATE = (("repeated", "pictures shown twice"), ("dropped", "pictures too late"))  # streamer's (dcontroller#434)
 SOUND = (("rx_loss", "samples lost"), ("rx_gaps", "gaps"), ("underruns", "underruns"))
 CAPTURE = (("capture_dropped", "captured frames dropped"), ("capture_corrupted", "damaged captured frames"))
 
@@ -89,6 +90,7 @@ def _link(label, a, b, minutes, program, fails, notes):
             fails.append(f"{label}: {key} not published")
         elif d:
             fails.append(f"{label}: {d} {what}")
+    fails += [f"{label}: {d} {what}" for key, what in LATE if (d := _delta(a, b, key))]
     lost = _delta(a, b, "jxs_lost_frames")  # vswitcher's: a picture that never came, or that the camera left out itself
     if lost is None and "jxs_lost_frames" in b:
         fails.append(f"{label}: jxs_lost_frames not published")
@@ -288,9 +290,21 @@ def _services(host):
                         if s.get("active") in STOPPED and s.get("state") != "on"}}
 
 
+def _instead(host, side):
+    """The program that has the box in its OBS's place and its status, or its OBS's None. A stream PC whose OBS neither
+    answers nor refuses is read as OBS's: what reads or drives that OBS itself says so."""
+    if side == "strih":
+        return vswitcher, vswitcher.cutting(_get, host)
+    status = streamer.on(_get, host)
+    try:
+        return streamer, None if status and _obs_runs(host) else status
+    except Exception as e:  # noqa: BLE001 - said, and judged by its OBS
+        print(f"  could not read whether OBS runs beside streamer on {host}: {e}", file=sys.stderr)
+        return streamer, None
+
+
 def _side(host, side):
-    of = vswitcher if side == "strih" else streamer
-    status = of.cutting(_get, host) if side == "strih" else of.has(_get, host)
+    of, status = _instead(host, side)
     if status:
         found, own = _services(host), of.side(_get, host, status)
         return {**own, "versions": {**found["versions"], **own["versions"]}, "stopped": found["stopped"],
@@ -340,15 +354,31 @@ class Obs:
                 "recording": bool(self.call("GetRecordStatus").get("outputActive"))}
 
 
-def stream(host):
-    """What makes the broadcast on the stream PC HOST: its OBS, or streamer in its place (dcontroller#434)."""
-    return streamer.Streamer(host) if streamer.has(_get, host) else Obs(host)
+def _obs_runs(host):
+    """Whether an OBS runs on HOST, by its own websocket: its status follows a log and may be wrong or silent. An OBS that
+    neither answers nor refuses is not known: its error is raised."""
+    try:
+        Obs(host)
+    except ConnectionRefusedError:
+        return False
+    return True
 
 
-def running(host):
-    """Whether the stream PC HOST streams and records now: an OBS output that is on does, a broadcast of streamer's may
-    still connect."""
-    program = stream(host)
+def on_stream(host):
+    """Which program has the stream PC HOST, "obs" or "streamer" (dcontroller#434): beside an OBS that runs, streamer is
+    only tried."""
+    return streamer.APP if streamer.on(_get, host) and not _obs_runs(host) else "obs"
+
+
+def stream(host, app=None):
+    """What makes the broadcast on the stream PC HOST. APP: the one a run began with. Only that one is stopped at its end,
+    whatever took the PC over since."""
+    return streamer.Streamer(host) if (app or on_stream(host)) == streamer.APP else Obs(host)
+
+
+def running(program):
+    """Whether the stream PC's PROGRAM streams and records now: an OBS output that is on does, a broadcast of streamer's
+    may still connect."""
     return program.runs() if isinstance(program, streamer.Streamer) else program.load()
 
 
@@ -359,10 +389,12 @@ def main(argv=None):
     p.add_argument("--drive", action="store_true", help="start and stop the stream and the recording (off air only)")
     p.add_argument("--intercom-off", action="append", default=[], metavar="CAMERA",
                    help="this camera's intercom may stand still: the rig is in TEST")
+    p.add_argument("--of", choices=("obs", streamer.APP), help="the stream PC's program (default: the one found there)")
     p.add_argument("--out", help="write the result JSON here")
     a = p.parse_args(argv)
     v, (pin, pins_are) = venue(a.venue), pins()
-    program = stream(v["stream"])
+    app = a.of or on_stream(v["stream"])
+    program = stream(v["stream"], app)
     started = []
     if a.drive and any(program.load().values()):
         print("rig-links-check: refused, the stream PC is already streaming or recording", file=sys.stderr)
@@ -374,15 +406,15 @@ def main(argv=None):
                 started.append(out)
                 time.sleep(3)
             time.sleep(10)
-        first = snapshot(v, running(v["stream"]))
+        first = snapshot(v, running(program))
         t0 = time.monotonic()
         time.sleep(a.minutes * 60)
-        last = snapshot(v, running(v["stream"]))
+        last = snapshot(v, running(stream(v["stream"], app)))
         took = (time.monotonic() - t0) / 60
     finally:
         for out in reversed(started):
             try:
-                stream(v["stream"]).call(f"Stop{out}")
+                stream(v["stream"], app).call(f"Stop{out}")
             except Exception as e:  # noqa: BLE001 - the other output still has to be stopped
                 print(f"rig-links-check: Stop{out} failed: {e}", file=sys.stderr)
     r = grade(first, last, round(min(took, a.minutes + 1), 2), pin, v["cameras"], a.intercom_off)

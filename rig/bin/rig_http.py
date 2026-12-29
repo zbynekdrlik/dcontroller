@@ -47,9 +47,13 @@ def get_json(url: str, timeout: float, address: str | None = None):
         return json.loads(r.read(MAX_ANSWER))
 
 
+class Refusal(OSError):
+    """The box answered and did not do it."""
+
+
 def post_json(url: str, body: dict, timeout: float, client: str):
     """A command's JSON answer; CLIENT is who sends it (`x-client`, what vswitcher's log keeps). A refusal is an OSError
-    with the box's own words."""
+    (`Refusal`) with the box's own words."""
     ask = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", "x-client": client})
     try:
         with urllib.request.urlopen(ask, timeout=timeout) as r:
@@ -61,7 +65,7 @@ def post_json(url: str, body: dict, timeout: float, client: str):
             said = json.loads(said)["error"]["message"]
         except (ValueError, KeyError, TypeError):
             pass  # airuleset:script-ok no words of its own: its answer as it is
-        raise OSError(f"HTTP {exc.code}: {str(said).strip()[:200]}") from exc
+        raise Refusal(f"HTTP {exc.code}: {str(said).strip()[:200]}") from exc
 
 
 def event_live(read) -> tuple:

@@ -54,6 +54,7 @@ sys.path.insert(0, str(HERE))
 import rig_links_check  # noqa: E402
 import rig_test as rt  # noqa: E402
 import rig_test_store as store  # noqa: E402
+import streamer  # noqa: E402
 import vswitcher  # noqa: E402
 from release import box, broadcast, cuts, decode, judge, painter, stream_obs, tones  # noqa: E402
 
@@ -216,6 +217,9 @@ class RigRelease(rt.RigTest):
         if app != vswitcher.APP:
             no = f"FAIL: strih: {vswitcher.APP} does not say that it cuts there; this test cuts and records with it"
             self.need(rt.Step("versions", False, lines + [no]), error=True)
+        if rig_links_check.cuts(snap["stream"]) == streamer.APP:
+            no = "FAIL: stream: streamer has it, which draws no marker for this test yet (zbynekdrlik/streamer#13)"
+            self.need(rt.Step("versions", False, lines + [no]), error=True)
         self._go_on(rt.Step("versions", ok, lines))
 
     def _go_on(self, step: rt.Step) -> None:
@@ -246,7 +250,7 @@ class RigRelease(rt.RigTest):
             self.need(step, error=True)
         self.strih = strih
         self.marker = os.path.join(self.work, "stream-marker.json")
-        with self._step("set-up", self.obs_name):
+        with self._step("set-up", rt.OBS_NAME):
             said = self._stream("burn", "--state", self.marker)["said"]
         with self._step("set-up", STRIH):
             for what in cuts.WORDS:
@@ -255,7 +259,7 @@ class RigRelease(rt.RigTest):
             strih.cut(self.boxes["cameras"][0])
         self._wait(cuts.SETTLE_S, "set-up")
         self.add(rt.Step("set-up", True, scene + [
-            f"{self.obs_name}: {said}", f"{STRIH}: {' and '.join(cuts.WORDS.values())} on, '{self.boxes['cameras'][0]}' on program",
+            f"{rt.OBS_NAME}: {said}", f"{STRIH}: {' and '.join(cuts.WORDS.values())} on, '{self.boxes['cameras'][0]}' on program",
             f"found: program '{was['program']}', preview '{was['preview']}'" + "".join(
                 f", {word} {'on' if was[what] else 'off'}" for what, word in cuts.WORDS.items()) + (
                 f", over the program: {cuts.graphic(*was['over'])}, off for the test" if was["over"] else "")]))
@@ -284,7 +288,7 @@ class RigRelease(rt.RigTest):
                     raise box.NoAnswer(f"it still starts itself after {broadcast.STARTING_S} s")
                 self._wait(broadcast.POLL_S, "YouTube")
         self.sending, self.sent_since = os.path.join(self.work, "stream-sent"), self.ports.monotonic()
-        with self._step("YouTube", self.obs_name):
+        with self._step("YouTube", rt.OBS_NAME):
             self.sent[0] = self._stream("send", "--state", self.sending)["at"]
         until, t0 = self.ports.monotonic() + broadcast.READY_S, self.ports.monotonic()
         while not self._session_is("ready"):
@@ -323,7 +327,7 @@ class RigRelease(rt.RigTest):
         own stream shows what its operator wants."""
         was = rt.obs_scene.load_state(self.scene_state)
         if self.sent_since is not None and was is not None and self._event_live()[0] is not True:
-            return False, [f"FAIL: {self.obs_name}: the scene is not put back while it may stream to YouTube; "
+            return False, [f"FAIL: {rt.OBS_NAME}: the scene is not put back while it may stream to YouTube; "
                            f"'{was['program']}' was on program before the test"]
         return super()._restore_scene()
 
@@ -406,7 +410,7 @@ class RigRelease(rt.RigTest):
                 raise cuts.Moved(last["program"])
         self._wait(cuts.TAIL_S, "cuts")
         self._recorded()
-        sent = [f"{self.obs_name}: {self.sent_said}"] if self.youtube else []
+        sent = [f"{rt.OBS_NAME}: {self.sent_said}"] if self.youtube else []
         self.add(rt.Step("cuts", True, [
             f"{len(self.made)} windows of {cuts.SEGMENT_S} s: {', '.join(cam for cam, _ in self.made)}",
             f"the strih recorded {self.files['strih']}, the stream PC {self.files['stream']}",
@@ -416,7 +420,7 @@ class RigRelease(rt.RigTest):
         """Both record; the stream PC first, so the strih's file lies within its own."""
         self.window = (self.ports.time_ns() / 1e9, 0.0)
         self.asked, self.recording_since = os.path.join(self.work, "stream-recording"), self.ports.monotonic()
-        with self._step("cuts", self.obs_name):
+        with self._step("cuts", rt.OBS_NAME):
             self.began = self._stream("record", "--state", self.asked)["at"]
         with self._step("cuts", STRIH):
             self.strih.record()
@@ -430,7 +434,7 @@ class RigRelease(rt.RigTest):
         """The recordings and the tones end, and what is judged beside the recordings is read."""
         with self._step("cuts", STRIH):
             self.counts["after"] = self._again(self._counts)
-        with self._step("cuts", self.obs_name):
+        with self._step("cuts", rt.OBS_NAME):
             stopped = self._stop_stream()
             if stopped["path"] is None:
                 raise box.NoAnswer(stopped["said"])
@@ -440,7 +444,7 @@ class RigRelease(rt.RigTest):
                 raise cuts.NotDone(gone)
         self.window = (self.window[0], self.ports.time_ns() / 1e9)
         if self.youtube:
-            with self._step("cuts", self.obs_name):
+            with self._step("cuts", rt.OBS_NAME):
                 self.sent_said = self._again(self._off_air, 2)
                 if self.sent[1] is None:
                     raise box.NoAnswer(f"{self.sent_said}: the stream to YouTube ended by itself")
@@ -533,7 +537,7 @@ class RigRelease(rt.RigTest):
         first, last, vs, cam = [], [], self.strih, self.test_camera
         if self.sent_since is not None:
             first.append(("the stream to YouTube", lambda: self._back(
-                self.obs_name, self._off_air, "it may still stream to YouTube", 2)))
+                rt.OBS_NAME, self._off_air, "it may still stream to YouTube", 2)))
         if self.session is not None and not self.session.told:
             first.append(("YouTube's broadcast", lambda: self._back(
                 rt.RESTREAMER, self._session_ended, "the broadcast on YouTube may still be open", 2)))
@@ -542,13 +546,13 @@ class RigRelease(rt.RigTest):
                 STRIH, lambda: self._lit_off("code"), f"{cuts.WORDS['code']} may still be over the program")))
         if self.marker:
             first.append(("the stream PC's marker", lambda: self._back(
-                self.obs_name, lambda: self._stream("unburn", "--state", self.marker)["said"],
+                rt.OBS_NAME, lambda: self._stream("unburn", "--state", self.marker)["said"],
                 "its marker may still be over the program", 2)))
         if vs is not None and vs.asked_record:
             first.append(("the strih's recording", lambda: self._back(STRIH, self._strih_stopped, "it may still record")))
         if self.recording_since is not None:
             first.append(("the stream PC's recording", lambda: self._back(
-                self.obs_name, self._stream_stopped, "it may still record", 2)))
+                rt.OBS_NAME, self._stream_stopped, "it may still record", 2)))
         if self.tones_since is not None:
             first.append(("the tones", lambda: self._back(
                 cam, self._tones_stopped, f"the tones may still sound, {self._tones_s()} s at most", 2)))

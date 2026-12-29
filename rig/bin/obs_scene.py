@@ -2,8 +2,8 @@
 """dcontroller#259 step 3 -- the scene on the stream PC's OBS around the rig test's grade: the test scene on program
 before the test's stream starts, the scene found there back after it (rig_test.py runs both).
 
-    obs_scene.py take    --venue pp --state FILE
-    obs_scene.py restore --venue pp --state FILE
+    obs_scene.py take    --venue pp --state FILE [--of obs | streamer]
+    obs_scene.py restore --venue pp --state FILE [--of obs | streamer]
 
 The test scene is mediabox's `Development` (camera-box issue 1380), what development streams instead of the real
 scene: on stream-pp a generated clip and the muted program picture, on stream-snv the real scene nested, its sound
@@ -26,7 +26,7 @@ still shows the old scene (the cut may land later). Else the program and, in Stu
 A stream PC that streamer has (dcontroller#434) shows pictures in place of scenes: `test` is the test's, `pro` the one no
 tool may touch. After a service `post` is on the air and `pro` in the preview: streamer lets a tool take `pro` out of
 there and never put it back, so the test runs then and leaves `pre`, the next service's first, in the preview. `pro` in
-the preview with `pre` on the air refuses: somebody prepares the service.
+the preview with `pre` on the air refuses: somebody prepares the service. `--of` names the program the run began with.
 
 Somebody else may work in the same OBS. A cut is sent only from the very scenes that were judged (else they are judged
 again), the preview is replaced only while it holds the scene our own cut moved there, and a program that changes
@@ -50,6 +50,7 @@ from pathlib import Path
 HERE = Path(os.path.realpath(__file__)).parent
 sys.path.insert(0, str(HERE))
 import obs_outputs  # noqa: E402
+import rig_http  # noqa: E402
 import rig_links_check  # noqa: E402
 import streamer  # noqa: E402
 
@@ -79,6 +80,8 @@ def _log(msg: str) -> None:
 
 class Scenes:
     """The scenes of one OBS, through rig_links_check's `Obs` (the bundle's client and its guard)."""
+
+    warning = None  # what the program said of the newest cut, for the report
 
     def __init__(self, obs: rig_links_check.Obs):
         self.obs = obs  # it put the bundle's scripts on sys.path
@@ -192,7 +195,8 @@ class Pictures(Scenes):
             time.sleep(READ_EVERY_S)
 
     def cut(self, judged: dict, program: str, preview: str | None, note=lambda landed: None) -> dict:
-        """As `Scenes.cut`. streamer's answer to a command comes after the change, so what is read then is on the air."""
+        """As `Scenes.cut`. streamer's answer to a command comes after the change, so what is read then is on the air. A
+        cut that it refuses (Refused) changed nothing."""
         self._wait_out(judged["program"])
         if self.outputs_on():
             raise Moved()
@@ -202,7 +206,11 @@ class Pictures(Scenes):
         left = now["program"]
         _log(f"program '{left}' -> '{program}'")
         note(False)
-        self.obs.command("program", source=program, kind="cut")
+        try:
+            said = self.obs.command("program", source=program, kind="cut")
+        except rig_http.Refusal as exc:
+            raise Refused(f"streamer refused the cut to '{program}': {exc}") from exc
+        self.warning = f"'{program}' has no picture" if said.get("warning") == "no_signal" else None
         now = self.read()
         if now["program"] == program:
             note(True)
@@ -215,8 +223,8 @@ class Pictures(Scenes):
         return now
 
 
-def scenes_of(host: str) -> Scenes:
-    program = rig_links_check.stream(host)
+def scenes_of(host: str, of: str | None = None) -> Scenes:
+    program = rig_links_check.stream(host, of)
     return Pictures(program) if isinstance(program, streamer.Streamer) else Scenes(program)
 
 
@@ -254,7 +262,10 @@ def take(scenes: Scenes, state: Path) -> list:
             after = scenes.cut(now, scenes.test, None, note)
         except Moved:
             continue
-        return [f"the scene {_said(now)} changed to {_said(after)} for the test"]
+        except Refused:
+            state.unlink(missing_ok=True)  # nothing to put back
+            raise
+        return [f"the scene {_said(now)} changed to {_said(after)} for the test"] + ([scenes.warning] if scenes.warning else [])
 
 
 def save_state(path: Path, found: dict) -> None:
@@ -310,12 +321,13 @@ def main(argv=None) -> int:
     p.add_argument("do", choices=("take", "restore"))
     p.add_argument("--venue", required=True)
     p.add_argument("--state", required=True, type=Path, help="what take found (restore reads it)")
+    p.add_argument("--of", choices=("obs", streamer.APP), help="the stream PC's program (default: the one found there)")
     p.add_argument("--deadline", type=obs_outputs.seconds, default=DEADLINE_S, help="seconds for the whole command")
     a = p.parse_args(argv)
     scenes = None
     try:
         with obs_outputs.limited(a.deadline):
-            scenes = scenes_of(rig_links_check.venue(a.venue)["stream"])
+            scenes = scenes_of(rig_links_check.venue(a.venue)["stream"], a.of)
             lines = (take if a.do == "take" else restore)(scenes, a.state)
     except Refused as exc:
         _log(str(exc))

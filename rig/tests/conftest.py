@@ -62,8 +62,7 @@ def _never_the_live_alarm_watch(tmp_path_factory, monkeypatch):
 @pytest.fixture(autouse=True)
 def _never_the_live_stream_pc(monkeypatch):
     """dcontroller#434: a test's script asks no real stream PC whether streamer has it, and so never drives one."""
-    for port in (8785, 8899):
-        monkeypatch.setenv(f"RIG_STREAM_AT_{port}", "127.0.0.1:9")
+    monkeypatch.setenv("RIG_STREAMER_AT", "127.0.0.1:9")
 
 
 @pytest.fixture(autouse=True)

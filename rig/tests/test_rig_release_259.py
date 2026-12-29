@@ -372,6 +372,8 @@ def test_a_stream_pc_in_use_in_test_ends_the_run_before_the_lease(tmp_path, monk
     (lambda p: (p.tmp / "probe-tools" / "recording-verdict").unlink(), "prepare", "missing: recording-verdict in the probe tools"),
     (lambda p: setattr(p, "cutter", "obs"), "versions",
      "FAIL: strih: vswitcher does not say that it cuts there; this test cuts and records with it"),
+    (lambda p: setattr(p, "streamer", True), "versions",
+     "FAIL: stream: streamer has it, which draws no marker for this test yet (zbynekdrlik/streamer#13)"),
     (lambda p: (p.box / "painter").write_text("failed\n"), "painter", "cam4: the painter does not run (failed)"),
     (lambda p: (p.box / "run_id").write_text(""), "painter", "cam4: the painter does not say its run id"),
     (lambda p: (p.box / "silent").touch(), "painter", "cam4: the painter plays no marker: its log stood at 2002 lines for 2 s"),

@@ -144,8 +144,8 @@ def main(argv=None) -> int:
     for side in a.side or SIDES:
         try:
             with obs_outputs.limited(a.deadline):
-                of = side == "stream" and streamer.has(rig_links_check._get, boxes[side])
-                found[side] = streamer.inputs(boxes[side]) if of else read(boxes[side])
+                of = rig_links_check.on_stream(boxes[side]) if side == "stream" else "obs"
+                found[side] = read(boxes[side]) if of == "obs" else streamer.inputs(streamer.Streamer(boxes[side]))
         except (Exception, SystemExit) as exc:  # noqa: BLE001 - the other box is still read; obs_phase2 exits
             found[side] = {"error": f"{type(exc).__name__}: {exc}"}
             print(f"obs-inputs: OBS at {boxes[side]} did not read: {found[side]['error']}", file=sys.stderr)

@@ -254,6 +254,7 @@ class ReleasePorts(FakePorts):
         venues["pp"].update(test_camera="cam4", release=dict(RELEASE))
         monkeypatch.setattr(rt.store, "load_venues", lambda: venues)
         monkeypatch.setattr(rt.rig_links_check, "_get", self.machine)
+        monkeypatch.setattr(rt.rig_links_check, "_obs_runs", lambda host: not self.streamer)
 
     # -- what a test sets
     def stream(self, **kw):
@@ -283,6 +284,8 @@ class ReleasePorts(FakePorts):
         """The statuses that versions() reads."""
         host, rest = url.removeprefix("http://").split(":", 1)
         port, path = rest.split("/", 1)
+        if self.streamer and (host, port) == ("127.0.0.1", "9"):  # where a test asks for it (conftest.py)
+            return {"app": "streamer", "state": "on", "version": "0.4.0", "run_id": "s"} if path == "api/status" else {}
         of = {"8893": {"services": [{"id": k, "version": v, "active": "active"} for k, v in self.versions(host).items()]},
               "8896": {"capture_frames": 1, "connections": []},
               "8780": {"api/status": {"app": "vswitcher", "state": "on", "version": "1.7.0", "run_id": "x"}, "api/v1/cameras": [],
@@ -290,6 +293,7 @@ class ReleasePorts(FakePorts):
         return of.get(port, {})
 
     cutter = "vswitcher"
+    streamer = False  # it has the stream PC in its OBS's place
 
     def versions(self, host):
         return {STRIH: {"dsync": "1.35.29", "intercom-hub": "2.0.4", **({} if self.cutter == "vswitcher" else {"obs": "0.5.1"})},

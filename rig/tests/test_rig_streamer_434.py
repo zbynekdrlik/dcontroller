@@ -1,9 +1,9 @@
 """dcontroller#434 -- streamer in the place of the stream PC's OBS, in every rig tool that reads or drives that OBS.
 
-The scripts run for real against a stand-in of streamer (streamer_stand.py) and of the OBS installed beside it. In these
-tests the bundle's obs_phase2.py ends whoever imports it: nothing may ask the OBS that streamer replaces."""
+The scripts run for real against a stand-in of streamer and of the OBS installed beside it (streamer_stand.py)."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from streamer_stand import INPUTS, OFF, ON, Stand  # noqa: E402
+from streamer_stand import BESIDE, INPUTS, OFF, ON, Stand  # noqa: E402
 from test_rig_check_259 import STREAM, pp  # noqa: E402, F401  (the venue's fixture)
 from test_rig_test_259 import OBS_OUTPUTS, OBS_SCENE, FakePorts, _bundle, _run, rt  # noqa: E402
 
@@ -23,25 +23,62 @@ QUIET = {"streaming": False, "recording": False}
 BOTH = {"streaming": True, "recording": True}
 
 
+class Obs:
+    """The OBS beside streamer: not running until a test says otherwise."""
+
+    def __init__(self, file: Path):
+        self.file = file
+        self.say()
+
+    def say(self, runs: str = "no", streaming: bool = False, recording: bool = False) -> None:
+        self.file.write_text(json.dumps({"runs": runs, "streaming": streaming, "recording": recording, "asked": []}))
+
+    def asked(self) -> list:
+        return json.loads(self.file.read_text())["asked"]
+
+
 @pytest.fixture
-def streamer(monkeypatch):
-    """streamer has the stream PC: every script and every read of a test finds this one."""
+def obs(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_OBS_BESIDE", str(tmp_path / "beside.json"))
+    return Obs(tmp_path / "beside.json")
+
+
+@pytest.fixture
+def streamer(obs, monkeypatch):
+    """A streamer on the stream PC: every script and every read of a test finds this one."""
     made = []
 
     def make(**state):
         stand = Stand(**state)
         made.append(stand)
-        monkeypatch.setenv("RIG_STREAM_AT_8785", stand.at)
-        monkeypatch.setenv("RIG_STREAM_AT_8899", stand.obs_at)
+        monkeypatch.setenv("RIG_STREAMER_AT", stand.at)
         return stand
     yield make
     for stand in made:
         stand.close()
 
 
+def _with_obs(tmp: Path) -> Path:
+    """The bundle's scripts, its OBS client the stand-in."""
+    scripts = tmp / "mediabox-helpers" / "scripts"
+    (scripts / "obs_phase2.py").write_text(BESIDE)
+    return scripts
+
+
 @pytest.fixture
 def scripts(tmp_path):
-    return _bundle(tmp_path) / "mediabox-helpers" / "scripts"
+    return _with_obs(_bundle(tmp_path))
+
+
+@pytest.fixture
+def here(scripts, monkeypatch):
+    """rig_links_check in this process with the bundle's scripts."""
+    spec = importlib.util.spec_from_file_location("obs_phase2", scripts / "obs_phase2.py")
+    client = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(client)
+    monkeypatch.setitem(sys.modules, "obs_phase2", client)
+    monkeypatch.setattr(rlc, "HERE", scripts)
+    monkeypatch.setattr(sys, "path", list(sys.path))
 
 
 def _script(scripts, script, *args):
@@ -55,24 +92,47 @@ def _on(stand):
 
 # --- whose the stream PC is --------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("state, obs, is_streamers", [
-    ("on", "off", True), ("off", "off", False), ("off", "on", False),
-    ("on", "on", False),  # tried beside OBS: the services go through that one
+PC = "stream-pp.remote.lan"
+
+
+@pytest.mark.parametrize("state, runs, whose", [
+    ("on", "no", "streamer"), ("off", "no", "obs"), ("off", "yes", "obs"),
+    ("on", "yes", "obs"),  # tried beside OBS: the services go through that one
 ])
-def test_the_stream_pc_is_streamers_while_it_is_on_and_obs_is_not(streamer, state, obs, is_streamers):
-    streamer(state=state, obs=obs)
-    assert bool(rt.streamer.has(rlc._get, "stream-pp.remote.lan")) is is_streamers
+def test_the_stream_pc_is_streamers_while_it_is_on_and_no_obs_runs(streamer, obs, here, state, runs, whose):
+    streamer(state=state)
+    obs.say(runs)
+    assert rlc.on_stream(PC) == whose
+    assert rlc._side(PC, "stream").get("app") == (whose if whose == "streamer" else None)
 
 
-def test_a_stream_pc_without_streamer_is_obss():
-    assert rt.streamer.has(rlc._get, "stream-pp.remote.lan") is None
+def test_a_stream_pc_without_streamer_is_obss(here, obs):
+    assert rlc.on_stream(PC) == "obs"
+
+
+def test_whether_obs_runs_beside_streamer_has_to_be_known(streamer, obs, scripts, tmp_path):
+    """An OBS that neither answers nor refuses may be on the air: nothing is read as off, cut or written then."""
+    stand, file = streamer(), tmp_path / "scene.json"
+    obs.say("hangs", streaming=True)
+    assert _script(scripts, OBS_OUTPUTS).returncode == 2
+    assert _scene(scripts, "take", file).returncode == 2 and not file.exists()
+    assert "TimeoutError" in json.loads(_script(scripts, rt.OBS_INPUTS).stdout)["stream"]["error"]
+    assert stand.asked == [] and _on(stand) == ("post", "pro")
+
+
+def test_an_obs_that_streams_beside_a_tried_streamer_is_what_is_read(streamer, obs, scripts):
+    streamer()
+    obs.say("yes", streaming=True)
+    r = _script(scripts, OBS_OUTPUTS)
+    found = rt.obs_outputs.parse(r.stdout)
+    assert r.returncode == 1 and "app" not in found and found["before"] == dict(QUIET, streaming=True)
 
 
 # --- its outputs -------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("state, before", [
     ({}, QUIET), (ON, BOTH),
-    # an outage and a disk that takes nothing are no end; a wanted end is one only when the file is closed
+    # an outage and a disk that takes nothing are no end; the API lets a wanted end take its time
     ({"broadcast": {"on": True, "state": "retrying"}}, dict(QUIET, streaming=True)),
     ({"recording": {"on": True, "state": "failed"}}, dict(QUIET, recording=True)),
     ({"recording": {"on": False, "state": "writing"}}, dict(QUIET, recording=True)),
@@ -98,7 +158,20 @@ def test_a_stop_that_streamer_refuses_is_named(streamer, scripts):
     r = _script(scripts, OBS_OUTPUTS, "--stop", "--wait", "0")
     found = rt.obs_outputs.parse(r.stdout)
     assert r.returncode == 1 and found["after"] == BOTH
-    assert found["stop_failed"]["Stream"] == "OSError: HTTP 403: this client is a tool"
+    assert found["stop_failed"]["Stream"] == "Refusal: HTTP 403: this client is a tool"
+
+
+def test_the_clean_up_stops_only_the_program_the_test_drove(streamer, obs, scripts):
+    """Somebody went back to OBS during the test and began the event there."""
+    stand = streamer(program="test", preview="post", **ON)
+    obs.say("yes", streaming=True, recording=True)
+    r = _script(scripts, OBS_OUTPUTS, "--stop", "--of", "streamer")
+    assert r.returncode == 0 and rt.obs_outputs.parse(r.stdout)["before"] == BOTH and not stand.busy()
+    assert obs.asked() == []
+    # and the other way round
+    stand.state.update(ON)
+    assert _script(scripts, OBS_OUTPUTS, "--stop", "--of", "obs").returncode == 0
+    assert obs.asked() == ["StopStream", "StopRecord"] and stand.busy()
 
 
 # --- its picture -------------------------------------------------------------------------------------------
@@ -172,12 +245,27 @@ def test_a_fade_is_waited_out_before_the_cut(streamer, scripts, tmp_path):
     assert True not in reads, "no command was sent while the fade ran"
 
 
+def test_a_cut_that_streamer_refuses_changed_nothing(streamer, scripts, tmp_path):
+    """A person starts the broadcast right before it."""
+    stand, file = streamer(program="post", preview="pre"), tmp_path / "scene.json"
+    stand.during = lambda name: stand.state.update(ON)
+    r = _scene(scripts, "take", file)
+    assert r.returncode == 2 and "streamer refused the cut to 'test': HTTP 403" in r.stderr, r.stderr
+    assert not file.exists() and _on(stand) == ("post", "pre")
+
+
+def test_a_test_picture_that_is_dark_is_said(streamer, scripts, tmp_path):
+    stand = streamer(program="post", preview="pre")
+    stand.state["sources"][3]["signal"] = "off"
+    r = _scene(scripts, "take", tmp_path / "scene.json")
+    assert r.returncode == 0 and r.stdout.splitlines()[1:] == ["'test' has no picture"]
+
+
 # --- the grade ---------------------------------------------------------------------------------------------
 
 @pytest.fixture
-def grade(streamer, scripts, tmp_path, monkeypatch):
+def grade(streamer, here, tmp_path, monkeypatch):
     """rig_links_check.py --drive in this process over a window without time: only the stream PC's side is judged."""
-    monkeypatch.setattr(rlc, "HERE", scripts)
     monkeypatch.setattr(rlc.time, "sleep", lambda s: None)
     monkeypatch.setattr(rlc, "_services", lambda host: {"versions": {"dsync": "1.35.26"}, "stopped": {}})
     monkeypatch.setattr(rlc, "_camera", lambda host: None)
@@ -223,6 +311,27 @@ def test_a_loss_on_the_way_to_streamer_is_a_fault(grade):
     assert main()[1] == ["JXS PGM src: 2 damaged pictures", "JXS PGM src: 3 pictures lost", "stream sound: 480 samples lost"]
 
 
+def test_pictures_that_come_too_late_are_a_fault(grade):
+    stand, main = grade()
+    stand.grows = {"picture": {"received": 200, "repeated": 4, "dropped": 5}, "sound": {"packets": 100}}
+    assert main()[1] == ["JXS PGM src: 4 pictures shown twice", "JXS PGM src: 5 pictures too late"]
+
+
+def test_the_grade_ends_only_what_it_started(grade, obs):
+    """Somebody goes back to OBS in the window and begins the event there; streamer still runs, or is switched off."""
+    for left in ("on", "off"):
+        stand, main = grade()
+        obs.say()
+
+        def takes_over(name):
+            if name == "recording" and stand.state["broadcast"]["on"]:
+                obs.say("yes", streaming=True, recording=True)
+                stand.on = left
+        stand.during = takes_over
+        main()
+        assert not stand.busy() and obs.asked() == [], left
+
+
 def test_what_streamer_does_not_say_is_not_read_never_a_pass(grade):
     stand, main = grade()
     stand.inputs = None
@@ -250,6 +359,7 @@ def test_an_engine_that_started_again_in_the_window_is_named(grade):
 def test_the_rig_tests_report_names_streamer_from_the_load_to_the_clean_up(streamer, tmp_path):
     stand = streamer()
     ports = FakePorts(tmp_path, obs_pre="real", obs="real", scene="real")
+    _with_obs(ports.tmp)
     rc, report = _run(tmp_path, ports)
     lines = [ln for step in report["steps"] for ln in step["lines"]]
     assert rc == 0, report
@@ -258,11 +368,16 @@ def test_the_rig_tests_report_names_streamer_from_the_load_to_the_clean_up(strea
         f"{NAME}: stream and record off", f"{NAME}: the scene is back on 'post' (preview 'pre')",
         f"{NAME}: 'pro' was in the preview: no tool may put it there"]
     assert _on(stand) == ("post", "pre")
+    for kind in ("scene-take", "grade", "scene-restore"):
+        [cmd] = [c[1] for c in ports.calls if c[0] == kind]
+        assert cmd[cmd.index("--of") + 1] == "streamer", kind
+    assert ["--of" in c[1] for c in ports.calls if c[0] == "obs"] == [False, False, True], "asked anew before each start"
 
 
 def test_a_service_on_streamer_starts_no_load(streamer, tmp_path):
     stand = streamer(program="pro", preview="post", **ON)
     ports = FakePorts(tmp_path, obs_pre="real")
+    _with_obs(ports.tmp)
     rc, report = _run(tmp_path, ports)
     assert rc == 2 and "load-start" not in ports.kinds() and stand.asked == []
     assert report["steps"][-2]["lines"][0].startswith(f"{NAME}: the stream and the recording are already on: ")
@@ -272,12 +387,14 @@ def test_with_streamer_an_unread_restreamer_always_stops_the_test(streamer, tmp_
     """Its TEST may be the strih's program with its sound; Poprad's OBS has a clip there."""
     streamer()
     ports = FakePorts(tmp_path, obs_pre="real", event=(OSError("timed out"),))
+    _with_obs(ports.tmp)
     rc, report = _run(tmp_path, ports)
     assert rc == 2 and "load-start" not in ports.kinds(), report
 
 
-def test_the_rig_check_reads_streamer_and_its_version(streamer, pp):  # noqa: F811
+def test_the_rig_check_reads_streamer_and_its_version(streamer, pp, monkeypatch):  # noqa: F811
     stand = streamer()
+    monkeypatch.setattr(rlc, "_obs_runs", lambda host: False)
     pp.obs[STREAM] = None
     pp.sides[STREAM]["obs"] = "v0.0.1"  # installed beside it, off
     rc, report, _ = pp.check()
@@ -288,19 +405,13 @@ def test_the_rig_check_reads_streamer_and_its_version(streamer, pp):  # noqa: F8
     assert pp.faults() == {"OBS": [f"{NAME}: records and no event is live"]}
 
 
-def test_the_strihs_inputs_are_not_put_back_while_streamer_broadcasts(streamer, tmp_path):
+def test_the_strihs_inputs_are_not_put_back_while_streamer_broadcasts(streamer, here):
     streamer(broadcast={"on": True, "state": "live"})
     strih = rt.obs_cameras.Strih.__new__(rt.obs_cameras.Strih)
     strih.stream, strih.restreamer = "stream-pp.remote.lan", "http://127.0.0.1:9"
     strih.obs = type("O", (), {"load": lambda self: dict(QUIET)})()
     with pytest.raises(rt.obs_cameras.InUse, match=f"^{NAME}: the stream is on$"):
         strih.free()
-
-
-def test_the_release_test_says_what_streamer_does_not_have_yet(streamer, scripts, tmp_path):
-    stand = streamer()
-    r = _script(scripts, OBS_OUTPUTS.parent / "release" / "stream_obs.py", "burn", "--state", str(tmp_path / "marker.json"))
-    assert r.returncode == 2 and "no marker for the release test yet" in r.stderr and stand.asked == []
 
 
 def test_the_stand_in_refuses_what_streamer_refuses_a_tool(streamer):

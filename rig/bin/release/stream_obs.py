@@ -34,7 +34,6 @@ sys.path.insert(0, str(HERE.parent))
 import obs_inputs  # noqa: E402
 import obs_outputs  # noqa: E402
 import rig_links_check  # noqa: E402
-import streamer  # noqa: E402
 
 PROGRAM = "JXS PGM src"  # the strih's program on every stream PC, by mediabox's name (rig_links_check grades it by the same)
 FILTER = "DistroAV QR Burn (latency probe)"
@@ -58,8 +57,6 @@ class NotDone(Exception):
 
 class Obs:
     def __init__(self, host: str):
-        if streamer.has(rig_links_check._get, host):
-            raise Refused("streamer has the stream PC: it has no marker for the release test yet (zbynekdrlik/streamer#13)")
         self.obs = rig_links_check.Obs(host)
 
     def ask(self, request: str, data: dict | None = None) -> dict:
