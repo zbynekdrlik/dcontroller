@@ -146,9 +146,6 @@ jobs:
         run: ./isolated.sh npx playwright test --shard=${{ matrix.shard }}/5
 
   package:
-    permissions:
-      contents: read
-      actions: read   # the older release's bundle, for the move (#197)
     # The rig boxes' release (Ubuntu 24.04: its glibc, its HAProxy 2.8 for
     # the SNI proxy, #247); ubuntu-latest is 26.04 with HAProxy 3.2.
     runs-on: ubuntu-24.04
@@ -214,16 +211,6 @@ jobs:
           path=$(deploy/package.sh)
           test -f "$path"
           echo "path=$path" >> "$GITHUB_OUTPUT"
-      # Before anything of ours is on the runner. Goes with deploy/move-in.sh
-      # once both venues' boxes are moved: the run's artifact is kept 90 days.
-      - name: An install under the older name moves to the new one, or back whole (#197)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          dir=$(mktemp -d)
-          gh run download 52400273923 -R "$GITHUB_REPOSITORY" -n dcontroller-bundle -D "$dir"   # main, v1.19.0
-          deploy/ci-move-check.sh "$dir/dcontroller-1.19.0.tar.gz" "${{ steps.bundle.outputs.path }}"
       - name: Install the bundle as a systemd service and check it
         run: |
           set -euo pipefail
