@@ -80,8 +80,7 @@ impl Read {
 
     /// What the service of the program that streams on its service's
     /// machine says: OBS's own (`app: obs`), or streamer (#434). Of the two,
-    /// installed beside each other, the one that runs has the word; an OBS
-    /// that is off is no "off" while streamer says a trouble.
+    /// installed beside each other, the one that runs has the word.
     pub fn obs(&self, services: &[Service]) -> Obs {
         let Some(of) = self.of(services) else {
             return Obs::Untold;
@@ -91,30 +90,29 @@ impl Read {
             s.host.eq_ignore_ascii_case(&of.host)
                 || machine(s).is_some_and(|m| Some(m) == machine(of))
         };
-        let streams = |s: &&Service| {
-            let app = s.app.as_deref();
-            app.is_some_and(|a| [mcontrol_api::OBS, mcontrol_api::STREAMER].contains(&a))
+        let of = |app: &str| {
+            let mut there = services.iter().filter(there);
+            there.find(|s| s.app.as_deref() == Some(app))
         };
-        let says = |s: &Service| {
+        let heard = |s: &&Service| {
             let age = s.age_s.and_then(|a| u64::try_from(a).ok());
-            let heard =
-                s.error.is_none() && age.is_some_and(|a| a <= super::judge::STUCK.as_secs());
-            match s.health.as_deref().filter(|_| heard) {
-                Some("ok") if s.off() => Obs::Off,
-                Some("ok") => Obs::Runs,
-                _ => Obs::Untold,
-            }
+            s.error.is_none() && age.is_some_and(|a| a <= super::judge::STUCK.as_secs())
         };
-        let said: Vec<Obs> = (services.iter().filter(there).filter(streams))
-            .map(says)
-            .collect();
-        let any = |o: Obs| said.contains(&o);
-        if any(Obs::Runs) {
-            Obs::Runs
-        } else if any(Obs::Off) && !any(Obs::Untold) {
-            Obs::Off
-        } else {
-            Obs::Untold
+        let obs = of(mcontrol_api::OBS).map(|s| match s.health.as_deref() {
+            Some("ok") if heard(&s) && s.off() => Obs::Off,
+            Some("ok") if heard(&s) => Obs::Runs,
+            _ => Obs::Untold,
+        });
+        // Its `state` is its own word, whatever its trouble. One that does
+        // not answer has none: it may have ended long ago, and an "off" of
+        // OBS's ends no production that runs.
+        let streamer = of(mcontrol_api::STREAMER)
+            .filter(heard)
+            .map(|s| if s.off() { Obs::Off } else { Obs::Runs });
+        match (obs, streamer) {
+            (Some(Obs::Runs), _) | (_, Some(Obs::Runs)) => Obs::Runs,
+            (Some(Obs::Off), _) | (None, Some(Obs::Off)) => Obs::Off,
+            _ => Obs::Untold,
         }
     }
 
@@ -420,11 +418,21 @@ mod tests {
             // Streamer tried beside OBS, whatever it says.
             (on, bad, Obs::Runs),
             (off, off, Obs::Off),
-            // Its broadcast is out: that is no "off", though OBS is.
-            (off, bad, Obs::Untold),
+            // Its broadcast is out: it runs.
+            (off, bad, Obs::Runs),
+            // OBS's word stands on a log: its trouble is no "off".
+            (bad, off, Obs::Untold),
         ] {
             assert_eq!(says(obs, streamer), is, "{obs:?} {streamer:?}");
         }
+        // A streamer that ended long ago has no word, with OBS or alone.
+        let mut gone = on_pc("8785", "streamer", on);
+        gone.error = Some("refused".into());
+        let own = on_pc("8910", "restreamer", on);
+        let with = |others: &[Service]| read.obs(&[std::slice::from_ref(&own), others].concat());
+        assert_eq!(with(&[on_pc("8899", "obs", off), gone.clone()]), Obs::Off);
+        assert_eq!(with(&[gone]), Obs::Untold);
+        assert_eq!(with(&[on_pc("8785", "streamer", off)]), Obs::Off);
     }
 
     #[test]

@@ -1039,18 +1039,32 @@ fn a_stream_pc_that_streamer_has_is_judged_by_streamers_own_words() {
             "streamer"
         )]
     );
+    let said = |r: &Reads| match look(r).get("silent:stream-snv") {
+        Some(Verdict::Wrong(w)) => (w.words.clone(), w.project.clone()),
+        v => panic!("{v:?}"),
+    };
+    // It runs, and does not say what comes to it.
+    node_down(&mut r, "stream-snv");
+    let e = node_gone(
+        r.video
+            .nodes
+            .iter()
+            .find(|n| n.name == "stream-snv")
+            .unwrap(),
+    );
+    let words = format!(
+        "streamer on stream-snv: what comes to it is not read: {}",
+        e.unwrap()
+    );
+    assert_eq!(said(&r), (words, "streamer".into()));
     // It ended: the PC's other services answer on.
     down(&mut r.services[i]);
-    node_down(&mut r, "stream-snv");
-    let l = look(&r);
-    assert!(
-        wrongs(&l).contains(&(
-            "silent:stream-snv",
-            "streamer on stream-snv does not run",
-            "streamer"
-        )),
-        "{:?}",
-        wrongs(&l)
+    assert_eq!(
+        said(&r),
+        (
+            "streamer on stream-snv does not run".into(),
+            "streamer".into()
+        )
     );
 }
 

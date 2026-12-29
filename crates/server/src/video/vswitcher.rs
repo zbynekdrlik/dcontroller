@@ -44,7 +44,19 @@ pub fn on<'a>(
     held: bool,
     obs_gets: impl FnOnce() -> Option<bool>,
 ) -> Option<&'a Service> {
-    let s = says_on(node, services, APP)?;
+    on_there(node, services, APP, held, obs_gets)
+}
+
+/// [`on`] for the `app` that takes OBS's place on a box: streamer goes by
+/// the same rule (#434).
+pub(super) fn on_there<'a>(
+    node: &Listed,
+    services: &'a [Service],
+    app: &str,
+    held: bool,
+    obs_gets: impl FnOnce() -> Option<bool>,
+) -> Option<&'a Service> {
+    let s = says_on(node, services, app)?;
     let silent = s.error.is_some();
     let obs_on = says_on(node, services, api::OBS).is_some_and(|o| o.error.is_none());
     let cuts = if silent && !held {
@@ -77,7 +89,8 @@ pub(super) fn says_on<'a>(
         .flatten()
 }
 
-/// The pictures of the venue's cameras that `read` counts, by line.
+/// The pictures from the venue's cameras, or from what else is named in
+/// `cameras`, that `read` counts, by line.
 #[derive(Debug, PartialEq)]
 pub struct Pictures(String, HashMap<String, u64>);
 

@@ -725,7 +725,7 @@ fn boxes(r: &Reads, open: &[String], look: &mut Look) -> Vec<Gone> {
             _ => "-obs",
         };
         let down = match node_gone(n) {
-            Some(_) => program_alone(n, app, r),
+            Some(e) => program_alone(n, app, e, r),
             None if node_heard(n) => obs_down(n, app, r),
             None => None,
         };
@@ -806,8 +806,9 @@ fn boxes(r: &Reads, open: &[String], look: &mut Look) -> Vec<Gone> {
 
 /// A box read from its vswitcher (#329) or streamer (#434) falls silent with
 /// that program, where the follower of OBS's log answers on: while another
-/// service of that PC answers, the program alone is gone. As [`obs_down`].
-fn program_alone(n: &api::VideoNode, app: &str, r: &Reads) -> Option<Down> {
+/// service of that PC answers, the program alone is gone; while its own
+/// status does, only what comes to it is not read (`e`: why). As [`obs_down`].
+fn program_alone(n: &api::VideoNode, app: &str, e: &str, r: &Reads) -> Option<Down> {
     if n.kind.eq_ignore_ascii_case(api::OBS) {
         return None;
     }
@@ -818,8 +819,15 @@ fn program_alone(n: &api::VideoNode, app: &str, r: &Reads) -> Option<Down> {
     let own = |s: &&svc::Service| s.app.as_deref().is_some_and(|a| same(a, app));
     let up = |s: &svc::Service| s.error.is_none() && secs(s.age_s) <= STUCK;
     let there = || r.services.iter().filter(here);
-    there().any(|s| !own(&s) && up(s)).then(|| Down {
-        words: format!("{app} on {} does not run", n.name),
+    let words = if there().any(|s| own(&s) && up(s)) {
+        format!("{app} on {}: what comes to it is not read: {e}", n.name)
+    } else if there().any(up) {
+        format!("{app} on {} does not run", n.name)
+    } else {
+        return None;
+    };
+    Some(Down {
+        words,
         program: there().find(own).map(|s| s.id.clone()).unwrap_or_default(),
         still: false,
     })
