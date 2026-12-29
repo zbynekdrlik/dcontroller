@@ -51,7 +51,7 @@ The steps of a check, every one run whatever the others say (rig_check.py judges
   prepare         the helper bundle, the venue's box facts, Python's websocket
   readiness       as the test reads it
   (a strih that vswitcher cuts, #329, is read from vswitcher, :8780, in the place of its OBS in every step)
-  versions        every app against its pin: camera-box main's read live, else the helper bundle's (the report says
+  versions        every app against its pin: mediabox main's read live, else the helper bundle's (the report says
                   which; the test's grade has the same rule, rig_links_check.pins)
   cameras         each camera's input: the format rig/facts/venues.toml declares, pictures counting, not black
   strih inputs    each camera's JPEG XS input on the strih: on its declared camera, its pictures coming

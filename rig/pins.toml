@@ -6,7 +6,7 @@
 [mediabox-helpers]
 # mediabox's helper bundle (camera-box release asset): the box facts (scripts/strih-boxes/*.env), the pins
 # (scripts/*.pin), camera-set.sh and obs_phase2.py that the event load and the grade read.
-url = "https://github.com/zbynekdrlik/camera-box/releases/download/v2.1.0/mediabox-helpers.tar.gz"
+url = "https://github.com/zbynekdrlik/mediabox/releases/download/v2.1.0/mediabox-helpers.tar.gz"
 sha256 = "ac7a97ab9ebbfbbf4920d908ca637ad0c0d4de69c7a1f8f598d2c42dd409b808"
 
 [probe-tools]

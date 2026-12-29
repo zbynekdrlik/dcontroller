@@ -36,8 +36,8 @@ import vswitcher  # noqa: E402
 # dcontroller#259: the pin files, the box facts (strih-boxes/*.env) and obs_phase2.py are mediabox's, read from its pinned
 # helper bundle's scripts/ (rig/bin/rig_artifacts.py), never copied here.
 HERE = Path(os.environ.get("RIG_MEDIABOX_SCRIPTS") or Path(__file__).resolve().parent).resolve()
-# The pins that count are camera-box main's, read live; HERE's are the fallback (dcontroller#259 step 4)
-PINS_URL = "https://raw.githubusercontent.com/zbynekdrlik/camera-box/main/scripts"
+# The pins that count are mediabox main's, read live; HERE's are the fallback (dcontroller#259 step 4)
+PINS_URL = "https://raw.githubusercontent.com/zbynekdrlik/mediabox/main/scripts"
 PINS_TIMEOUT_S = 4         # for each of the files; the first that does not read ends the live read
 PIN_FILES = {"obs": ("obs-release.pin", r"^OBS_RELEASE_TAG=(\S+)"),
              "dsync": ("dantesync-version-gate.sh", r"DANTESYNC_VERSION_PIN:-([0-9.]+)\}"),
@@ -212,23 +212,23 @@ def _pins_of(text_of):
 
 def pins():
     """-> (the pinned version of every app the check grades, which pins they are and when they were read, in words).
-    All of them from camera-box main, or all from the helper bundle: never a mix of the two."""
+    All of them from mediabox main, or all from the helper bundle: never a mix of the two."""
     at = time.strftime("read at %Y-%m-%d %H:%M:%S %Z")
     try:
-        return _pins_of(_pin_text), f"pins of camera-box main, {at}"
+        return _pins_of(_pin_text), f"pins of mediabox main, {at}"
     except (OSError, http.client.HTTPException, ValueError) as e:
         why = f"{type(e).__name__}: {e}"
-        print(f"rig-links-check: the pins of camera-box main did not read: {why}", file=sys.stderr)
+        print(f"rig-links-check: the pins of mediabox main did not read: {why}", file=sys.stderr)
     try:
         found = _pins_of(lambda path: (HERE / path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise ValueError(f"no pins: camera-box main did not read ({why}), the helper bundle neither: {e}") from e
+        raise ValueError(f"no pins: mediabox main did not read ({why}), the helper bundle neither: {e}") from e
     try:
         version = f" {json.loads((HERE.parent / 'MEDIABOX-HELPERS.json').read_text(encoding='utf-8'))['version']}"
     except (OSError, ValueError, KeyError, TypeError) as e:
         print(f"rig-links-check: the helper bundle names no version: {e!r}", file=sys.stderr)
         version = ""
-    return found, f"pins of mediabox's helper bundle{version}, {at}: camera-box main did not read ({why})"
+    return found, f"pins of mediabox's helper bundle{version}, {at}: mediabox main did not read ({why})"
 
 
 def venue(name):

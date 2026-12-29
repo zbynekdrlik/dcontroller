@@ -227,7 +227,7 @@ fn project(app: Option<&str>) -> String {
         "strih-tally" | "cambox-tally" => "tally",
         "bkshading" | "bkshading-relay" => "shading",
         "dlisten" | "dsend" | svc::HUB_APP => "dstack",
-        "machine" | "lipsync" => "camera-box",
+        "machine" | "lipsync" => "mediabox",
         own => own,
     }
     .to_owned()

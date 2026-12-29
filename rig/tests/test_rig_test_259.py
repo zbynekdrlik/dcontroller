@@ -1074,7 +1074,7 @@ def test_the_box_facts_follow_rig_links_check_and_its_fallback_pins_come_from_th
     got = json.loads(p.stdout)
     assert got["here"] == str(scripts.resolve())
     pins, said = got["pins"]
-    assert said.startswith("pins of mediabox's helper bundle, read at ") and "camera-box main did not read (" in said
+    assert said.startswith("pins of mediabox's helper bundle, read at ") and "mediabox main did not read (" in said
     assert pins == {"obs": "v0.4.87", "dsync": "1.35.26", "vcapture": "v1.9.1", "intercom-cambox": "v1.9.60",
                     "intercom-hub": "v1.9.63"}
     mine = rt.box_facts(scripts, "pp")

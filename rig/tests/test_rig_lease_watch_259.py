@@ -243,7 +243,7 @@ def test_an_answered_ask_is_forgotten_so_the_runs_next_one_is_told(known):
     ("o/late", ["late", "dcontroller"], ["late"]),
     ("o/late", ["dcontroller"], ["late", "dcontroller"]),
     ("o/late", [], ["late", "dcontroller"]),
-    ("zbynekdrlik/camera-box", [], ["mediabox", "dcontroller"]),  # its name until 29.12.2026 (#427)
+    ("zbynekdrlik/camera-box", ["mediabox", "dcontroller"], ["mediabox"]),  # its name until 29.12.2026 (#427)
     ("zbynekdrlik/dcontroller", ["dcontroller"], ["dcontroller"]),
     ("zbynekdrlik/dcontroller", [], ["dcontroller"]),
     ("", ["dcontroller"], ["dcontroller"]),
@@ -264,7 +264,7 @@ def test_an_overdue_hold_goes_to_its_project_then_to_dcontroller(known, repo, li
 @pytest.mark.parametrize("live, tried", [(["mediabox", "dcontroller", "asker"], ["mediabox"]),
                                          (["dcontroller", "asker"], ["mediabox", "dcontroller"]),
                                          (["asker"], ["mediabox", "dcontroller"])])
-def test_an_ask_goes_to_camera_box_then_to_dcontroller(known, live, tried):
+def test_an_ask_goes_to_mediabox_then_to_dcontroller(known, live, tried):
     known.sessions(*live)
     known.ask()
     r = known.check()
@@ -400,7 +400,7 @@ def test_the_pace_is_one_for_every_watch_of_the_rig(known):
     known.ask()
     r = known.check()
     assert r.returncode == 0 and known.receivers() == ["dcontroller"]
-    assert ": taken by dcontroller (camera-box: tried 3 times in the last 10 minutes)" in r.stdout
+    assert ": taken by dcontroller (mediabox: tried 3 times in the last 10 minutes)" in r.stdout
     left = json.loads(known.pace.read_text())
     assert [len(left[to]) for to in ("mediabox", "dcontroller")] == [3, 2], "its own try counts for the others"
 

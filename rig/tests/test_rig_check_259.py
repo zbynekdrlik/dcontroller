@@ -442,7 +442,7 @@ def test_without_its_facts_or_tools_the_check_is_an_error(pp):
 
 @pytest.fixture
 def main_pins(pp, monkeypatch, tmp_path):
-    """camera-box main's scripts/ on a loopback server (raw.githubusercontent.com's stand-in): newer than the bundle."""
+    """mediabox main's scripts/ on a loopback server (raw.githubusercontent.com's stand-in): newer than the bundle."""
     here = tmp_path / "main"
     here.mkdir()
     for name in ("cambox-intercom-release.pin", "intercom-release.pin", "dantesync-version-gate.sh"):
@@ -476,7 +476,7 @@ def _versions(pp):
 def test_the_versions_are_judged_by_camera_box_mains_pins_read_live(pp, main_pins):
     lines = _versions(pp)
     assert lines[:2] == ["FAIL: strih obs v0.4.87, pinned v0.4.97", "FAIL: stream obs v0.4.87, pinned v0.4.97"]
-    assert len(lines) == 3 and lines[2].startswith("pins of camera-box main, read at 20")
+    assert len(lines) == 3 and lines[2].startswith("pins of mediabox main, read at 20")
 
 
 @pytest.mark.parametrize("broken", ["gone", "names nothing"])
@@ -490,13 +490,13 @@ def test_pins_of_main_read_in_part_are_the_bundles_all_of_them(pp, main_pins, br
     [line] = _versions(pp)
     assert line.startswith("pins of mediabox's helper bundle 1.8.41, read at 20")
     why = "HTTPError: HTTP Error 404" if broken == "gone" else "ValueError: intercom-release.pin names no version"
-    assert f"camera-box main did not read ({why}" in line
+    assert f"mediabox main did not read ({why}" in line
 
 
 def test_no_pins_at_all_fail_the_versions_by_name(pp):
     (pp.scripts / "obs-release.pin").unlink()
     faults = pp.faults()
-    assert set(faults) == {"versions"} and "no pins: camera-box main did not read" in faults["versions"][0]
+    assert set(faults) == {"versions"} and "no pins: mediabox main did not read" in faults["versions"][0]
 
 
 def test_a_version_off_its_pin_is_named_by_machine(pp):
@@ -513,7 +513,7 @@ def test_the_rig_tests_grade_uses_the_same_pins_and_says_which(pp, main_pins, mo
     assert rlc.main(["--venue", "pp", "--minutes", "0.1", "--out", str(out)]) == 1
     got = json.loads(out.read_text())
     assert "stream obs v0.4.87, pinned v0.4.97" in got["fails"]
-    assert got["notes"][0].startswith("pins of camera-box main, read at 20")
+    assert got["notes"][0].startswith("pins of mediabox main, read at 20")
 
 
 def _cut_by_vswitcher(pp):
@@ -575,7 +575,7 @@ def test_the_intercom_beside_vswitcher_has_its_own_pin(cut, main_pins):
     (main_pins / "intercom-vswitcher-release.pin").write_text("INTERCOM_RELEASE_TAG=v2.0.3\n")
     cut.sides[STRIH]["intercom-hub"] = "2.0.3"
     [line] = _versions(cut)
-    assert line.startswith("pins of camera-box main, read at 20")
+    assert line.startswith("pins of mediabox main, read at 20")
 
 
 def test_the_intercom_beside_vswitcher_off_its_own_pin_is_named(cut, main_pins):
@@ -588,14 +588,14 @@ def test_the_intercom_beside_obs_keeps_obss_pin(pp, main_pins):
     (main_pins / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
     (main_pins / "intercom-vswitcher-release.pin").write_text("INTERCOM_RELEASE_TAG=v2.0.3\n")
     [line] = _versions(pp)
-    assert line.startswith("pins of camera-box main, read at 20")
+    assert line.startswith("pins of mediabox main, read at 20")
 
 
 @pytest.mark.parametrize("text", ["# moved\n", "500"])
 @pytest.mark.parametrize("file", ["intercom-vswitcher-release.pin", "capture-obs-release.pin"])
 def test_a_pin_of_one_cutter_that_does_not_read_is_never_taken_for_one_that_is_gone(cut, main_pins, file, text):
     (main_pins / file).write_text(text)
-    assert "camera-box main did not read (" in _versions(cut)[-1]
+    assert "mediabox main did not read (" in _versions(cut)[-1]
 
 
 def test_the_cameras_of_a_strih_that_obs_cuts_have_their_own_pin(pp, main_pins):
@@ -605,7 +605,7 @@ def test_the_cameras_of_a_strih_that_obs_cuts_have_their_own_pin(pp, main_pins):
     (main_pins / "capture-release.pin").write_text("CAPTURE_RELEASE_TAG=v2.3.0\n")
     (main_pins / "capture-obs-release.pin").write_text("CAPTURE_RELEASE_TAG=v1.9.1\n")
     [line] = _versions(pp)
-    assert line.startswith("pins of camera-box main, read at 20")
+    assert line.startswith("pins of mediabox main, read at 20")
 
 
 def test_a_camera_beside_obs_off_its_own_pin_is_named(pp, main_pins):
@@ -620,7 +620,7 @@ def test_the_cameras_beside_vswitcher_keep_the_one_pin(cut, main_pins):
     (main_pins / "obs-release.pin").write_text("OBS_RELEASE_TAG=v0.4.87\n")
     (main_pins / "capture-obs-release.pin").write_text("CAPTURE_RELEASE_TAG=v2.0.4\n")
     [line] = _versions(cut)
-    assert line.startswith("pins of camera-box main, read at 20")
+    assert line.startswith("pins of mediabox main, read at 20")
 
 
 def test_a_vswitcher_that_is_off_leaves_the_strih_to_obs(pp):
