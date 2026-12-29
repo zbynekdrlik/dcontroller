@@ -139,7 +139,7 @@ mod tests {
         let body = include_str!("../../../../e2e/fixtures/streamer/inputs.json");
         let r = read(body, "stream-a", &s).unwrap();
         // Its engine started again: the service's run is the same.
-        assert_eq!(r.run_id, "r1 1798560000000");
+        assert_eq!(r.run_id, "r1 1798555034394");
         let [l] = &r.connections[..] else {
             panic!("{:?}", r.connections)
         };
@@ -147,17 +147,17 @@ mod tests {
             [&l.id, &l.source, &l.sink, &l.sink_input, &l.kind],
             [
                 "jxs:stream-a:JXS PGM src",
-                "strih-snv",
+                "strih-sim",
                 "stream-a",
                 "JXS PGM src",
                 "jxs"
             ]
         );
-        assert_eq!(l.frames_received, 90_000);
-        assert_eq!((l.frames_lost, l.slices_concealed), (0, 0));
+        assert_eq!(l.frames_received, 7849);
+        assert_eq!((l.frames_lost, l.slices_concealed), (346, 0));
         assert_eq!(l.latency_ms, Some(910.0));
         assert_eq!(l.resend_hold_ms, 893);
-        assert_eq!(l.counters_since, "1798560000000");
+        assert_eq!(l.counters_since, "1798555034394");
         assert_eq!(l.quality_health, "ok");
     }
 

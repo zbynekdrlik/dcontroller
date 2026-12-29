@@ -304,7 +304,7 @@ fn a_stream_pc_is_read_from_the_streamer_that_is_on_there_and_from_obs_again() {
     until("it is read", || read().is_some());
     let (kind, run, line) = read().unwrap();
     let pgm = || "jxs:stream-sim:JXS PGM src".to_owned();
-    assert_eq!((kind.as_str(), line), ("streamer", (pgm(), Some(90_000))));
+    assert_eq!((kind.as_str(), line), ("streamer", (pgm(), Some(7849))));
     assert_ne!(run, "obs");
     streams.store(false, Ordering::Relaxed);
     until("OBS has the PC again", || {

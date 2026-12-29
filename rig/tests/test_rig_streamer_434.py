@@ -317,6 +317,21 @@ def test_pictures_that_come_too_late_are_a_fault(grade):
     assert main()[1] == ["JXS PGM src: 4 pictures shown twice", "JXS PGM src: 5 pictures too late"]
 
 
+def test_an_outage_that_lasts_at_the_end_is_a_fault_before_it_is_counted(grade):
+    """streamer counts a gap as lost only when the next picture comes."""
+    stand, main = grade()
+    get, reads = stand._get, []
+
+    def stops(path):
+        if path == "/api/v1/inputs":
+            reads.append(path)
+            if len(reads) == 2:
+                stand.inputs["picture"]["signal"], stand.inputs["sound"]["signal"] = "late", "lost"
+        return get(path)
+    stand._get = stops
+    assert main()[1] == ["JXS PGM src: the signal is 'late' at the end", "stream sound: the signal is 'lost' at the end"]
+
+
 def test_the_grade_ends_only_what_it_started(grade, obs):
     """Somebody goes back to OBS in the window and begins the event there; streamer still runs, or is switched off."""
     for left in ("on", "off"):

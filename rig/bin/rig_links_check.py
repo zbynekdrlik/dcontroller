@@ -71,6 +71,11 @@ def _by_name(snap, side):
     return {c.get("sink_input"): c for c in (snap.get(side) or {}).get("connections", [])}
 
 
+def _signal(label, b):
+    """An outage at the end of the window, which streamer says at once and counts as lost only when it is over."""
+    return [] if b.get("signal", "ok") == "ok" else [f"{label}: the signal is '{b['signal']}' at the end"]
+
+
 def _link(label, a, b, minutes, program, fails, notes):
     if not a or not b:
         fails.append(f"{label}: not read")
@@ -90,7 +95,7 @@ def _link(label, a, b, minutes, program, fails, notes):
             fails.append(f"{label}: {key} not published")
         elif d:
             fails.append(f"{label}: {d} {what}")
-    fails += [f"{label}: {d} {what}" for key, what in LATE if (d := _delta(a, b, key))]
+    fails += _signal(label, b) + [f"{label}: {d} {what}" for key, what in LATE if (d := _delta(a, b, key))]
     lost = _delta(a, b, "jxs_lost_frames")  # vswitcher's: a picture that never came, or that the camera left out itself
     if lost is None and "jxs_lost_frames" in b:
         fails.append(f"{label}: jxs_lost_frames not published")
@@ -119,6 +124,7 @@ def _sound(side, a, b, fails):
     if a.get("counters_since") != b.get("counters_since"):
         fails.append(f"{side} sound: restarted inside the window, its losses are not known")
         return
+    fails += _signal(f"{side} sound", b)
     for key, what in SOUND:
         d = _delta(a, b, key)
         if d is None:

@@ -81,7 +81,7 @@ class Streamer:
 
 PICTURE = {"received": "jxs_frames", "damaged": "jxs_concealed", "lost": "jxs_lost_frames", "resendHoldMs": "resend_hold_ms",
            "asked": "jxs_asked_datagrams", "recovered": "jxs_recovered", "tooLate": "jxs_too_late", "latencyMs": "latency_ms",
-           "repeated": "repeated", "dropped": "dropped"}
+           "repeated": "repeated", "dropped": "dropped", "signal": "signal"}
 
 
 def side(get, host: str, status: dict) -> dict:
@@ -97,7 +97,7 @@ def side(get, host: str, status: dict) -> dict:
         links.append(dict({"jxs_lost_frames": None, **_kept(picture, PICTURE)}, **since, kind="jxs", sink_input="JXS PGM src",
                           source=picture.get("from"), jxs_undecodable=0))
     if isinstance(sound, dict) and "packets" in sound:
-        links.append(dict(_kept(sound, SOUND), **since, kind="dante", sink_input="dante-input"))
+        links.append(dict(_kept(sound, {**SOUND, "signal": "signal"}), **since, kind="dante", sink_input="dante-input"))
     return {"app": APP, "connections": links, "versions": {APP: status.get("version")}}
 
 

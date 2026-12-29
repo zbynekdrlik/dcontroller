@@ -1,7 +1,7 @@
 {
     "app": "streamer",
-    "version": "0.3.0",
-    "run_id": "18f5bcb7dae414d3",
+    "version": "0.4.0",
+    "run_id": "18f5c0464e160d13",
     "health": "ok",
     "problems": [],
     "contract": 2,
