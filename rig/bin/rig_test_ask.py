@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dcontroller#259 step 4 -- a release of another project asks for a venue's release test: wait until nobody holds the
-venue, start the test through the rig server, follow its report, end by its verdict. The lane any project starts it by:
+venue nor a set its sound goes through, start the test through the rig server, follow its report, end by its verdict. The lane any project starts it by:
 .github/workflows/release-test.yml. It runs on the rig server's machine, as its account (the token of a start is read here).
 
   rig-test-ask --venue snv [--youtube] --caller <project>@<version> [--wait-min 120] --out <dir>
@@ -11,8 +11,8 @@ whenever there is one; with $GITHUB_STEP_SUMMARY it is written there in words to
 
 Nothing is started while an event runs at the venue or begins before the longest test would be off the rig (its
 dcontroller's plan of events), nor while the plan or the lease cannot be read. A holder that is dead (`stale`) is not waited
-for: the test's own acquire takes the lease over. A test that ended only because somebody took the rig between the look and
-its start is asked for again, RACES times at most; nothing else is measured twice. This program's own end never stops a
+for: the test's own acquire takes the lease over. A test that ended only because somebody took the rig or a set between the
+look and its start is asked for again, RACES times at most; nothing else is measured twice. This program's own end never stops a
 started test: the test puts the rig back itself.
 """
 from __future__ import annotations
@@ -32,6 +32,7 @@ HERE = Path(os.path.realpath(__file__)).parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "lease")]
 import rig_http  # noqa: E402
 import rig_test_routes as rtr  # noqa: E402
+from release import live_lock  # noqa: E402
 
 store = rtr.store
 
@@ -101,10 +102,10 @@ class RigServer:
             "Content-Type": "application/json", "Authorization": f"Bearer {token}"}))
 
 
-def events_url(readiness_url: str) -> str:
+def venue_url(readiness_url: str, path: str) -> str:
     if not readiness_url.endswith(READINESS):
         raise store.StoreError(f"the venue's readiness_url does not end with {READINESS}")
-    return readiness_url.removesuffix(READINESS) + EVENTS
+    return readiness_url.removesuffix(READINESS) + path
 
 
 def events_of(url: str, address: str | None) -> dict:
@@ -113,6 +114,16 @@ def events_of(url: str, address: str | None) -> dict:
         return rig_http.get_json(url, HTTP_S, address)
     except (OSError, ValueError, http.client.HTTPException) as exc:
         raise Away(f"no answer with the plan of events: {exc}") from exc
+
+
+def sets_in_the_way(url: str, address: str | None, names: list) -> str:
+    """Who works in a set the test needs (its lock at the venue's dcontroller), "" when nobody does."""
+    if not names:
+        return ""
+    try:
+        return live_lock.in_the_way(rig_http.get_json(url, HTTP_S, address), names)
+    except live_lock.NOT_READ as exc:
+        raise Away(f"no answer with the venue's locks: {type(exc).__name__}: {exc}") from exc
 
 
 def an_event(plan) -> str:
@@ -152,8 +163,10 @@ def started_since(listing: dict, seen: set, body: dict) -> str | None:
                  and (r.get("youtube") is True) == (body.get("youtube") is True)), None)
 
 
-def ask(server: RigServer, events, venue: str, youtube: bool, wait_s: float, *, now=time.monotonic, sleep=time.sleep, say=print) -> tuple:
-    """EVENTS reads the venue's plan of events -> (the exit code, the last report read or None)."""
+def ask(server: RigServer, events, venue: str, youtube: bool, wait_s: float, *, sets=lambda: "", now=time.monotonic,
+        sleep=time.sleep, say=print) -> tuple:
+    """EVENTS reads the venue's plan of events, SETS says who works in a set the test needs -> (the exit code, the last
+    report read or None)."""
     body = {"venue": venue, "kind": "release", **({"youtube": True} if youtube else {})}
     until, told, report, races = now() + wait_s, None, None, 0
     seen = None  # the tests there were when a start was sent whose answer is still missing
@@ -162,7 +175,7 @@ def ask(server: RigServer, events, venue: str, youtube: bool, wait_s: float, *, 
             listing = server.listing()
             run_id = started_since(listing, seen, body) if seen is not None else None
             seen = None
-            why = "" if run_id else an_event(events()) or in_the_way(listing, venue)
+            why = "" if run_id else an_event(events()) or in_the_way(listing, venue) or sets()
             if not run_id and not why:
                 try:
                     status, answer = server.start(body)
@@ -182,7 +195,7 @@ def ask(server: RigServer, events, venue: str, youtube: bool, wait_s: float, *, 
                 if report is None or not store.rig_was_held(report):
                     return code, report
                 races += 1
-                why = "somebody took the rig before the test could"
+                why = "somebody took the rig or a set before the test could"
                 if races == RACES:
                     say(f"{why}, {RACES} times")
                     return 2, report
@@ -272,15 +285,16 @@ def cli(argv: list | None = None) -> int:
     p.add_argument("--readiness-url", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
     facts = store.load_venues()[a.venue]
-    url = events_url(a.readiness_url or facts["readiness_url"])
+    events, locks = (venue_url(a.readiness_url or facts["readiness_url"], path) for path in (EVENTS, live_lock.READ))
+    names = (facts["release"] or {}).get("locks", [])
     address = None if a.readiness_url else facts["readiness_address"]
 
     def say(line: str) -> None:
         print(line, flush=True)
 
     say(f"release test of {a.venue}{' with YouTube' if a.youtube else ''} for {a.caller}")
-    code, report = ask(RigServer(a.server, rtr.default_token_file()), lambda: events_of(url, address), a.venue, a.youtube,
-                       a.wait_min * 60, say=say)
+    code, report = ask(RigServer(a.server, rtr.default_token_file()), lambda: events_of(events, address), a.venue,
+                       a.youtube, a.wait_min * 60, sets=lambda: sets_in_the_way(locks, address, names), say=say)
     if report is not None:
         Path(a.out).mkdir(parents=True, exist_ok=True)
         Path(a.out, "report.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")

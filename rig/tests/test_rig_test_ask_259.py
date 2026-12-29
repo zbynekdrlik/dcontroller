@@ -31,6 +31,9 @@ TAKEN = [{"step": "mode", "ok": True, "lines": ["mode: TEST"]},
          {"step": "clean-up", "ok": True, "lines": ["nothing was started: no lease, no load"]}]
 
 
+SET_TAKEN = [*OK[:2], {"step": "locks", "ok": False, "lines": ["not free: Master Ableton is held by zbynekdrlik/dasio: driver 1.0.23"]}, OK[2]]
+
+
 class World:
     """The clock of the client and what happens in each of its waits (one entry a wait, then nothing more)."""
 
@@ -67,9 +70,9 @@ def plan(now=1_000_000, stop=False, starts=None):
             {"day": "2026-12-31", "from": "17:00", "to": "00:00", "name": "New Year service", "start": starts, "end": starts + 7}}
 
 
-def run(world, token, *, venue="snv", youtube=True, wait_s=7200, url=None, events=plan):
+def run(world, token, *, venue="snv", youtube=True, wait_s=7200, url=None, events=plan, sets=lambda: ""):
     url = url or f"http://{world.server.host}:{world.server.port}"
-    return ask.ask(ask.RigServer(url, token), events, venue, youtube, wait_s, now=world.now, sleep=world.sleep,
+    return ask.ask(ask.RigServer(url, token), events, venue, youtube, wait_s, sets=sets, now=world.now, sleep=world.sleep,
                    say=world.said.append)
 
 
@@ -210,6 +213,44 @@ def test_a_rig_found_taken_again_and_again_ends_with_its_report(tmp_path, token)
         w.happens = [w.end("error", TAKEN), lambda: None, w.end("error", TAKEN), lambda: None, w.end("error", TAKEN)]
         code, report = run(w, token)
     assert code == 2 and store.rig_was_held(report) and len(s.systemd.lines) == ask.RACES == 3
+
+
+def test_a_set_somebody_works_in_is_waited_for_like_a_held_rig(tmp_path, token):
+    whose = ["Master Ableton is held by zbynekdrlik/dasio: driver 1.0.23, until 2026-12-29T20:30:00Z"]
+    with Server(tmp_path) as s:
+        w = World(s)
+        started = []
+        w.happens = [lambda: started.append(len(s.systemd.lines)), lambda: whose.clear(), w.end("pass", OK)]
+        assert run(w, token, sets=lambda: "".join(whose))[0] == 0
+    assert started == [0] and len(s.systemd.lines) == 1
+    assert len([line for line in w.said if "zbynekdrlik/dasio" in line]) == 1
+
+
+def test_a_set_taken_between_the_look_and_the_start_is_waited_for_again(tmp_path, token):
+    with Server(tmp_path) as s:
+        w = World(s)
+        w.happens = [w.end("error", SET_TAKEN), lambda: None, w.end("pass", OK)]
+        assert run(w, token)[0] == 0
+    assert len(s.systemd.lines) == 2
+
+
+@pytest.mark.parametrize("line", ["master-live: not taken: OSError: timed out", None])
+def test_a_set_that_was_not_given_for_another_reason_is_a_fault(tmp_path, token, line):
+    locks = {"step": "locks", "ok": False, "lines": [line] if line else []}
+    with Server(tmp_path) as s:
+        w = World(s)
+        w.happens = [w.end("error", [*OK[:2], locks, OK[2]])]
+        assert run(w, token)[0] == 2
+    assert len(s.systemd.lines) == 1
+
+
+def test_a_set_lost_in_the_middle_is_not_measured_again(tmp_path, token):
+    lost = [*OK[:2], {"step": "locks", "ok": True, "lines": ["taken"]}, {"step": "cuts", "ok": False, "lines": ["not free: x"]}, OK[2]]
+    with Server(tmp_path) as s:
+        w = World(s)
+        w.happens = [w.end("error", lost)]
+        assert run(w, token)[0] == 2
+    assert len(s.systemd.lines) == 1
 
 
 @pytest.mark.parametrize("line", ["the lease of snv could not be taken (rc 4)", "the lease of snv was not answered in 60 s", None])
@@ -377,14 +418,21 @@ def test_each_step_is_said_as_it_ends(tmp_path, token):
 
 # --- the command -----------------------------------------------------------------------------------------
 
+HELD = {"who": "sound engineer", "reason": "fohmixer tablet", "since": 5, "until": None}
+LOCKS = {"now": 9, "next_event": None, "locks": [
+    {"id": "band-live", "name": "Band Ableton", "state": "person", "holder": HELD, "leaving": None},
+    {"id": "master-live", "name": "Master Ableton", "state": "free", "holder": None, "leaving": None}]}
+
+
 @pytest.fixture
 def box():
-    """The venue's box with its plan of events, over plain HTTP."""
+    """The venue's box with its plan of events and its locks, over plain HTTP."""
     class Answer(http.server.BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802
-            self.send_response(200 if self.path == "/api/events" else 404)
+            answer = {"/api/events": plan(), "/api/locks": LOCKS}.get(self.path)
+            self.send_response(200 if answer else 404)
             self.end_headers()
-            self.wfile.write(json.dumps(plan()).encode())
+            self.wfile.write(json.dumps(answer).encode())
 
         def log_message(self, *args):
             pass
@@ -433,12 +481,36 @@ def test_the_command_refuses_what_is_no_input(tmp_path, token, args):
     assert r.returncode == 2 and s.systemd.lines == [] and not (tmp_path / "out").exists()
 
 
-def test_every_venue_with_a_release_test_has_its_plan_beside_its_readiness():
+def test_every_venue_with_a_release_test_has_its_plan_and_its_locks_beside_its_readiness():
     for name, facts in store.load_venues().items():
         if store.no_release(name, facts) is None:
-            assert ask.events_url(facts["readiness_url"]).endswith("/api/events"), name
+            assert ask.venue_url(facts["readiness_url"], ask.EVENTS).endswith("/api/events"), name
     with pytest.raises(store.StoreError):
-        ask.events_url("https://dcontroller.example/readiness")
+        ask.venue_url("https://dcontroller.example/readiness", ask.EVENTS)
+
+
+def test_whose_a_set_is_comes_from_the_venues_own_dcontroller(box, monkeypatch):
+    url = box.removesuffix("/readiness") + "/locks"
+    assert ask.sets_in_the_way(url, None, ["master-live"]) == ""
+    assert ask.sets_in_the_way(url, None, ["master-live", "band-live"]) == "Band Ableton is held by sound engineer: fohmixer tablet"
+    assert ask.sets_in_the_way("http://127.0.0.1:9/api/locks", None, []) == "", "a venue without sets asks nobody"
+    for answer in ({"locks": []}, {"locks": [{"id": "master-live"}]}, {}, [], {"locks": [dict(LOCKS["locks"][1], state="event")]}):
+        monkeypatch.setattr(ask.rig_http, "get_json", lambda *a, answer=answer: answer)
+        with pytest.raises(ask.Away, match="no answer with the venue's locks"):
+            ask.sets_in_the_way(url, None, ["master-live"])
+    monkeypatch.undo()
+    with pytest.raises(ask.Away):
+        ask.sets_in_the_way("http://127.0.0.1:9/api/locks", None, ["master-live"])
+
+
+def test_the_command_waits_for_the_sets_of_its_venue(tmp_path, token, box, monkeypatch):
+    monkeypatch.setitem(LOCKS["locks"][1], "holder", HELD)
+    monkeypatch.setitem(LOCKS["locks"][1], "state", "person")
+    monkeypatch.setattr(ask, "RigServer", lambda *a: None)
+    seen = []
+    monkeypatch.setattr(ask, "ask", lambda *a, sets, **kw: (seen.append(sets()), (2, None))[1])
+    assert ask.cli(["--venue", "snv", "--caller", "me@1", "--out", str(tmp_path / "out"), "--readiness-url", box]) == 2
+    assert seen == ["Master Ableton is held by sound engineer: fohmixer tablet"]
 
 
 def test_a_fault_of_the_program_itself_is_never_the_1_of_a_measured_one(tmp_path, token, box):

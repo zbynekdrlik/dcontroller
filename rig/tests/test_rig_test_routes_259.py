@@ -564,7 +564,9 @@ def test_a_venue_has_a_release_test_by_its_test_camera_and_its_facts(tmp_path):
     f.write_text(RELEASE + 'test_camera = "cam2"\n')
     assert store.no_release("x", store.load_venues(f)["x"]) == "venue x has no facts for a release test (rig/facts/venues.toml)"
     f.write_text(RELEASE + 'test_camera = "cam2"\n' + FACTS)
-    assert store.load_venues(f)["x"]["release"] == {"strih_login": "s", "box_user": "op", "loss_devices": ["mbc"], "av_expected_ms": -46}
+    assert store.load_venues(f)["x"]["release"] == {"strih_login": "s", "box_user": "op", "loss_devices": ["mbc"], "locks": [], "av_expected_ms": -46}
+    f.write_text(RELEASE + 'test_camera = "cam2"\n' + FACTS + 'locks = ["master-live"]\n')
+    assert store.load_venues(f)["x"]["release"]["locks"] == venues["snv"]["release"]["locks"] == ["master-live"]
 
 
 @pytest.mark.parametrize("camera, facts, error", [
@@ -573,6 +575,8 @@ def test_a_venue_has_a_release_test_by_its_test_camera_and_its_facts(tmp_path):
     ('test_camera = "cam2"\n', FACTS.replace('["mbc"]', "[]"), r"\[x.release\] loss_devices must name"),
     ('test_camera = "cam2"\n', FACTS.replace('["mbc"]', '["a b"]'), r"\[x.release\] loss_devices must name"),
     ('test_camera = "cam2"\n', FACTS.replace("-46", '"-46"'), r"\[x.release\] av_expected_ms must be a number"),
+    ('test_camera = "cam2"\n', FACTS + 'locks = "master-live"\n', r"\[x.release\] locks must name"),
+    ('test_camera = "cam2"\n', FACTS + 'locks = ["Master Ableton"]\n', r"\[x.release\] locks must name"),
 ])
 def test_the_facts_of_a_release_test_are_checked(tmp_path, camera, facts, error):
     f = tmp_path / "venues.toml"

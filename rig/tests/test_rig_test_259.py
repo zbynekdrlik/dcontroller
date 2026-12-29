@@ -634,6 +634,14 @@ class _Box(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):  # noqa: N802
+        """A command that says what it is to be answered."""
+        type(self).hosts.append(self.headers["Host"])
+        code, answer = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["answer"]
+        self.send_response(code)
+        self.end_headers()
+        self.wfile.write(json.dumps(answer).encode())
+
     def log_message(self, *a):
         pass
 
@@ -666,6 +674,20 @@ def test_the_read_dials_the_address_and_checks_the_certificate_for_the_urls_name
         ports.http_json(f"https://other.example:{tls_box}/api/readiness", 5, "127.0.0.1")
     with pytest.raises(OSError, match="HTTP 404"):
         ports.http_json(f"https://dc.example:{tls_box}/nothing", 5, "127.0.0.1")
+
+
+def test_a_command_dials_the_address_and_checks_the_certificate_for_the_urls_name(tls_box):
+    ports, url = rt.Ports(), f"https://dc.example:{tls_box}/api/locks/take"
+    assert ports.http_post(url, {"answer": [200, {"lease": "l"}]}, 5, "a test", "127.0.0.1") == {"lease": "l"}
+    assert _Box.hosts == [f"dc.example:{tls_box}"]
+    with pytest.raises(rt.rig_http.Refusal, match="HTTP 409: Master Ableton is held by dasio") as refused:
+        ports.http_post(url, {"answer": [409, {"why": "Master Ableton is held by dasio", "lock": {}}]}, 5, "a test", "127.0.0.1")
+    assert (refused.value.code, refused.value.words) == (409, "Master Ableton is held by dasio")
+    with pytest.raises(OSError, match="HTTP 500") as away:
+        ports.http_post(url, {"answer": [500, {}]}, 5, "a test", "127.0.0.1")
+    assert not isinstance(away.value, rt.rig_http.Refusal)
+    with pytest.raises(OSError, match="CERTIFICATE_VERIFY_FAILED"):
+        ports.http_post(url.replace("dc.example", "other.example"), {"answer": [200, {}]}, 5, "a test", "127.0.0.1")
 
 
 # --- the lease -------------------------------------------------------------------------------------------

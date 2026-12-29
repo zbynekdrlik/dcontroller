@@ -24,10 +24,11 @@ from release import painter  # noqa: E402
 VERDICT = Path(__file__).resolve().parent / "release_verdict.json"
 STRIH, STREAM, CAMERA = "strih-pp.remote.lan", "stream-pp.remote.lan", "10.76.9.64"
 CAMS = ["cam1", "cam4", "cam6", "cam7"]
-STEPS = ["mode", "prepare", "lease", "readiness", "versions", "painter", "set-up", "load", "tones", "cuts", "clean-up",
+STEPS = ["mode", "prepare", "lease", "locks", "readiness", "versions", "painter", "set-up", "load", "tones", "cuts", "clean-up",
          "load totals", "vswitcher", "Dante loss", "decode", "picture", "sound"]
 T0_NS = 1_798_300_000_000_000_000  # the machines' clock at the runner's 0
-RELEASE = {"strih_login": "rig-strih-login", "box_user": "op", "loss_devices": ["mbc-pp", "foh-pp"], "av_expected_ms": -46}
+RELEASE = {"strih_login": "rig-strih-login", "box_user": "op", "loss_devices": ["mbc-pp", "foh-pp"], "locks": ["master-live"],
+           "av_expected_ms": -46}
 FILE = "2026-12-27 09-00-00.mkv"
 PHONES = "".join(f"phone={k} pictures=99999 skipped=0 longest_pause_ms=80 reconnects=0\n" for k in range(1, 5))
 # what the painter says at a start about its way to the screen (cam2's journal, 28.12.2026)
@@ -202,6 +203,56 @@ class Vsw:
         return {"ok": True, "rev": 7}
 
 
+class Sets:
+    """The locks of the venue's dcontroller, by docs/work-locks.md."""
+
+    def __init__(self, ports):
+        self.ports, self.told, self.down, self.lose_give = ports, [], False, False
+        self.program, self.person, self.event_in = {}, {}, None  # by the lock's id; seconds until the next event
+
+    def now(self):
+        return self.ports.time_ns() // 10**9
+
+    def press(self, who="sound engineer", lock="master-live"):
+        """A person takes the lock at once, whoever has it."""
+        self.person[lock] = {"who": who, "reason": "fohmixer tablet", "since": self.now(), "until": None}
+
+    def work(self, who, minutes=30, lock="master-live"):
+        self.program[lock] = {"who": who, "reason": "driver 1.0.23", "since": self.now(), "until": self.now() + minutes * 60, "lease": who}
+
+    def get(self):
+        if self.down:
+            raise OSError("timed out")
+        out = []
+        for lock, name in (("band-live", "Band Ableton"), ("master-live", "Master Ableton")):
+            has = self.program.get(lock)
+            has = {k: v for k, v in has.items() if k != "lease"} if has and has["until"] > self.now() else None
+            person = self.person.get(lock)
+            out.append({"id": lock, "name": name, "machine": "foh", "state": "person" if person else "program" if has else "free",
+                        "holder": person or has, "leaving": has if person else None})
+        return {"now": self.now(), "next_event": None, "locks": out}
+
+    def post(self, what, body):
+        if self.down or (what == "give" and self.lose_give):
+            raise OSError("timed out")
+        self.told.append((what, body))
+        if what == "give":
+            had = [k for k, v in self.program.items() if v["lease"] == body["lease"]]
+            for k in had:
+                del self.program[k]
+            return {"given": bool(had)}
+        assert what == "take" and set(body) == {"locks", "who", "reason", "minutes"} and 1 <= body["minutes"] <= 240, body
+        for lock in self.get()["locks"]:
+            if lock["id"] in body["locks"] and lock["holder"]:
+                raise rt.rig_http.Refusal(409, f"{lock['name']} is held by {lock['holder']['who']}: {lock['holder']['reason']}")
+        if self.event_in is not None and self.event_in < body["minutes"] * 60:
+            raise rt.rig_http.Refusal(409, f"an event begins in {self.event_in // 60} min")
+        until = self.now() + body["minutes"] * 60
+        for lock in body["locks"]:
+            self.program[lock] = {"who": body["who"], "reason": body["reason"], "since": self.now(), "until": until, "lease": "l-1"}
+        return {"lease": "l-1", "until": until}
+
+
 class ReleasePorts(FakePorts):
     def __init__(self, tmp: Path, monkeypatch, **kw):
         kw.setdefault("start", (0, STARTED.replace("2 phone(s)", "4 phone(s)"), ""))
@@ -209,6 +260,7 @@ class ReleasePorts(FakePorts):
         super().__init__(tmp, **kw)
         self.hub, self.mode, self.room = "2.0.4", "TEST", 100 * 10**9
         self.vsw, self.at, self.said = Vsw(self), lambda what: None, []
+        self.sets = Sets(self)
         self.down = set()     # machines that do not answer ssh: "camera", "strih", "stream"
         self.broken_copy = None
         self.box = tmp / "box"
@@ -307,6 +359,9 @@ class ReleasePorts(FakePorts):
         if url.endswith("/api/losses"):
             assert address == "10.76.8.205", "the venue's box, by its address"
             return self.dante()
+        if url.endswith("/api/locks"):
+            assert address == "10.76.8.205", "the venue's box, by its address"
+            return self.sets.get()
         return super().http_json(url, timeout, address)
 
     def dante(self):
@@ -325,9 +380,13 @@ class ReleasePorts(FakePorts):
             return n
         return {"now": 1, "nodes": [node(n) for n in ("mbc-pp", "FOH-pp", "stage-pp") if (n, "gone") not in self.losses]}
 
-    def http_post(self, url, body, timeout, client):
+    def http_post(self, url, body, timeout, client, address=None):
         self.at(url)
         assert client == "dcontroller rig-test pp-test-1"
+        if "/api/locks/" in url:
+            assert address == "10.76.8.205", "the venue's box, by its address"
+            self.calls.append(("sets", url.split("/api/locks/")[1], body))
+            return self.sets.post(url.split("/api/locks/")[1], body)
         self.calls.append(("vsw", url.split("/api/v1/")[1], body))
         return self.vsw.post(url.split("/api/v1/")[1], body)
 
@@ -444,7 +503,8 @@ def left(ports):
              "crew": (s["ndi"]["crew"]["on"], False), "strih records": (s["recording"]["active"], False),
              "stream PC records": (obs["recording"], False), "stream PC streams": (obs["streaming"], False), "marker": (obs["burn"], False), "filter": (obs["filter"], True),
              "graphics": ([k for k, c in s["cg"].items() if c["state"] != "off"], []),
-             "tones": ((ports.box / "run" / "rig-pilot-tones").exists(), False)}
+             "tones": ((ports.box / "run" / "rig-pilot-tones").exists(), False),
+             "sets": ([k for k, v in ports.sets.program.items() if v["lease"] == "l-1"], [])}
     for what, (now, before) in found.items():
         if now != before:
             wrong[what] = now

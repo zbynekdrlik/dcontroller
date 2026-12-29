@@ -1,6 +1,6 @@
 # Who works in a set: the contract for programs (#406)
 
-dcontroller keeps a lock for each set of the venue that only one may work in at a time. At SNV: `band-live` (the band's Ableton with AbleSet, which drives it) and `master-live` (the master's Ableton), both on the hall's sound computer. A restart of that computer or of its driver needs both.
+dcontroller keeps a lock for each set of the venue that only one may work in at a time. At SNV: `band-live` (the band's Ableton with AbleSet, which drives it) and `master-live` (the master's Ableton), both on the hall's sound computer. A restart of that computer or of its driver needs both. The rig's release test takes `master-live` for the time it has the rig, 40 to 70 minutes (`zbynekdrlik/dcontroller`, #437): its tones go through that set.
 
 People come first (owner, 28.12.2026). A person (the sound engineer, the owner) takes a lock at once, whoever has it, and it has no end: only a person's press gives it back. An event of the plan (`GET /api/events`) holds every lock by itself, from its start to its end.
 

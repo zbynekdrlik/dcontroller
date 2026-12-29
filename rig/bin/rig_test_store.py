@@ -56,6 +56,7 @@ VENUE = re.compile(r"[a-z][a-z0-9-]{0,15}", re.ASCII)
 VERDICTS = ("pass", "fail", "error")
 VENUE_KEYS = ("lease", "readiness_url", "cam_login", "stream_login", "camera_input")
 RELEASE_WORDS = ("strih_login", "box_user")
+LOCK = re.compile(r"[a-z0-9][a-z0-9-]{0,30}", re.ASCII)
 DANTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,30}", re.ASCII)
 
 
@@ -68,11 +69,16 @@ def held_line(group: str, who: str) -> str:
     return f"the rig ({group}) is held by {who}"
 
 
+def set_held_line(why: str) -> str:
+    """What the `locks` step says when a set of the venue is somebody else's, and nothing but that."""
+    return f"not free: {why}"
+
+
 def rig_was_held(report: dict) -> bool:
-    """The run never had its venue: somebody else held it, and that is its only fault."""
+    """The run never had its venue: somebody else held it or a set of it, and that is its only fault."""
     faults = [s for s in report.get("steps") or [] if s.get("ok") is not True]
-    return [s.get("step") for s in faults] == ["lease"] and any(
-        re.match(r"the rig \([^)]*\) is held by ", str(line)) for line in (faults[0].get("lines") or [])[:1])
+    held = {"lease": r"the rig \([^)]*\) is held by ", "locks": "not free: "}.get(faults[0].get("step")) if len(faults) == 1 else None
+    return held is not None and any(re.match(held, str(line)) for line in (faults[0].get("lines") or [])[:1])
 
 
 def report_dir() -> str:
@@ -126,7 +132,7 @@ def load_venues(path: Path = VENUES) -> dict[str, dict]:
 
 
 def _release_facts(entry, where: str) -> dict | None:
-    """{strih_login, box_user, loss_devices: [name, ...], av_expected_ms} of a venue's `release` table."""
+    """{strih_login, box_user, loss_devices: [name, ...], locks: [id, ...], av_expected_ms} of a venue's `release` table."""
     if entry is None:
         return None
     entry = entry if isinstance(entry, dict) else {}
@@ -136,9 +142,13 @@ def _release_facts(entry, where: str) -> dict | None:
     devices, av = entry.get("loss_devices"), entry.get("av_expected_ms")
     if not isinstance(devices, list) or not devices or not all(isinstance(d, str) and DANTE_NAME.fullmatch(d) for d in devices):
         raise StoreError(f"{where} loss_devices must name the Dante devices whose lost sound counts")
+    locks = entry.get("locks", [])
+    if not isinstance(locks, list) or not all(isinstance(k, str) and LOCK.fullmatch(k) for k in locks):
+        raise StoreError(f"{where} locks must name locks of the venue's dcontroller, like master-live")
     if isinstance(av, bool) or not isinstance(av, (int, float)):
         raise StoreError(f"{where} av_expected_ms must be a number of milliseconds")
-    return {**{k: entry[k].strip() for k in RELEASE_WORDS}, "loss_devices": list(devices), "av_expected_ms": av}
+    return {**{k: entry[k].strip() for k in RELEASE_WORDS}, "loss_devices": list(devices), "locks": list(locks),
+            "av_expected_ms": av}
 
 
 def no_release(name: str, facts: dict) -> str | None:
