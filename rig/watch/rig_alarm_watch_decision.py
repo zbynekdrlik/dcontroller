@@ -18,6 +18,10 @@ took the start. An alarm that is over before anybody was told is one line, never
 dcontroller proves its alarms on real faults it makes itself, with the venue's machines under its lease (`TRIAL`). A
 `box` alarm that begins in such a trial is nobody's to fix: it stays in the journal, told to no session and no phone
 (#362). One still open when the machines are given back is told then, nobody made it; one that is over is done with.
+
+A test broadcast of any project is the same (#432): what begins while somebody holds the venue's stream PC and no event of
+the venue's plan runs. A tester gives the PC back at once and the production goes off a minute later, so the hold counts
+for TAIL_S after it was last seen; an event of the plan ends it at once.
 """
 from __future__ import annotations
 
@@ -33,6 +37,8 @@ import rig_lease_state as rls  # noqa: E402
 
 US, METER_PROJECT = common.US, "dstack"
 TRIAL = "alarm-trial"  # the lease's `job` of dcontroller's own trial of the alarms
+STREAM = "stream-"     # the stream PC among a venue's atoms in the lease's table
+TAIL_S = 180
 CONFIRM_S = 90
 WELL_S = 60
 JUDGED_S = 60     # the judge looks every 5 s; the page says it stopped from here on, too
@@ -83,7 +89,7 @@ class Record:
     done: bool = False       # the end was taken, too
     paged_at: int | None = None  # the owner's phone had it last
     gone: int | None = None  # since when the box does not list it
-    trial: bool = False      # it began in our trial that still runs
+    trial: bool = False      # it began in our trial or somebody's test that still runs
 
     def due(self) -> bool:
         return not self.done and not self.trial and (self.to is None or self.end is not None)
@@ -98,7 +104,9 @@ class Venue:
     wrong: dict = field(default_factory=dict)   # {own key: since when}, before it is an alarm
     well: dict = field(default_factory=dict)    # {own key: since when it is good again}, before that is its end
     records: list = field(default_factory=list)
-    trial: int | None = None                    # since when our trial ran there, as the last look had it
+    trial: int | None = None                    # since when our trial or a test ran there, as the last look had it
+    test: int | None = None                     # since when tests ran on its stream PC, one hold after the other
+    test_seen: int | None = None                # the last look that saw such a hold
 
 
 def new_venue(now: int, cursor: dict | None) -> Venue:
@@ -122,7 +130,7 @@ def restore(raw) -> Venue:
     """The venue `stored` wrote; ValueError, KeyError, TypeError or AttributeError when it does not read."""
     v = Venue(**dict(raw, cursor=cursor_of(raw["cursor"]), records=[Record(**r) for r in raw["records"]]))
     fine = (_is(v.since, int) and _is(v.production, str, None) and _is(v.blind, bool) and _is(v.wrong, dict)
-            and _is(v.trial, int, None)
+            and all(_is(t, int, None) for t in (v.trial, v.test, v.test_seen))
             and _is(v.well, dict) and all(_is(t, int) for t in [*v.wrong.values(), *v.well.values()])
             and all(all(_is(x, str) for x in (r.source, r.key, r.words, r.last, r.project, r.reason))
                     and all(_is(x, int, None) for x in (r.start, r.end, r.gone, r.paged_at))
@@ -271,22 +279,49 @@ def _meter(v: Venue, e: dict) -> None:
     v.records.append(Record("mdns", key, e["at"], words, words, METER_PROJECT))
 
 
-# --- dcontroller's own trial of the alarms -------------------------------------------------------------------
+# --- our own trial of the alarms, and a test on a leased stream PC -------------------------------------------
 
-def trial_since(doc, atoms) -> int | None:
-    """Since when a living trial of ours holds one of ATOMS in DOC, the lease's answer; None when none does.
+def _held_since(doc, atoms, ours) -> int | None:
+    """Since when a living holder that OURS takes has one of ATOMS in DOC, the lease's answer; None when none has.
     ValueError when DOC is no such answer."""
     if not isinstance(doc, dict) or not isinstance(doc.get("holders"), list):
         raise ValueError("no list of the lease's holders")
     since = [rls.parse_ts(h.get("acquired_at")) for h in doc["holders"] if isinstance(h, dict)
-             and h.get("job") == TRIAL and common.project_of(h) == US and h.get("stale") is not True
+             and ours(h) and h.get("stale") is not True
              and (h.get("resources") is None or set(h["resources"]) & set(atoms))]
     return min((int(t.timestamp()) for t in since if t is not None), default=None)
 
 
+def trial_since(doc, atoms) -> int | None:
+    """Since when a trial of ours holds a machine of the venue with ATOMS."""
+    return _held_since(doc, atoms, lambda h: h.get("job") == TRIAL and common.project_of(h) == US)
+
+
+def test_since(doc, atoms) -> int | None:
+    """Since when anybody holds the stream PC among ATOMS."""
+    return _held_since(doc, [a for a in atoms if a.startswith(STREAM)], lambda h: True)
+
+
+def event_runs(doc) -> bool:
+    """Whether an event of the plan runs, by GET /api/events; ValueError when DOC is no such answer."""
+    if not isinstance(doc, dict) or "running" not in doc:
+        raise ValueError("no plan of events")
+    return doc["running"] is not None
+
+
+def tested(v: Venue, since: int | None, event: bool, now: int) -> int | None:
+    """Since when what begins at V is a test's, None when it is not: somebody holds its stream PC SINCE then (None:
+    nobody), or did until TAIL_S ago, and no EVENT of the plan runs."""
+    if event or (since is None and v.test_seen is not None and now - v.test_seen >= TAIL_S):
+        v.test = v.test_seen = None
+    elif since is not None:
+        v.test, v.test_seen = since if v.test is None else min(v.test, since), now
+    return v.test
+
+
 def keep(v: Venue, since: int | None, heard: bool) -> list:
-    """Hold back what began in the trial that runs SINCE then (None: no trial). What is over at the first answer
-    (HEARD) after a trial was its own too: no look may have seen it. -> the alarms it made, for the journal."""
+    """Hold back what began in the trial or test that runs SINCE then (None: none does). What is over at the first answer
+    (HEARD) after it was its own too: no look may have seen it. -> the alarms it made, for the journal."""
     kept, began = [], v.trial if since is None else since
     if heard or since is not None:
         v.trial = since
