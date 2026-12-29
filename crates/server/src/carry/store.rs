@@ -4,7 +4,7 @@
 //! latency history (`device` row, the receivers' `flow.sources`), the last
 //! record (`known`) and the record of use (`usage.target`).
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use rusqlite::{OptionalExtension, Transaction, params};
 use tracing::{info, warn};
 
@@ -210,7 +210,7 @@ impl Store {
     }
 
     /// A device seen under a new name (#217, decided 9.12.2026): what is
-    /// dcontroller's own follows it at once, all or nothing: the Map place,
+    /// mcontrol's own follows it at once, all or nothing: the Map place,
     /// setting and join to a machine, the latency history (its `device` row, the receivers' `flow.sources`)
     /// and the record of use. Never the scenes (a scene is routing: they
     /// move with the confirmed re-route, [`Store::move_scene_names`]), and

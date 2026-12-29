@@ -2,7 +2,7 @@
 //! the device that holds their address, and the create question. Pure, so
 //! it is tested on the host.
 
-use dcontroller_api::{Devices, TxFlow, chan};
+use mcontrol_api::{Devices, TxFlow, chan};
 
 /// At most this many channels in one flow (dstack `MAX_FLOW_CHANNELS`).
 pub const MAX_CHANNELS: usize = 8;
@@ -117,7 +117,7 @@ pub fn question(device: &str, chosen: &[u16], tx: &[(u16, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::Device;
+    use mcontrol_api::Device;
 
     fn devices() -> Devices {
         let d = |name: &str, address: &str| Device {

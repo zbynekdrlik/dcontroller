@@ -12,7 +12,7 @@
 //! the minute for `GET /api/mdns`, and logs a `status` change when a source
 //! goes over [`CAP_PER_S`] and when it is back under.
 //!
-//! The same meter names two more things dcontroller relays as alarms
+//! The same meter names two more things mcontrol relays as alarms
 //! (dcontroller #93): the hosts that refresh Dante records on the 96 s
 //! cycle (`Minute::browsers`, dstack #319), and the dstack peers below the
 //! network floor it heard within the hour (`Meter::below_floor`, dstack
@@ -25,12 +25,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dcontroller_api as api;
 use dstack::NETWORK_FLOOR;
 use dstack::announce::mdns::Mdns;
 use dstack::discover::senders::browsers::Browser;
 use dstack::discover::senders::{CAP_PER_S, Meter, Minute, Rate};
 use dstack::network_floor::Below;
+use mcontrol_api as api;
 use tracing::{info, warn};
 
 use crate::dante::{ChangeSink, STATUS, Shared};

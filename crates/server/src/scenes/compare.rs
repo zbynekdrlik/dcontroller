@@ -2,7 +2,7 @@
 //! switch would change, and why a row cannot be set or is held (#251: a
 //! name of the row is not on the network under the scene's name).
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 
 use super::renames::{self, Fates};
 use super::{NOTE, SceneError, Scenes, listed, live};

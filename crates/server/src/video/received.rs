@@ -14,7 +14,7 @@ use super::Counters;
 /// run, or a count that fell, counts its new value from zero; the same
 /// run's follower restarted (`counters_since` moved, the cumulative count
 /// kept) counts its growth. `None` while its node counts none, and on the
-/// first read that counts (what it counted came before dcontroller looked).
+/// first read that counts (what it counted came before mcontrol looked).
 pub fn delta_received(before: Option<&Counters>, now: &Counters) -> Option<u64> {
     let z = now.received?;
     let a = before?.received?;
@@ -39,7 +39,7 @@ mod tests {
     #[test]
     fn the_frames_a_read_received_are_what_its_count_grew_by_and_a_frozen_input_is_zero() {
         let first = read("r1", "s1", Some(1000));
-        // The first read: what it counted came before dcontroller looked.
+        // The first read: what it counted came before mcontrol looked.
         assert_eq!(delta_received(None, &first), None);
         // Frames arriving: ~30 a second over a 10 s read.
         let next = read("r1", "s1", Some(1300));

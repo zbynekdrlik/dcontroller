@@ -9,8 +9,8 @@
 //! listen = ["10.77.9.25:2053", "127.0.0.1:2053"]
 //! proxied = ["127.0.0.1:2054"]                  # behind the SNI proxy
 //! name = "dcontroller.newlevel.media"
-//! token_file = "/etc/dcontroller/acme.token"   # the default
-//! store = "/var/lib/dcontroller/tls"            # the default
+//! token_file = "/etc/mcontrol/acme.token"   # the default
+//! store = "/var/lib/mcontrol/tls"            # the default
 //! ```
 //!
 //! The same router serves on every `listen` and `proxied` address and on
@@ -74,11 +74,11 @@ pub struct Config {
 }
 
 fn default_token_file() -> PathBuf {
-    PathBuf::from("/etc/dcontroller/acme.token")
+    PathBuf::from("/etc/mcontrol/acme.token")
 }
 
 fn default_store() -> PathBuf {
-    PathBuf::from("/var/lib/dcontroller/tls")
+    PathBuf::from("/var/lib/mcontrol/tls")
 }
 
 /// Whether two socket addresses would take the same port (an IPv4 address
@@ -101,7 +101,7 @@ pub fn check(cfg: &Config, bind: SocketAddr) -> Result<(), String> {
         let key = if i == 0 { "name" } else { "also" };
         if !wstack_https::is_public(name) {
             return Err(format!(
-                "[tls] {key} {name:?}: a DNS name like dcontroller.example.org"
+                "[tls] {key} {name:?}: a DNS name like mcontrol.example.org"
             ));
         }
         if cfg.names().take(i).any(|n| n.eq_ignore_ascii_case(name)) {

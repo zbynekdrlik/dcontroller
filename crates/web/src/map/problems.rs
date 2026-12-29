@@ -5,7 +5,7 @@
 
 use super::machines::{about, app_name, rows};
 use super::views::own_state;
-use dcontroller_api::service::MACHINE_APP;
+use mcontrol_api::service::MACHINE_APP;
 
 use super::{Graph, NodeKind, Sel, State, boxes, machine_of, node_sel};
 

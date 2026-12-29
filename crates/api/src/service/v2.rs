@@ -49,7 +49,7 @@ impl Service {
         self.state.as_deref() == Some("off")
     }
 
-    /// dcontroller may switch it (contract v2 §3, §7): its status says its
+    /// mcontrol may switch it (contract v2 §3, §7): its status says its
     /// state, `on` or `off`, and not `switchable: false`.
     pub fn switchable(&self) -> bool {
         matches!(self.state.as_deref(), Some("on" | "off")) && self.switchable != Some(false)

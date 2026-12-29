@@ -2,7 +2,7 @@
 //! device or channel level, from the server's device list. Pure, so it is
 //! tested on the host.
 
-use dcontroller_api::{Device, Devices, Links, RxChannel, chan};
+use mcontrol_api::{Device, Devices, Links, RxChannel, chan};
 
 use crate::map::{self, State};
 
@@ -76,7 +76,7 @@ pub enum Late {
 }
 
 impl Late {
-    pub fn of(l: &dcontroller_api::LinkSummary, span: map::Span) -> Late {
+    pub fn of(l: &mcontrol_api::LinkSummary, span: map::Span) -> Late {
         match map::link_state(l, span) {
             s if s >= State::Warn => Late::Many(s),
             _ if span.late(l) == 0 => Late::None,
@@ -514,7 +514,7 @@ mod tests {
     }
 
     use super::*;
-    use dcontroller_api::{Channels, LinkSummary, Source, TxChannel};
+    use mcontrol_api::{Channels, LinkSummary, Source, TxChannel};
 
     #[test]
     fn a_device_cross_point_takes_the_worse_of_now_and_the_connections_last_hour() {

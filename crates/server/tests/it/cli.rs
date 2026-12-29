@@ -4,7 +4,7 @@ fn check(text: &str) -> std::process::Output {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("config.toml");
     std::fs::write(&p, text).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_dcontroller"))
+    Command::new(env!("CARGO_BIN_EXE_mcontrol"))
         .arg("--check-config")
         .arg(&p)
         .output()
@@ -25,7 +25,7 @@ fn check_config_prints_bind_of_a_valid_config() {
 #[test]
 fn check_config_takes_a_tls_section_and_still_prints_the_bind() {
     let out = check(
-        "bind = '127.0.0.1:8790'\nweb_dir = \"/opt/x\"\n[tls]\nlisten = [\"10.77.9.25:8443\", \"127.0.0.1:8443\"]\nname = \"dcontroller.example.org\"\n",
+        "bind = '127.0.0.1:8790'\nweb_dir = \"/opt/x\"\n[tls]\nlisten = [\"10.77.9.25:8443\", \"127.0.0.1:8443\"]\nname = \"mcontrol.example.org\"\n",
     );
     assert!(
         out.status.success(),

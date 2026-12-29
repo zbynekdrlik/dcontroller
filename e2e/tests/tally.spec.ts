@@ -83,10 +83,10 @@ test("a tally light's number is set from the Map, read back and logged", async (
     // The panel reads it back: camera and wanted both cam3.
     await expect(row("B").getByTestId("tally-camera")).toHaveText("cam3", { timeout: 15_000 });
     await expect(row("B").getByTestId("tally-wanted")).toHaveText("cam3");
-    // The service got the one command, from dcontroller.
+    // The service got the one command, from mcontrol.
     let got = await heard();
     expect(got.map((h) => h.text)).toEqual(["SET-ID-OF B 3"]);
-    expect(got[0].agent).toMatch(/^dcontroller\/\d/);
+    expect(got[0].agent).toMatch(/^mcontrol\/\d/);
 
     // A letter with no light connected: stored as wanted, never "set". A
     // dialog that opens clears the last answer.

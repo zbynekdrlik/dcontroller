@@ -5,9 +5,9 @@
 //! is asked first, stored on the box (`POST /api/machine`) and logged in
 //! Changes per part; the grouping itself is pure in `map/machines.rs`.
 
-use dcontroller_api::{MachineReply, MachineSet, Places};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::{MachineReply, MachineSet, Places};
 
 use crate::map::{self, Graph, NodeKind, Sel};
 use crate::mappage::MapCtl;
@@ -90,7 +90,7 @@ pub fn offered_to(g: &Graph, places: Option<&Places>, part: &str) -> Vec<String>
 /// (`machines::held`), read off the whole rig's parts and the joins.
 pub fn held(g: &Graph, places: Option<&Places>, part: &str) -> Option<String> {
     let joins = places.map_or(&[][..], |p| p.machines.as_slice());
-    dcontroller_api::machines::held(&g.parts, joins, part)
+    mcontrol_api::machines::held(&g.parts, joins, part)
 }
 
 /// What joining `part` to `name` asks of the server ([`join_request`]),
@@ -104,7 +104,7 @@ pub fn join_asked(
 ) -> Result<MachineSet, String> {
     let req = join_request(g, places, part, name);
     let joins = places.map_or(&[][..], |p| p.machines.as_slice());
-    match dcontroller_api::machines::refused(&g.parts, joins, &req) {
+    match mcontrol_api::machines::refused(&g.parts, joins, &req) {
         Some(why) => Err(why),
         None => Ok(req),
     }
@@ -426,7 +426,7 @@ pub fn NameEdit(name: String, all: Memo<Graph>) -> impl IntoView {
 /// machine named here (a join, its video node, its address).
 pub fn named_by_services(g: &Graph, places: Option<&Places>, name: &str) -> Option<Option<String>> {
     let joins = places.map_or(&[][..], |p| p.machines.as_slice());
-    dcontroller_api::machines::group(&g.parts, joins)
+    mcontrol_api::machines::group(&g.parts, joins)
         .into_iter()
         .find(|m| m.said && m.name.eq_ignore_ascii_case(name))
         .map(|m| m.stored)
@@ -444,7 +444,7 @@ pub fn said_words(stored: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::MachineJoin;
+    use mcontrol_api::MachineJoin;
 
     fn names(n: &[&str]) -> Vec<String> {
         n.iter().map(|x| (*x).to_owned()).collect()
@@ -694,7 +694,7 @@ mod tests {
     #[test]
     fn a_lone_part_joined_to_a_pcs_name_is_asked_alone_and_taken_out_with_the_name() {
         use map::machines::{Kind, Part};
-        // SNV 15.12.2026: iem-mixer, the one Dante device dcontroller knows
+        // SNV 15.12.2026: iem-mixer, the one Dante device mcontrol knows
         // of PC iemmixer-snv; the Ableton PC's two devices at one address.
         let dante = |name: &str, ip: &str| Part {
             name: name.into(),

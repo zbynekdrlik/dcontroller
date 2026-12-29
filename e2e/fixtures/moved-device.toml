@@ -1,7 +1,7 @@
 # A Dante device a spec moves from the Dante network to another one the
 # server only listens on (#188). state_file is appended by the spec.
 name = "dc-e2e-moved"
-manufacturer = "dcontroller-e2e"
+manufacturer = "mcontrol-e2e"
 model = "moved-box"
 sample_rate = 48000
 encoding = 24

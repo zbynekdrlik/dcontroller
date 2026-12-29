@@ -4,7 +4,7 @@
 //! place. Outside a production only a clock's is one, after ten minutes;
 //! until then the clock alarm shows as before. Pure: the line from the answer.
 
-use dcontroller_api::{Alarm, Alarms};
+use mcontrol_api::{Alarm, Alarms};
 
 /// The most alarms the line names; the rest are a count.
 pub const SHOWN: usize = 5;
@@ -73,7 +73,7 @@ pub fn line(a: &Alarms) -> Line {
         more: a.open.len().saturating_sub(SHOWN),
         stopped_min: a.judged_s.filter(|s| *s >= STOPPED_S).map(|s| s / 60),
         clock: a.open.iter().any(Alarm::of_clock),
-        unread: a.production == Some(dcontroller_api::Production::Unknown) || unread_min.is_some(),
+        unread: a.production == Some(mcontrol_api::Production::Unknown) || unread_min.is_some(),
         unread_min,
     }
 }
@@ -81,7 +81,7 @@ pub fn line(a: &Alarms) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::{Production, ReadKind, ReadyRead};
+    use mcontrol_api::{Production, ReadKind, ReadyRead};
 
     fn alarm(key: &str, words: &str, read: Option<(ReadKind, &str)>) -> Alarm {
         Alarm {

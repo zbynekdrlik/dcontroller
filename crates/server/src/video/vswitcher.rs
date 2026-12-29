@@ -16,8 +16,8 @@
 
 use std::collections::HashMap;
 
-use dcontroller_api as api;
-use dcontroller_api::service::Service;
+use mcontrol_api as api;
+use mcontrol_api::service::Service;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -267,7 +267,7 @@ fn line(
 mod tests {
     use super::super::{Counters, Quality, delta};
     use super::*;
-    use dcontroller_api::service::ServiceMachine;
+    use mcontrol_api::service::ServiceMachine;
 
     fn strih() -> Listed {
         Listed {

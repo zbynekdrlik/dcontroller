@@ -8,7 +8,7 @@
 //! own network ([`ways`]) are for the rare time the published names fail:
 //! the chosen box's closed "Details" says them.
 
-use dcontroller_api::{Addresses, Devices, Page};
+use mcontrol_api::{Addresses, Devices, Page};
 
 use super::machines::part_name;
 use super::machines::rows::lead_of;
@@ -167,7 +167,7 @@ fn host(node: &str) -> &str {
 
 /// The address lines of a box: the name it answers to and its address on
 /// the control network, then its Dante one when that is another. `hosts`
-/// and `dante` as [`dcontroller_api::machines::Machine::addresses`] says
+/// and `dante` as [`mcontrol_api::machines::Machine::addresses`] says
 /// them, addresses and names mixed.
 fn lines(a: &Addresses, hosts: &str, dante: &str) -> Vec<String> {
     let all = |t: &str| -> Vec<String> {
@@ -317,10 +317,10 @@ mod tests {
             ..venue()
         };
         let d = Devices {
-            devices: vec![dcontroller_api::Device {
+            devices: vec![mcontrol_api::Device {
                 name: "rack".into(),
                 address: "10.0.7.16:4440".into(),
-                ..dcontroller_api::Device::default()
+                ..mcontrol_api::Device::default()
             }],
             ..Devices::default()
         };
@@ -557,7 +557,7 @@ mod tests {
             ("https://10.0.7.30/", "https://10.0.7.30"),
             ("http://mbc.lan:8490/", "mbc.lan:8490"),
         ] {
-            assert_eq!(dcontroller_api::typed_inside(url), words);
+            assert_eq!(mcontrol_api::typed_inside(url), words);
         }
     }
 

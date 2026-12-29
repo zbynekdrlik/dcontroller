@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use rusqlite::{Connection, OptionalExtension, params};
 use tracing::{info, warn};
 

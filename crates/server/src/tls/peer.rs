@@ -52,7 +52,7 @@ impl Connected<IncomingStream<'_, tokio::net::TcpListener>> for Peer {
 }
 
 /// The header that names a LAN client's address.
-pub const LAN: &str = "x-dcontroller-lan";
+pub const LAN: &str = "x-mcontrol-lan";
 
 /// The headers only cloudflared (and Access) set, which tell the tunnel's
 /// requests from the box's own.
@@ -220,7 +220,7 @@ mod tests {
         ] {
             assert!(proxy_header(&HeaderName::from_static(n)), "{n}");
         }
-        for n in ["user-agent", "x-forward", "cookie", "x-dcontroller-lan"] {
+        for n in ["user-agent", "x-forward", "cookie", "x-mcontrol-lan"] {
             assert!(!proxy_header(&HeaderName::from_static(n)), "{n}");
         }
     }

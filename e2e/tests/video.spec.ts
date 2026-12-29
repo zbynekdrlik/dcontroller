@@ -229,7 +229,7 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   expect(msgs).toEqual([]);
 });
 
-// #235 (owner 10.12.2026): opening dcontroller shows what is wrong now. The
+// #235 (owner 10.12.2026): opening mcontrol shows what is wrong now. The
 // Map's one time choice opens on 5 min, so a line whose frames were lost
 // earlier in the hour, none in the last 5 minutes, is green; 1 h picked, it
 // is red. The stand-in loses frames on every read, so the server's real

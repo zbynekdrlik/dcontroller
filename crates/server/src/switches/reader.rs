@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dcontroller_api::switch::PortMac;
+use mcontrol_api::switch::PortMac;
 use tracing::{debug, error, info, warn};
 
 use super::rates::Counters;

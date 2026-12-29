@@ -1,5 +1,5 @@
 //! The PROXY protocol v2 header of a proxied listener (#247, `[tls]
-//! proxied`). The box's SNI proxy (HAProxy, `dcontroller-sni.service`,
+//! proxied`). The box's SNI proxy (HAProxy, `mcontrol-sni.service`,
 //! `send-proxy-v2`) owns :443, reads only the ClientHello's name and passes
 //! the TLS bytes through; before them it sends this header with the
 //! client's address and the address the client reached. TLS ends here, so

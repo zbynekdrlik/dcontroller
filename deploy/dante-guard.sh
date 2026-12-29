@@ -7,7 +7,7 @@
 #    generic filter", dstack #264), the same file on every PC, naming no
 #    device and no user. It is installed at /etc/dstack/dante-leg.nft and
 #    loaded by dante-guard.service (before the network) with
-#    `nft -D dante_leg=<iface>`. dcontroller's earlier per-box table
+#    `nft -D dante_leg=<iface>`. mcontrol's earlier per-box table
 #    `inet dante_guard` is removed once the generic one is loaded.
 # 2. avahi (when installed) does not announce on the NIC (deny-interfaces).
 # 3. ARP: the NIC answers and announces only its own address.
@@ -55,13 +55,13 @@ systemctl restart dante-guard.service
 nft list table inet dstack_dante_leg >/dev/null
 echo "dante-guard: generic Dante-leg filter active on $DC_IFACE"
 
-# The per-box table of dcontroller 0.1.60 and older goes once the generic one
+# The per-box table of mcontrol 0.1.60 and older goes once the generic one
 # is loaded, so the NIC is never unguarded.
 if nft list table inet dante_guard >/dev/null 2>&1; then
     nft delete table inet dante_guard
     echo "dante-guard: removed the earlier per-box table inet dante_guard"
 fi
-rm -f /etc/dcontroller/dante-guard.nft
+rm -f /etc/mcontrol/dante-guard.nft
 
 # avahi must not announce this PC's services on the Dante leg.
 conf=/etc/avahi/avahi-daemon.conf

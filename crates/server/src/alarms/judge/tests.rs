@@ -703,7 +703,7 @@ fn a_camera_switched_off_is_one_alarm_with_its_line_and_its_shading() {
 }
 
 /// The config names a machine's services by the machine's name
-/// (`stream-snv.lan:8910`), and the machine is off since before dcontroller
+/// (`stream-snv.lan:8910`), and the machine is off since before mcontrol
 /// started: no service of it ever said whose it is.
 #[test]
 fn a_machine_named_by_its_name_and_never_heard_is_one_alarm() {
@@ -2281,7 +2281,7 @@ fn a_lost_clock_has_its_pcs_name_and_its_address_only_when_no_service_there_says
 
 /// Each app of the rig is told to a project that exists: the lip-sync
 /// measurement is camera-box's, a relay and a camera's lamps are their
-/// service's (27.12.2026: ten alarms of the lip-sync came to dcontroller,
+/// service's (27.12.2026: ten alarms of the lip-sync came to mcontrol,
 /// "lipsync is not linked", during a service).
 #[test]
 fn an_apps_alarm_goes_to_the_project_that_owns_it() {

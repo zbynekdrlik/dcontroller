@@ -316,7 +316,7 @@ fn a_lights_number_is_sent_over_the_websocket_read_back_and_logged() {
         (light.camera.as_deref(), light.wanted),
         (Some("cam3"), Some(3))
     );
-    // Only the one command, with dcontroller's User-Agent.
+    // Only the one command, with mcontrol's User-Agent.
     assert_eq!(
         fake.lock().unwrap().heard,
         [("SET-ID-OF B 3".to_owned(), user_agent())]

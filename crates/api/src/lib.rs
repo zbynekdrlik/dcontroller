@@ -1264,10 +1264,10 @@ impl VideoLoss {
     }
 }
 
-/// The newest video read contract this dcontroller reads (camera-box#1540).
+/// The newest video read contract this mcontrol reads (camera-box#1540).
 pub const VIDEO_SCHEMA: u32 = 1;
 
-/// The newest dsync `/status` contract this dcontroller reads: a node on a
+/// The newest dsync `/status` contract this mcontrol reads: a node on a
 /// newer one is not misread, it is named as such (#124).
 pub const DSYNC_SCHEMA: u32 = 1;
 
@@ -1585,7 +1585,7 @@ pub struct UseEvent {
 /// How often each view and thing was opened over the last [`Usage::days`],
 /// and each control used (#200): per control and value, and per control
 /// (#223, airuleset#1450: its uses, the days it was used on, its first and
-/// last use). dcontroller has no live window, so there is no use in one.
+/// last use). mcontrol has no live window, so there is no use in one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub days: u32,
@@ -1806,7 +1806,7 @@ pub struct MdnsSender {
     pub per_s: f64,
 }
 
-/// `GET /api/far`: the far senders' bridges dcontroller hosts (#190). A far
+/// `GET /api/far`: the far senders' bridges mcontrol hosts (#190). A far
 /// sender (a PC on Wi-Fi, dsend `--bridge`) sends its audio over routed IP
 /// to a bridge on this box, which plays it into a Dante TX device of its
 /// own (dstack's `dstack-far`).

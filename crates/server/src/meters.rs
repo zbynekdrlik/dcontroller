@@ -16,10 +16,10 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use dcontroller_api as api;
 use dstack::cmc;
 use dstack::discover::Device;
 use dstack::meter::{self, Frame, Level, Meter};
+use mcontrol_api as api;
 use tracing::{info, warn};
 
 use crate::dante::Shared;
@@ -35,7 +35,7 @@ pub const FIRST_FRAME: Duration = Duration::from_millis(1500);
 /// How long the watch waits for a frame before it looks around.
 const TICK: Duration = Duration::from_millis(500);
 /// The controller name the device sees.
-pub const NAME: &str = "dcontroller";
+pub const NAME: &str = "mcontrol";
 /// The local ports meter frames come to, one per watch (the guard opens
 /// this range: keep it inside `deploy/dante-leg.nft`'s `dante_udp` set).
 pub const PORTS: std::ops::RangeInclusive<u16> = 8810..=8825;

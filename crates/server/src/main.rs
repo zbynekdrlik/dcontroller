@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context;
-use dcontroller::{Config, VERSION, app};
+use mcontrol::{Config, VERSION, app};
 use tracing::info;
 
 fn config_path(arg: Option<std::ffi::OsString>) -> anyhow::Result<PathBuf> {
@@ -11,7 +11,7 @@ fn config_path(arg: Option<std::ffi::OsString>) -> anyhow::Result<PathBuf> {
         return Ok(PathBuf::from(p));
     }
     let home = std::env::var_os("HOME").context("HOME not set and no config path given")?;
-    Ok(PathBuf::from(home).join(".config/dcontroller/config.toml"))
+    Ok(PathBuf::from(home).join(".config/mcontrol/config.toml"))
 }
 
 fn main() -> anyhow::Result<()> {
@@ -30,7 +30,7 @@ fn main() -> anyhow::Result<()> {
     if first.as_deref() == Some(std::ffi::OsStr::new("--sni-config")) {
         let cfg = Config::load(&config_path(args.next())?)?;
         if let Some(proxy) = &cfg.sni {
-            print!("{}", dcontroller::sni::render(proxy));
+            print!("{}", mcontrol::sni::render(proxy));
         }
         return Ok(());
     }
@@ -44,7 +44,7 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     // `far-bridge <path> <sender>`: one far sender's bridge (#190), run by
-    // `dcontroller-far@<sender>.service`.
+    // `mcontrol-far@<sender>.service`.
     if first.as_deref() == Some(std::ffi::OsStr::new("far-bridge")) {
         let path = config_path(args.next())?;
         let sender = args
@@ -78,7 +78,7 @@ fn far_bridge(path: &std::path::Path, sender: &str) -> anyhow::Result<()> {
             flag.store(true, Ordering::Relaxed);
         })
         .context("the signal thread")?;
-    dcontroller::far::run::run(&cfg, sender, &stop)
+    mcontrol::far::run::run(&cfg, sender, &stop)
 }
 
 #[tokio::main]
@@ -99,34 +99,34 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     info!(addr = %listener.local_addr()?, "listening");
     let stop = Arc::new(AtomicBool::new(false));
     info!(changes_log = %cfg.changes_log.display(), "changes log");
-    let changes = Arc::new(dcontroller::change::Changes::new(cfg.changes_log.clone()));
-    let sink: dcontroller::dante::ChangeSink = {
+    let changes = Arc::new(mcontrol::change::Changes::new(cfg.changes_log.clone()));
+    let sink: mcontrol::dante::ChangeSink = {
         let changes = Arc::clone(&changes);
-        Arc::new(move |found: &[dcontroller_api::ChangeEntry]| changes.log_detected(found))
+        Arc::new(move |found: &[mcontrol_api::ChangeEntry]| changes.log_detected(found))
     };
-    let dante = dcontroller::dante::start(
+    let dante = mcontrol::dante::start(
         cfg.dante_interface.clone(),
         Arc::clone(&stop),
         Arc::clone(&sink),
     );
-    let mdns = Arc::new(dcontroller::mdns::Watch::default());
-    dcontroller::mdns::start(
+    let mdns = Arc::new(mcontrol::mdns::Watch::default());
+    mcontrol::mdns::start(
         Arc::clone(&dante),
         Arc::clone(&mdns),
         sink,
         Arc::clone(&stop),
     );
     let history = Arc::new(
-        dcontroller::history::Store::open(&cfg.history_db)
+        mcontrol::history::Store::open(&cfg.history_db)
             .map_err(|e| anyhow::anyhow!("history {}: {e}", cfg.history_db.display()))?,
     );
     info!(history_db = %cfg.history_db.display(), "history");
-    dcontroller::latency::start(Arc::clone(&dante), Arc::clone(&history), Arc::clone(&stop));
-    dcontroller::bridge::start(Arc::clone(&dante), Arc::clone(&history), Arc::clone(&stop));
+    mcontrol::latency::start(Arc::clone(&dante), Arc::clone(&history), Arc::clone(&stop));
+    mcontrol::bridge::start(Arc::clone(&dante), Arc::clone(&history), Arc::clone(&stop));
     // Carried renames (#164): the known devices leave the stored names to
     // one that runs (#217).
-    let carry = Arc::new(dcontroller::carry::Carry::default());
-    dcontroller::known::start(
+    let carry = Arc::new(mcontrol::carry::Carry::default());
+    mcontrol::known::start(
         Arc::clone(&dante),
         Arc::clone(&history),
         Arc::clone(&carry),
@@ -138,72 +138,72 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     // is, #345, the tally drivers last seen, #246) is kept beside the
     // history DB.
     let services = Arc::new(
-        dcontroller::services::Services::new(
-            &dcontroller::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
+        mcontrol::services::Services::new(
+            &mcontrol::services::check(&cfg.services).map_err(anyhow::Error::msg)?,
         )
         .kept_beside(&cfg.history_db)
         // The bearer token each one's switch sends (#260), by its file.
-        .with_tokens(&dcontroller::services::token_files(&cfg.services)),
+        .with_tokens(&mcontrol::services::token_files(&cfg.services)),
     );
-    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
     // The receivers of the last scene switched to get their rows when they
     // come online, its services their settings when they answer (#252).
-    let scenes = Arc::new(dcontroller::scenes::Scenes::with_services(Arc::clone(
+    let scenes = Arc::new(mcontrol::scenes::Scenes::with_services(Arc::clone(
         &services,
     )));
-    dcontroller::scenes::follow::start(
+    mcontrol::scenes::follow::start(
         Arc::clone(&scenes),
         Arc::clone(&history),
         Arc::clone(&changes),
         Arc::clone(&dante),
         Arc::clone(&stop),
     );
-    let clocks = dcontroller::clocks::Latest::default();
-    dcontroller::clocks::start(Arc::clone(&dante), Arc::clone(&clocks), Arc::clone(&stop));
-    let losses = dcontroller::losses::Latest::default();
-    dcontroller::losses::start(Arc::clone(&dante), Arc::clone(&losses), Arc::clone(&stop));
-    let dsync = dcontroller::dsync::Latest::default();
-    dcontroller::dsync::start(
+    let clocks = mcontrol::clocks::Latest::default();
+    mcontrol::clocks::start(Arc::clone(&dante), Arc::clone(&clocks), Arc::clone(&stop));
+    let losses = mcontrol::losses::Latest::default();
+    mcontrol::losses::start(Arc::clone(&dante), Arc::clone(&losses), Arc::clone(&stop));
+    let dsync = mcontrol::dsync::Latest::default();
+    mcontrol::dsync::start(
         &cfg.dsync_nodes,
         Arc::clone(&dsync),
         Arc::clone(&history),
         Arc::clone(&stop),
     );
-    let video = dcontroller::video::Latest::default();
-    dcontroller::video::start(
+    let video = mcontrol::video::Latest::default();
+    mcontrol::video::start(
         cfg.video_nodes_url.clone(),
         Arc::clone(&video),
         Arc::clone(&services),
         Arc::clone(&history),
         Arc::clone(&stop),
     );
-    let elsewhere = dcontroller::othernet::Heard::default();
-    dcontroller::othernet::start(
+    let elsewhere = mcontrol::othernet::Heard::default();
+    mcontrol::othernet::start(
         cfg.other_networks.clone(),
         Arc::clone(&elsewhere),
         Arc::clone(&stop),
     );
-    let far = Arc::new(dcontroller::FarSetup {
+    let far = Arc::new(mcontrol::FarSetup {
         bridges: cfg.far_bridges.clone(),
         dir: cfg.far_dir.clone(),
         control: cfg.far_control.clone(),
         watch: Arc::default(),
     });
-    dcontroller::far::start(
+    mcontrol::far::start(
         far.bridges.clone(),
         far.dir.clone(),
         Arc::clone(&far.watch),
         Arc::clone(&stop),
     );
     // The switch ports (#215): only with `[switches]` in the config.
-    let switches = dcontroller::switches::Latest::default();
-    dcontroller::switches::start(
+    let switches = mcontrol::switches::Latest::default();
+    mcontrol::switches::start(
         cfg.switches.clone(),
         cfg.dante_interface.clone(),
         Arc::clone(&switches),
         Arc::clone(&history),
         Arc::clone(&changes),
-        dcontroller::switches::Sources {
+        mcontrol::switches::Sources {
             dante: Arc::clone(&dante),
             video: Arc::clone(&video),
             services: Arc::clone(&services),
@@ -211,16 +211,16 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         Arc::clone(&stop),
     );
     // The resend links (#219): every answering dstack receiver's state.
-    let resend = dcontroller::resend::Latest::default();
-    dcontroller::resend::start(
+    let resend = mcontrol::resend::Latest::default();
+    mcontrol::resend::start(
         Arc::clone(&dante),
         Arc::clone(&history),
         Arc::clone(&resend),
         Arc::clone(&stop),
     );
     // The rig's pinned dstack versions, read from their pin files (#277).
-    let dstack_pins = dcontroller::dstackver::Pins::default();
-    dcontroller::dstackver::start(
+    let dstack_pins = mcontrol::dstackver::Pins::default();
+    mcontrol::dstackver::start(
         cfg.dstack_pins.clone(),
         Arc::clone(&dstack_pins),
         Arc::clone(&stop),
@@ -229,13 +229,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     let tls_state = cfg
         .tls
         .as_ref()
-        .map(|t| Arc::new(dcontroller::tls::State::new(t)));
+        .map(|t| Arc::new(mcontrol::tls::State::new(t)));
     // The rig test's forwarding to dev1's rig server (#259 step 3): only
     // with `[rig_test]`.
     if let Some(r) = &cfg.rig_test {
         info!(rig_server = %r.url, venue = %r.venue, token_file = %r.token_file.display(), "rig test");
     }
-    let shared = dcontroller::Shared {
+    let shared = mcontrol::Shared {
         tls: tls_state.clone(),
         resend,
         resend_switch: Arc::default(),
@@ -257,22 +257,22 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         carry,
         reroute: Arc::default(),
         dstack_pins,
-        addresses: Arc::new(dcontroller::addresses::Addresses::new(cfg.pages.clone())),
+        addresses: Arc::new(mcontrol::addresses::Addresses::new(cfg.pages.clone())),
         tally_wifi: Arc::new(cfg.tally_wifi.clone()),
         late_accepted: Arc::new(cfg.late_accepted.clone()),
-        readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
-        rigtest: Arc::new(dcontroller::rigtest::RigTest::new(cfg.rig_test.clone())),
-        alarms: Arc::new(dcontroller::alarms::Alarms::new(
+        readiness: Arc::new(mcontrol::readiness::Event::new(cfg.event.clone())),
+        rigtest: Arc::new(mcontrol::rigtest::RigTest::new(cfg.rig_test.clone())),
+        alarms: Arc::new(mcontrol::alarms::Alarms::new(
             cfg.alarms.clone(),
             cfg.video_nodes_url.as_deref(),
         )),
         locks: Arc::new(cfg.lock.clone()),
     };
     // The venue's alarms (#259 step 5): judged from the readers above.
-    dcontroller::alarms::start(shared.clone(), Arc::clone(&stop));
+    mcontrol::alarms::start(shared.clone(), Arc::clone(&stop));
     // The boxes' names and pages (#345).
-    dcontroller::addresses::start(shared.clone(), Arc::clone(&stop));
-    let router = dcontroller::address::one_address(app(&cfg.web_dir, shared), cfg.tls.as_ref());
+    mcontrol::addresses::start(shared.clone(), Arc::clone(&stop));
+    let router = mcontrol::address::one_address(app(&cfg.web_dir, shared), cfg.tls.as_ref());
     // The same router on the TLS listeners (each request marked by its
     // peer: a LAN client is no Access user and not the box) and on the
     // plain `bind`, the emergency path: a TLS side that does not start
@@ -281,7 +281,7 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         (Some(t), Some(state)) => {
             info!(name = %t.name, also = ?t.also, listen = ?t.listen, proxied = ?t.proxied, store = %t.store.display(),
                 token_file = %t.token_file.display(), "TLS");
-            match dcontroller::tls::start(t, state, router.clone()) {
+            match mcontrol::tls::start(t, state, router.clone()) {
                 Ok(running) => Some(running),
                 Err(e) => {
                     let why = format!("TLS did not start: {e:#}");
@@ -296,11 +296,11 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
     // The plain `bind` marks its requests by their peer too: a `bind` that
     // is not loopback (`allow_remote`) cannot forge the Access user or pass
     // for the box.
-    let plain = router.layer(axum::middleware::from_fn(dcontroller::tls::peer::by_peer));
+    let plain = router.layer(axum::middleware::from_fn(mcontrol::tls::peer::by_peer));
     let https = tls.map(|t| t.https);
     axum::serve(
         listener,
-        plain.into_make_service_with_connect_info::<dcontroller::tls::peer::Peer>(),
+        plain.into_make_service_with_connect_info::<mcontrol::tls::peer::Peer>(),
     )
     .with_graceful_shutdown(async move {
         shutdown_signal().await;

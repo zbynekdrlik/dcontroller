@@ -2,8 +2,8 @@
 //! name where the master is a listed device, and what needs a look. Pure,
 //! so it is tested on the host.
 
-pub use dcontroller_api::node_label;
-use dcontroller_api::{Clock, ClockNode, Clocks, Devices, DsyncNode};
+pub use mcontrol_api::node_label;
+use mcontrol_api::{Clock, ClockNode, Clocks, Devices, DsyncNode};
 
 /// One device's row in the clock view.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,14 +186,14 @@ pub fn dsync_summary(c: &Clocks) -> (String, bool) {
 
 /// The dsync service nodes with the troubled ones on top, each group in
 /// the config's order.
-pub fn service_order(c: &Clocks) -> Vec<&dcontroller_api::DsyncNode> {
-    let rank = |n: &dcontroller_api::DsyncNode| match service_now(n).0 {
+pub fn service_order(c: &Clocks) -> Vec<&mcontrol_api::DsyncNode> {
+    let rank = |n: &mcontrol_api::DsyncNode| match service_now(n).0 {
         "bad" => 0,
         "warn" => 1,
         "none" => 3,
         _ => 2,
     };
-    let mut v: Vec<&dcontroller_api::DsyncNode> = c.services.iter().collect();
+    let mut v: Vec<&mcontrol_api::DsyncNode> = c.services.iter().collect();
     v.sort_by_key(|n| rank(n));
     v
 }
@@ -252,7 +252,7 @@ pub fn trouble(
         (!names.is_empty()).then(|| format!("{what}: {}", names.join(", ")))
     };
     // One on a newer status is not read at all: its lock is not known.
-    let newer = |n: &DsyncNode| n.schema.is_some_and(|s| s > dcontroller_api::DSYNC_SCHEMA);
+    let newer = |n: &DsyncNode| n.schema.is_some_and(|s| s > mcontrol_api::DSYNC_SCHEMA);
     let pcs: Vec<String> = [
         pcs("dsync not locked", &|n| n.error.is_none() && !newer(n)),
         pcs("dsync newer than mcontrol reads", &|n| {
@@ -316,7 +316,7 @@ pub fn service_summary(c: &Clocks) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::Device;
+    use mcontrol_api::Device;
 
     fn label(node: &str) -> String {
         node_label(node).to_owned()
@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn service_nodes_read_troubles_first_in_the_configs_order() {
-        use dcontroller_api::DsyncNode;
+        use mcontrol_api::DsyncNode;
         let node = |name: &str, locked: bool| DsyncNode {
             node: name.into(),
             ptp_phase_locked: Some(locked),
@@ -416,7 +416,7 @@ mod tests {
                 node: "cam5.lan:8898".into(),
                 may_be_off: true,
                 error: Some("Connect error: Connection refused (os error 111)".into()),
-                unwell_ms: Some(dcontroller_api::HELD_MS),
+                unwell_ms: Some(mcontrol_api::HELD_MS),
                 ..DsyncNode::default()
             }],
             ..Clocks::default()
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn the_clock_page_and_the_tile_judge_a_pc_alike() {
-        use dcontroller_api::{DSYNC_SCHEMA, DsyncNode};
+        use mcontrol_api::{DSYNC_SCHEMA, DsyncNode};
         let at = |n: DsyncNode| {
             let c = Clocks {
                 services: vec![
@@ -483,7 +483,7 @@ mod tests {
                 Some(("dsync not answering: foh.lan".to_owned(), "bad"))
             )
         );
-        // A newer dsync: its lock is not known, dcontroller is behind.
+        // A newer dsync: its lock is not known, mcontrol is behind.
         let newer = DsyncNode {
             schema: Some(DSYNC_SCHEMA + 1),
             ..DsyncNode::default()
@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn the_rigs_clock_tile_names_only_a_pc_whose_trouble_lasts() {
-        use dcontroller_api::{DsyncNode, HELD_MS};
+        use mcontrol_api::{DsyncNode, HELD_MS};
         let c = |ms: u64| Clocks {
             nodes: vec![ClockNode {
                 device: "dsg".into(),
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn dsync_nodes_read_troubles_first_and_name_the_silent_devices() {
-        use dcontroller_api::Follower;
+        use mcontrol_api::Follower;
         let node = |name: &str, locked: bool, holdover: bool| ClockNode {
             device: name.into(),
             ready: true,

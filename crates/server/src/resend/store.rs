@@ -5,8 +5,8 @@
 //! added nothing is no row. Lines are keyed by the two names (case aside),
 //! so a rename moves them (`carry/store.rs`).
 
-use dcontroller_api::History;
-use dcontroller_api::resend::{ResendSeries, WINDOWS};
+use mcontrol_api::History;
+use mcontrol_api::resend::{ResendSeries, WINDOWS};
 use rusqlite::{Connection, Transaction, params};
 
 use super::Counts;

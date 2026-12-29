@@ -14,8 +14,8 @@
 //! ([`super::reboot_with`]) applies a pending port mode, and its return
 //! ([`super::back_with`]) waits for the mode to run.
 
-use dcontroller_api::netcfg as napi;
 use dstack::info::client::PortMode;
+use mcontrol_api::netcfg as napi;
 use tracing::{info, warn};
 
 use super::{Done, Live, NetCfg, NetDevice, listed_name, log, mode_of, mode_view, net_words};
@@ -143,7 +143,7 @@ impl NetCfg {
 
 /// The answer: the modes read last, when the device offers them.
 fn api_reply(d: Done) -> napi::PortsReply {
-    dcontroller_api::SceneReply {
+    mcontrol_api::SceneReply {
         ok: d.ok,
         message: d.message,
         value: d.read.as_ref().and_then(|n| n.modes).map(super::modes_view),

@@ -5,8 +5,8 @@
 //! 1.4.0 (`flows`): then the lines from those that lose say it, else the
 //! device's box. Pure.
 
-use dcontroller_api::losses::{Losses, Recent};
-use dcontroller_api::{Devices, State};
+use mcontrol_api::losses::{Losses, Recent};
+use mcontrol_api::{Devices, State};
 
 use crate::map::{self, Graph};
 
@@ -105,7 +105,7 @@ fn on_line(e: &mut map::Edge, r: &Recent) {
 
 #[cfg(test)]
 mod tests {
-    use dcontroller_api::losses::{FromRecent, LossNode};
+    use mcontrol_api::losses::{FromRecent, LossNode};
 
     use super::*;
     use crate::map::testkit::{dev, says, wrong};

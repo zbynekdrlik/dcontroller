@@ -10,7 +10,7 @@
 //! fault: a grey tile counts them, no box is coloured. Pure: the words come
 //! from `/api/readiness`, which the server judges.
 
-use dcontroller_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
+use mcontrol_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
 
 use crate::map::{self, Graph, Sel, State};
 use crate::pages::Tile;

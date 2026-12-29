@@ -4,7 +4,7 @@
 //! updated in place, never rebuilt by a poll.
 
 use super::*;
-use dcontroller_api::{Bridge, History};
+use mcontrol_api::{Bridge, History};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -201,7 +201,7 @@ fn named(names: impl IntoIterator<Item = String>) -> String {
 /// it), links slow or down.
 pub(crate) fn rig_troubles(
     d: &Devices,
-    dsync: Option<&dcontroller_api::Clocks>,
+    dsync: Option<&mcontrol_api::Clocks>,
     pc: &dyn Fn(&str) -> String,
 ) -> Vec<Tile> {
     let mut out = Vec::new();
@@ -285,7 +285,7 @@ pub(crate) fn RangeHead(prefix: &'static str) -> impl IntoView {
 
 /// The bridge's two lines now (#117): each way, how long it holds a
 /// sample, the ASIO side named by its driver.
-pub(crate) fn bridge_lines(p: dcontroller_api::BridgePoint) -> impl IntoView {
+pub(crate) fn bridge_lines(p: mcontrol_api::BridgePoint) -> impl IntoView {
     let [(a, a_us), (b, b_us)] = hist::bridge_lines(&p);
     let known = p.card_us().is_some();
     view! {

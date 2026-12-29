@@ -6,12 +6,12 @@
 //! "Reset to default" is planned and carried the same way: the server
 //! reads the default back after the reset (only the device knows it).
 
-use dcontroller_api::{
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use mcontrol_api::{
     Carried, ChangeResult, ChannelPlan, ChannelRename, DeviceRename, Devices, HistoryKeys, Rename,
     RenamePlan, RenameReply, RenameResult, RenameTarget, SceneRefs, Source, chan,
 };
-use leptos::prelude::*;
-use leptos::task::spawn_local;
 
 use crate::matrix::affected;
 use crate::{Ctl, fetch_devices};
@@ -636,7 +636,7 @@ fn carry_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::{ApplyRow, Carried, Channels, Device, RenameStep, SceneRefs, TxChannel};
+    use mcontrol_api::{ApplyRow, Carried, Channels, Device, RenameStep, SceneRefs, TxChannel};
 
     fn plan() -> RenamePlan {
         let row = |rx: &str, n: u16, label: &str, ch: &str, state: Option<&str>| Carried {

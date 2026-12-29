@@ -30,7 +30,7 @@ pub struct Losses {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LossNode {
     pub device: String,
-    /// Seconds since dcontroller read them.
+    /// Seconds since mcontrol read them.
     pub age_s: i64,
     /// When the device started and when it read these counts, both on its
     /// own PC's clock.

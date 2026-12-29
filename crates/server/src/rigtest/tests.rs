@@ -18,7 +18,7 @@ fn answer(code: u16, body: &str) -> Result<Answer, String> {
 
 #[test]
 fn the_config_takes_a_bare_http_host_a_short_venue_and_an_absolute_token_file() {
-    let file = "/etc/dcontroller/rig-test.token";
+    let file = "/etc/mcontrol/rig-test.token";
     assert_eq!(check(&cfg("http://100.104.8.125:8890", "pp", file)), Ok(()));
     assert_eq!(check(&cfg("http://dev1:8890/", "snv", file)), Ok(()));
     // A path, a query or a user would send the token elsewhere; no TLS

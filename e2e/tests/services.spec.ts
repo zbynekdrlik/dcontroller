@@ -403,7 +403,7 @@ test("a leg not in use is no green row on the Map, and its service's panel says 
 // screen's mode. A port with no screen in the config reads empty, and a
 // change there fills its whole screen from the schema's defaults first.
 // The save sends the whole config back with its format (`version: 2`),
-// confirmed field by field. Every request says it is dcontroller. The
+// confirmed field by field. Every request says it is mcontrol. The
 // double is `global-setup.ts` `startVdisplay`.
 test("vdisplay's screens are a row per connector, picked within their own card and port, and saved whole", async ({ page }) => {
   test.setTimeout(180_000);
@@ -561,13 +561,13 @@ test("vdisplay's screens are a row per connector, picked within their own card a
     await expect(field("HDMI-A-3", "video.ndi_source")).toHaveValue("CAM-A (Arena - BG)");
     await expect(opts("HDMI-A-3", "output.card")).toHaveText(["auto", "/dev/dri/card0", "/dev/dri/card1"]);
 
-    // Every request named dcontroller and its version, the save too.
+    // Every request named mcontrol and its version, the save too.
     const asked = async () => ((await (await vd("/_test/agents")).json()) as string[]).filter((a) => !a.endsWith(" e2e-spec"));
     // The reader's status ask comes every 2 s.
     await expect.poll(async () => (await asked()).some((a) => a.startsWith("GET /api/status ")), { timeout: 10_000 }).toBe(true);
     const agents = await asked();
     expect(agents.some((a) => a.startsWith("PUT /api/config "))).toBe(true);
-    for (const a of agents) expect(a).toMatch(/ dcontroller\/\d+\.\d+\.\d+$/);
+    for (const a of agents) expect(a).toMatch(/ mcontrol\/\d+\.\d+\.\d+$/);
   } finally {
     await vd("/_test/reset", { method: "POST" });
   }

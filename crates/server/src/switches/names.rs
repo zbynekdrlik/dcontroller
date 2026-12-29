@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use dcontroller_api::switch::PortMac;
+use mcontrol_api::switch::PortMac;
 
 /// The IEEE register on Ubuntu (package ieee-data).
 pub const OUI_FILE: &str = "/usr/share/ieee-data/oui.txt";

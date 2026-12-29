@@ -32,8 +32,8 @@ use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use dcontroller_api as api;
-use dcontroller_api::rigtest as rt;
+use mcontrol_api as api;
+use mcontrol_api::rigtest as rt;
 use serde::Deserialize;
 use tracing::{info, warn};
 
@@ -71,7 +71,7 @@ pub struct Config {
     pub url: String,
     /// This box's venue as the rig server names it (`pp`, `snv`).
     pub venue: String,
-    /// The bearer token's file (`root:dcontroller 0640`), read at each
+    /// The bearer token's file (`root:mcontrol 0640`), read at each
     /// start.
     pub token_file: PathBuf,
 }

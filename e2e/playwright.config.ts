@@ -90,7 +90,7 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { browserName: "chromium" } }],
   webServer: [
     {
-      command: `${resolve(root, "target/debug/dcontroller")} ${config}`,
+      command: `${resolve(root, "target/debug/mcontrol")} ${config}`,
       url: `http://127.0.0.1:${port}/healthz`,
       reuseExistingServer: false,
       stdout: "pipe",

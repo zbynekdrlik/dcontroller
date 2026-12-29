@@ -4,8 +4,8 @@
 //! it went by until its new name has a place of its own, read off the store
 //! as it is: nothing is moved or deleted there by reading. On SNV's shape.
 
-use dcontroller_api::service::{Service, ServiceMachine};
-use dcontroller_api::{DeviceShow, MachineJoin, MapShow};
+use mcontrol_api::service::{Service, ServiceMachine};
+use mcontrol_api::{DeviceShow, MachineJoin, MapShow};
 
 use super::super::show;
 use super::super::{
@@ -53,7 +53,7 @@ fn abl(word: Option<&str>) -> Service {
 /// in the page's order: the places are on the graph before the machines
 /// are made (`with_machines` reads them: who keeps a name's place).
 fn rig(
-    d: &dcontroller_api::Devices,
+    d: &mcontrol_api::Devices,
     more: &[Service],
     joins: &[MachineJoin],
     places: &[(&str, &str)],
@@ -244,7 +244,7 @@ fn a_name_two_machines_went_by_keeps_its_place_for_the_first() {
     // moves no part on the Map the request does not name), and the place
     // goes with the Ableton PC that stood there.
     use crate::machine::join_asked;
-    use dcontroller_api::Places;
+    use mcontrol_api::Places;
     let words = [abl(Some("fohabl")), yam(Some("fohyam"))];
     let mut last = joins.clone();
     last[0] = join(ABL[0], "fohabl");
@@ -269,7 +269,7 @@ fn a_name_two_machines_went_by_keeps_its_place_for_the_first() {
 #[test]
 fn the_last_join_to_the_name_a_machine_stands_by_takes_its_place_along() {
     use crate::machine::{join_asked, out_request};
-    use dcontroller_api::{MachineSet, Places};
+    use mcontrol_api::{MachineSet, Places};
     // The placed `foh-snv` machine its service names `fohabl`: each row's
     // panel offers only `fohabl` and "Take out…". While another row still
     // carries `foh-snv`, a row's change asks nothing more; the last one's
@@ -552,7 +552,7 @@ fn a_part_named_so_in_a_machine_that_reads_another_place_keeps_no_name() {
     // it reads it, as `placed_at` reads: its own name, the name it went by,
     // then its first row that has one.)
     use crate::machine::{join_asked, out_request};
-    use dcontroller_api::Places;
+    use mcontrol_api::Places;
     let mut d = snv_devices();
     d.devices.push(at("dsend-foh", "10.77.7.40", 2, &[]));
     d.devices.push(at("foh-snv", "10.77.7.40", 2, &[]));

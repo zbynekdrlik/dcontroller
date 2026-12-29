@@ -5,10 +5,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU16};
 
-use dcontroller_api as api;
 use dstack::arc::client::{REPLY_TIMEOUT, Udp};
 use dstack::arc::flows::{self, Flows, MAX_FLOW_CHANNELS};
 use dstack::ctl::Requests;
+use mcontrol_api as api;
 use tracing::{info, warn};
 
 use crate::dante::Shared;

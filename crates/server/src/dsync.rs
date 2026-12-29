@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use serde_json::Value;
 use tracing::{info, warn};
 

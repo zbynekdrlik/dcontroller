@@ -1,7 +1,7 @@
 //! Machines on the Map (#260, owner 14.12.2026: a box is the machine —
 //! PC, mediabox, device — with its services inside). The grouping itself
 //! (which parts are one machine, and its name) is
-//! `dcontroller_api::machines`, shared with the server; here a machine
+//! `mcontrol_api::machines`, shared with the server; here a machine
 //! becomes a box. A service that hangs from a box today
 //! (`services::host_box`) stands under it as before while the box stands
 //! alone, and is a row of its machine once the box is in one.
@@ -11,11 +11,11 @@
 //! keeps its lines and a drag moves the machine. Tested on the host.
 
 #[cfg(test)]
-use dcontroller_api::machines::name_of;
-pub use dcontroller_api::machines::{Kind, Part, group, parts_of};
-use dcontroller_api::machines::{Machine, goes_by, went_by};
-use dcontroller_api::service::{MACHINE_APP, Service};
-use dcontroller_api::{Devices, MachineJoin, VideoReport};
+use mcontrol_api::machines::name_of;
+pub use mcontrol_api::machines::{Kind, Part, group, parts_of};
+use mcontrol_api::machines::{Machine, goes_by, went_by};
+use mcontrol_api::service::{MACHINE_APP, Service};
+use mcontrol_api::{Devices, MachineJoin, VideoReport};
 
 use super::text::{NAME_H, NAME_PX, ROW_PX, SMALL_H, SMALL_PX, plain_width, width, wrap};
 use super::views::{machine_node_of, machine_of, rows_of};
@@ -244,7 +244,7 @@ fn face(g: &Graph, m: usize, e: &rows::Entry, w: f64) -> Face {
 /// The parts of `g` (a Dante device, an absent one, a video node, a rig
 /// service; never an ASIO side or a leg's own box) with their facts, and
 /// each part's box in `g`. The parts are the API's
-/// (`dcontroller_api::machines::parts_of`, the server reads the same);
+/// (`mcontrol_api::machines::parts_of`, the server reads the same);
 /// one with no box in `g` is left out.
 pub fn facts(
     g: &Graph,

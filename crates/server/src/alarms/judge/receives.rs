@@ -2,7 +2,7 @@
 //! its packets for an hour, SNV 27.12.2026): the Map's red of
 //! `losses::Recent`, no threshold of its own.
 
-use dcontroller_api::{State, losses};
+use mcontrol_api::{State, losses};
 
 use super::{LOST, Look, OURS, Reads, STUCK, Verdict, same, wrong};
 

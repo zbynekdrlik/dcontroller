@@ -4,7 +4,7 @@
 //! connection (source device into receiver), from its stop to its return;
 //! every other entry stays a row of its own. Pure, tested on the host.
 
-use dcontroller_api::{ChangeEntry, chan};
+use mcontrol_api::{ChangeEntry, chan};
 
 use crate::map::Sel;
 
@@ -290,7 +290,7 @@ mod tests {
     }
 
     use super::*;
-    use dcontroller_api::Source;
+    use mcontrol_api::Source;
 
     fn status(at: u64, rx: &str, ch: u16, from: &str, ok: bool, why: &str) -> ChangeEntry {
         let src = Some(Source {
@@ -352,19 +352,19 @@ mod tests {
         // Numbered on both sides (#176); the TX number comes from the
         // device list, `?` without it.
         assert_eq!(o.channels, ["1 · In 1 ← ? · Out 1", "2 · In 2 ← ? · Out 2"]);
-        let desk = dcontroller_api::Devices {
-            devices: vec![dcontroller_api::Device {
+        let desk = mcontrol_api::Devices {
+            devices: vec![mcontrol_api::Device {
                 name: "desk".into(),
-                channels: Some(dcontroller_api::Channels {
-                    tx: vec![dcontroller_api::TxChannel {
+                channels: Some(mcontrol_api::Channels {
+                    tx: vec![mcontrol_api::TxChannel {
                         channel: 9,
                         label: "Out 1".into(),
                     }],
                     rx: Vec::new(),
                 }),
-                ..dcontroller_api::Device::default()
+                ..mcontrol_api::Device::default()
             }],
-            ..dcontroller_api::Devices::default()
+            ..mcontrol_api::Devices::default()
         };
         let Item::Outage(o) = &fold(&entries, &chan::Index::of(&desk))[0] else {
             panic!("the outage");

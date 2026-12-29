@@ -3,7 +3,7 @@
 //! in words, and nothing is sent or logged as a change.
 
 use axum::http::StatusCode;
-use dcontroller_api::{ChangeResult, ChannelPlan, RenameReply, RenameResult};
+use mcontrol_api::{ChangeResult, ChannelPlan, RenameReply, RenameResult};
 
 use crate::common::{off, post_as_op};
 

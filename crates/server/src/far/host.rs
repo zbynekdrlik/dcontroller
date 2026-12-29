@@ -2,7 +2,7 @@
 //! a rename the far sender asks (dtray's Rename… dialog) is made by the
 //! bridge itself; the receivers it would leave without a source are
 //! planned and re-routed by this server, which reads them live and logs
-//! every change. So the `dcontroller far-bridge` process asks the server it
+//! every change. So the `mcontrol far-bridge` process asks the server it
 //! belongs to, on the box's loopback API (the config's `bind`):
 //!
 //! - [`Host::plan`] -> `POST /api/far/plan`: the receivers on the old name
@@ -23,8 +23,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
-use dcontroller_api as api;
 use dstack_far::rename::{Host, HostError, Rerouted};
+use mcontrol_api as api;
 use serde::Serialize;
 use tracing::{info, warn};
 

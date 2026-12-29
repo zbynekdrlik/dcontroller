@@ -2,7 +2,7 @@
 //! flow's colour and label, the chart's data for `charts.js`, the overview
 //! sparklines and a receiver's health. Pure, so it is tested on the host.
 
-use dcontroller_api::{Bridge, BridgePoint, FlowHistory, History};
+use mcontrol_api::{Bridge, BridgePoint, FlowHistory, History};
 use serde::Serialize;
 
 /// The ranges offered: label and seconds. Up to 6 hours (owner, #200):
@@ -603,7 +603,7 @@ pub fn spark_path(values: &[Option<u32>], w: f64, h: f64, top: u32) -> String {
 /// A video connection's chart (#124 phase 1): its latency, ms, a red bar
 /// for the frames damaged or lost, duplicated or skipped then, and a JPEG
 /// XS link's resend in a band of its own (#281).
-pub fn video_chart_json(v: &dcontroller_api::VideoHistory, label: &str, height: u32) -> String {
+pub fn video_chart_json(v: &mcontrol_api::VideoHistory, label: &str, height: u32) -> String {
     let t: Vec<i64> = v.points.iter().map(|p| p.t).collect();
     let chart = Chart {
         t: &t,
@@ -638,7 +638,7 @@ pub fn video_chart_json(v: &dcontroller_api::VideoHistory, label: &str, height: 
         floor: 0.0,
         height,
         resend: v.points.iter().any(|p| p.resend.is_some()).then(|| {
-            let each = |f: fn(dcontroller_api::VideoResend) -> u64| {
+            let each = |f: fn(mcontrol_api::VideoResend) -> u64| {
                 v.points
                     .iter()
                     .map(|p| p.resend.map_or(0, f))
@@ -669,7 +669,7 @@ pub fn video_chart_json(v: &dcontroller_api::VideoHistory, label: &str, height: 
 /// A dsync service node's chart (#124 2c): its phase error, µs (the size
 /// of it: dsync alarms at 50 either way), with dsync's alarm line, and a
 /// red bar at the bottom where it had no lock (not locked, or no answer).
-pub fn dsync_chart_json(h: &dcontroller_api::DsyncHistory, label: &str, height: u32) -> String {
+pub fn dsync_chart_json(h: &mcontrol_api::DsyncHistory, label: &str, height: u32) -> String {
     let t: Vec<i64> = h.points.iter().map(|p| p.t).collect();
     let chart = Chart {
         t: &t,
@@ -696,12 +696,9 @@ pub fn dsync_chart_json(h: &dcontroller_api::DsyncHistory, label: &str, height: 
                 .collect(),
         }],
         thresholds: vec![Threshold {
-            label: format!(
-                "dsync alarms at {} µs",
-                dcontroller_api::DSYNC_PHASE_ALARM_US
-            ),
+            label: format!("dsync alarms at {} µs", mcontrol_api::DSYNC_PHASE_ALARM_US),
             color: "#f87171",
-            value: dcontroller_api::DSYNC_PHASE_ALARM_US,
+            value: mcontrol_api::DSYNC_PHASE_ALARM_US,
         }],
         late_name: "no lock",
         axis: "phase error, µs",
@@ -714,7 +711,7 @@ pub fn dsync_chart_json(h: &dcontroller_api::DsyncHistory, label: &str, height: 
 
 /// How long a dsync node had no lock in `h`, in its points, and of how
 /// many: the chart's words under it.
-pub fn dsync_lost(h: &dcontroller_api::DsyncHistory) -> (usize, usize) {
+pub fn dsync_lost(h: &mcontrol_api::DsyncHistory) -> (usize, usize) {
     (h.points.iter().filter(|p| p.lost()).count(), h.points.len())
 }
 
@@ -722,7 +719,7 @@ pub fn dsync_lost(h: &dcontroller_api::DsyncHistory) -> (usize, usize) {
 mod tests {
     #[test]
     fn a_video_connections_chart_draws_its_latency_and_bars_for_frames_lost() {
-        use dcontroller_api::{VideoHistory, VideoPoint};
+        use mcontrol_api::{VideoHistory, VideoPoint};
         let p = |t, l: Option<f64>, lost, dup, skip| VideoPoint {
             t,
             latency_ms: l,
@@ -771,7 +768,7 @@ mod tests {
 
     #[test]
     fn a_video_connections_chart_has_its_resend_in_a_band_of_its_own() {
-        use dcontroller_api::{VideoHistory, VideoPoint, VideoResend};
+        use mcontrol_api::{VideoHistory, VideoPoint, VideoResend};
         let p = |t, resend| VideoPoint {
             t,
             resend,
@@ -798,7 +795,7 @@ mod tests {
 
     #[test]
     fn a_dsync_nodes_chart_draws_its_phase_error_and_bars_where_it_had_no_lock() {
-        use dcontroller_api::{DsyncHistory, DsyncPoint};
+        use mcontrol_api::{DsyncHistory, DsyncPoint};
         let p = |t, answered, locked, e| DsyncPoint {
             t,
             answered,

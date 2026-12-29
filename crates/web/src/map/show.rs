@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use dcontroller_api::{DeviceShow, MapShow, machine_key};
+use mcontrol_api::{DeviceShow, MapShow, machine_key};
 
 use super::places::placed_here;
 use super::views::{machine_of, rows_of, sub, unit};
@@ -167,7 +167,7 @@ pub fn apply(g: &Graph, shows: &[DeviceShow], all: bool) -> Drawn {
 
 #[cfg(test)]
 mod tests {
-    use dcontroller_api::{Absent, BridgePoint, BridgeSummary, Devices, Links};
+    use mcontrol_api::{Absent, BridgePoint, BridgeSummary, Devices, Links};
 
     use super::super::testkit::{dev, sum};
     use super::super::{
@@ -186,7 +186,7 @@ mod tests {
     /// takes `dsg` and `tascam`, the choir's speakers `repro` take the desk,
     /// `player` feeds the desk and the bridge `sg`.
     fn rig() -> Devices {
-        let gone = |d: dcontroller_api::Device| Absent {
+        let gone = |d: mcontrol_api::Device| Absent {
             device: d,
             last_seen: 1000,
             ago_s: 20 * 3600,
@@ -410,7 +410,7 @@ mod tests {
         let off = placed(&d);
         assert_eq!(off.hidden, ["tascam", "dsg"]);
         assert!(node_of(&off.graph, "dsg").is_none());
-        d.absent[1].elsewhere = Some(dcontroller_api::Elsewhere {
+        d.absent[1].elsewhere = Some(mcontrol_api::Elsewhere {
             address: "10.77.9.20".into(),
             interface: "enp2s0".into(),
         });

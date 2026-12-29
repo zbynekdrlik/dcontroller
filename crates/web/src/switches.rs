@@ -5,7 +5,7 @@
 //! v1 approved 9.12.2026).
 
 use crate::hist::{Chart, ChartSource, Threshold};
-use dcontroller_api::switch::{NetDevice, Port, PortHistory, Switch, Switches};
+use mcontrol_api::switch::{NetDevice, Port, PortHistory, Switch, Switches};
 
 /// The range picker: 5 min, 1 h, 3 h, 6 h, 7 d (seconds).
 pub const RANGES: &[(&str, i64)] = &[
@@ -135,14 +135,14 @@ pub fn ports(s: &Switch) -> Vec<&Port> {
 /// answered stopped, `none` when it never answered (SNMP off: no trouble),
 /// `ok` otherwise; with its words.
 pub fn switch_state(s: &Switch) -> (&'static str, String) {
-    if s.state == dcontroller_api::switch::NO_ANSWER {
+    if s.state == mcontrol_api::switch::NO_ANSWER {
         return if s.answered {
             ("warn", "no answer".to_owned())
         } else {
             ("none", "no answer".to_owned())
         };
     }
-    if s.state == dcontroller_api::switch::NOT_ASKED {
+    if s.state == mcontrol_api::switch::NOT_ASKED {
         return ("none", "not asked yet".to_owned());
     }
     let fcs = s.ports.iter().filter(|p| p.fcs > 0).count();
@@ -206,7 +206,7 @@ pub fn summary(sw: &Switches) -> String {
     let silent = sw
         .switches
         .iter()
-        .filter(|s| s.state == dcontroller_api::switch::NO_ANSWER)
+        .filter(|s| s.state == mcontrol_api::switch::NO_ANSWER)
         .count();
     let mut parts = vec![
         format!("{n} switch{}", if n == 1 { "" } else { "es" }),
@@ -325,7 +325,7 @@ pub fn chart_json(h: &PortHistory, height: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::switch::PortMac;
+    use mcontrol_api::switch::PortMac;
 
     fn port(name: &str) -> Port {
         Port {

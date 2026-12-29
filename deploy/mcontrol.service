@@ -1,5 +1,5 @@
 [Unit]
-Description=dcontroller web Dante controller
+Description=mcontrol web Dante controller
 Documentation=https://github.com/zbynekdrlik/dcontroller
 Wants=network-online.target
 After=network-online.target
@@ -13,14 +13,14 @@ Type=simple
 # Approved on the Dante leg: dstack's leg filter lets only this slice send
 # there (#309); a service in no filter's reach loses nothing by it.
 Slice=dleg.slice
-User=dcontroller
-Group=dcontroller
-ExecStart=/opt/dcontroller/dcontroller /etc/dcontroller/config.toml
+User=mcontrol
+Group=mcontrol
+ExecStart=/opt/mcontrol/mcontrol /etc/mcontrol/config.toml
 Restart=on-failure
 RestartSec=2
 Environment=RUST_LOG=info,tower_http=info
-# The changes log (every subscription change): /var/lib/dcontroller/changes.jsonl.
-StateDirectory=dcontroller
+# The changes log (every subscription change): /var/lib/mcontrol/changes.jsonl.
+StateDirectory=mcontrol
 StateDirectoryMode=0750
 # Control traffic only (mDNS, ARC); no audio, no realtime priority.
 Nice=5

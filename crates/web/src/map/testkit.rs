@@ -1,6 +1,6 @@
 //! The map's test fixtures, shared by its modules' tests.
 
-use dcontroller_api::{Channels, Device, LinkSummary, RxChannel, Source, TxChannel};
+use mcontrol_api::{Channels, Device, LinkSummary, RxChannel, Source, TxChannel};
 
 /// A device with `tx` channels and one RX channel per entry of `rx`,
 /// subscribed to channel `01` of the device it names.
@@ -61,12 +61,12 @@ pub fn rig() -> super::Graph {
 /// network and the services (#260: the machines are grouped from them).
 pub fn rig_facts() -> (
     super::Graph,
-    dcontroller_api::Devices,
-    dcontroller_api::VideoReport,
-    Vec<dcontroller_api::service::Service>,
+    mcontrol_api::Devices,
+    mcontrol_api::VideoReport,
+    Vec<mcontrol_api::service::Service>,
 ) {
-    use dcontroller_api::service::Service;
-    use dcontroller_api::{
+    use mcontrol_api::service::Service;
+    use mcontrol_api::{
         BridgePoint, BridgeSummary, Devices, Links, VideoConn, VideoNode, VideoReport,
     };
     let mut desk = dev("desk", 4, &[Some("player"), Some("gone")]);
@@ -169,7 +169,7 @@ pub fn machine_rig_with(before: impl FnOnce(&mut super::Graph)) -> super::Graph 
     for n in v.nodes.iter_mut().filter(|n| n.name == "strih") {
         n.host = Some("10.9.9.9".into());
     }
-    let join = |part: &str, machine: &str| dcontroller_api::MachineJoin {
+    let join = |part: &str, machine: &str| mcontrol_api::MachineJoin {
         part: part.into(),
         machine: machine.into(),
     };

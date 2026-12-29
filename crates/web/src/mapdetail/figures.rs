@@ -77,7 +77,7 @@ fn device(d: Detail, name: &str) -> AnyView {
     // The quality of the JPEG XS outputs it reports (#245: the strih's
     // program encoder), a figure each.
     // None of a node whose PC is off (#345).
-    let sent: Vec<dcontroller_api::VideoConn> = d.m.video.with(|v| match v {
+    let sent: Vec<mcontrol_api::VideoConn> = d.m.video.with(|v| match v {
         Some(Ok(v)) if !map::pc_off(v, name) => {
             map::outs_of(v, name).into_iter().cloned().collect()
         }
@@ -246,7 +246,7 @@ fn leg(d: Detail, service: &str, id: &str) -> AnyView {
 /// A JPEG XS line's quality now (#245, camera-box issue 1589): its bpp
 /// with its node's own line, its problems; none for a link that names no
 /// quality.
-fn quality(id: &'static str, c: &dcontroller_api::VideoConn, key: String) -> Option<AnyView> {
+fn quality(id: &'static str, c: &mcontrol_api::VideoConn, key: String) -> Option<AnyView> {
     let health = c.quality_health.clone();
     if health.is_none() && c.bpp.is_none() && c.quality_detail.is_none() {
         return None;
@@ -321,8 +321,7 @@ fn video(d: Detail, id: &str) -> AnyView {
                 .into_any()
         }
         Some(Ok(v)) => {
-            let sum =
-                |f: fn(&dcontroller_api::VideoPoint) -> u64| v.points.iter().map(f).sum::<u64>();
+            let sum = |f: fn(&mcontrol_api::VideoPoint) -> u64| v.points.iter().map(f).sum::<u64>();
             let (lost, dup, skip) = (sum(|p| p.lost), sum(|p| p.duplicated), sum(|p| p.skipped));
             let range_s = v.to.saturating_sub(v.from).unsigned_abs();
             let most = v
@@ -365,8 +364,8 @@ fn video(d: Detail, id: &str) -> AnyView {
 /// range what was asked again, what came in time and what came too late;
 /// nothing while its node publishes none of it.
 fn video_resend(
-    c: &dcontroller_api::VideoConn,
-    v: &dcontroller_api::VideoHistory,
+    c: &mcontrol_api::VideoConn,
+    v: &mcontrol_api::VideoHistory,
 ) -> Option<impl IntoView + use<>> {
     let reserve = c.resend_hold_ms.map(|ms| {
         let value = if ms == 0 {
@@ -384,7 +383,7 @@ fn video_resend(
         )
     });
     let counts = c.resend.map(|_| {
-        let mut r = dcontroller_api::VideoResend::default();
+        let mut r = mcontrol_api::VideoResend::default();
         v.points
             .iter()
             .filter_map(|p| p.resend)
@@ -405,8 +404,8 @@ fn video_resend(
 /// Where a JPEG XS line lost its pictures in the chart's range (#283): the
 /// main place, and its PC's last loss; nothing while it lost none.
 fn video_why(
-    c: &dcontroller_api::VideoConn,
-    v: &dcontroller_api::VideoHistory,
+    c: &mcontrol_api::VideoConn,
+    v: &mcontrol_api::VideoHistory,
 ) -> Option<impl IntoView + use<>> {
     let r = crate::videoloss::reason(&c.node, v)?;
     let last = crate::videoloss::last(v).map(|l| {
@@ -505,7 +504,7 @@ fn link(d: Detail, from: &str, to: &str) -> AnyView {
 /// originals filled (dstack v0.6.278), only when there is any.
 fn resend(
     d: Detail,
-    hd: &dcontroller_api::History,
+    hd: &mcontrol_api::History,
     from: &str,
     to: &str,
 ) -> Option<impl IntoView + use<>> {

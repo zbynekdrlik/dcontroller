@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use dcontroller::{Config, app};
-use dcontroller_api::rigtest as rt;
 use http_body_util::BodyExt;
+use mcontrol::{Config, app};
+use mcontrol_api::rigtest as rt;
 use tower::ServiceExt;
 
 use crate::common::{off, post_as_op, web};
@@ -158,19 +158,19 @@ fn token_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
     f
 }
 
-fn shared_for(url: &str, token: &std::path::Path) -> dcontroller::Shared {
+fn shared_for(url: &str, token: &std::path::Path) -> mcontrol::Shared {
     let cfg = Config::parse(&format!(
         "web_dir = \"d\"\n[rig_test]\nurl = \"http://{url}\"\nvenue = \"pp\"\ntoken_file = \"{}\"\n",
         token.display()
     ))
     .unwrap();
-    dcontroller::Shared {
-        rigtest: Arc::new(dcontroller::rigtest::RigTest::new(cfg.rig_test)),
+    mcontrol::Shared {
+        rigtest: Arc::new(mcontrol::rigtest::RigTest::new(cfg.rig_test)),
         ..off()
     }
 }
 
-async fn tests_now(shared: dcontroller::Shared) -> rt::Tests {
+async fn tests_now(shared: mcontrol::Shared) -> rt::Tests {
     let d = web();
     let res = app(d.path(), shared)
         .oneshot(Request::get("/api/rigtest").body(Body::empty()).unwrap())
@@ -181,7 +181,7 @@ async fn tests_now(shared: dcontroller::Shared) -> rt::Tests {
     serde_json::from_slice(&body).unwrap()
 }
 
-async fn start(shared: dcontroller::Shared, minutes: u32) -> rt::Reply {
+async fn start(shared: mcontrol::Shared, minutes: u32) -> rt::Reply {
     let (status, body) = post_as_op(
         shared,
         "/api/rigtest/start",
@@ -192,13 +192,13 @@ async fn start(shared: dcontroller::Shared, minutes: u32) -> rt::Reply {
     serde_json::from_str(&body).unwrap()
 }
 
-async fn check(shared: dcontroller::Shared) -> rt::Reply {
+async fn check(shared: mcontrol::Shared) -> rt::Reply {
     let (status, body) = post_as_op(shared, "/api/rigtest/start", r#"{"kind": "check"}"#).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     serde_json::from_str(&body).unwrap()
 }
 
-fn rig_entries(shared: &dcontroller::Shared) -> Vec<dcontroller_api::ChangeEntry> {
+fn rig_entries(shared: &mcontrol::Shared) -> Vec<mcontrol_api::ChangeEntry> {
     let mut e = shared.changes.list().unwrap();
     e.retain(|e| e.kind == "rig-test");
     e
@@ -226,7 +226,7 @@ async fn a_box_without_a_rig_test_says_so_in_a_200_and_logs_the_start_refused() 
 #[test]
 fn rig_test_in_the_config_is_checked_at_load() {
     let ok = Config::parse(
-        "web_dir = \"d\"\n[rig_test]\nurl = \"http://100.104.8.125:8890\"\nvenue = \"pp\"\ntoken_file = \"/etc/dcontroller/rig-test.token\"\n",
+        "web_dir = \"d\"\n[rig_test]\nurl = \"http://100.104.8.125:8890\"\nvenue = \"pp\"\ntoken_file = \"/etc/mcontrol/rig-test.token\"\n",
     )
     .unwrap();
     let r = ok.rig_test.unwrap();

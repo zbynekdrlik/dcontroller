@@ -930,7 +930,7 @@ fn schema_with_tags() -> Value {
 /// The scenes name a value as the form does (#252): one rule, two readers.
 #[test]
 fn a_scenes_title_of_a_field_is_the_forms_label() {
-    use dcontroller_api::service::restore::title_at;
+    use mcontrol_api::service::restore::title_at;
     let (s1, _, c1) = vdisplay();
     let (s2, _, c2) = v2();
     for (schema, config) in [(s1, c1), (s2, c2)] {

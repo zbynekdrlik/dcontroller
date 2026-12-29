@@ -5,7 +5,7 @@
 //! The reader asks every listed dstack device from v0.6.267 for its
 //! resend state on the Dante leg (dstack's `info::client::resend_state`,
 //! request `d5 b7`) every [`CADENCE`]'s 5 s: dstack's own doc says
-//! dcontroller polls it every few seconds and diffs the counts of two
+//! mcontrol polls it every few seconds and diffs the counts of two
 //! reads; 5 s gives the 5-minute chart 60 points of bars and costs at most
 //! 5 pages of 1376 bytes per answering device, half of a second of its
 //! 10-a-second bound. A device whose ARC record names no such dstack (an
@@ -27,13 +27,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use dcontroller_api::resend as api;
 use dstack::announce::VERSION_KEY;
 use dstack::discover::Device;
 use dstack::info::client;
 use dstack::info::resend_links::{Ability, ResendState, SlotState};
 use dstack::network_floor::Version;
 use dstack::resend::asking::AskCounts;
+use mcontrol_api::resend as api;
 use tracing::{info, warn};
 
 use crate::dante;

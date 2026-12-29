@@ -17,7 +17,7 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <!-- No SRI on the wasm/js preloads: Chromium ignores integrity on fetch preloads and warns in the console; the assets are same-origin. -->
-    <link data-trunk rel="rust" data-bin="dcontroller-web" data-integrity="none" />
+    <link data-trunk rel="rust" data-bin="mcontrol-web" data-integrity="none" />
     <script>
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.register("/sw.js");

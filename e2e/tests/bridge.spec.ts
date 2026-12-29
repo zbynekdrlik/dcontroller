@@ -2,7 +2,7 @@ import { test, expect, type ConsoleMessage } from "@playwright/test";
 
 // A bridge device's own figures (#108): the bridge test device (a real
 // dstack device holding bridge figures, global-setup.ts) answers dstack's
-// info request; dcontroller reads it once a second, stores a read every
+// info request; mcontrol reads it once a second, stores a read every
 // 10 s and shows it under the device's latency on the Devices page.
 const BRIDGE = "dc-e2e-bridge";
 const PLAIN = "dc-e2e-device";

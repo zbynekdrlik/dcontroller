@@ -3,8 +3,8 @@
 //! last switch's check, and what a switch did with each. What a value is
 //! called comes from the service's own schema, read by the server.
 
-use dcontroller_api::{SceneService, SettingRow, SettingsPreview, SettingsResult};
 use leptos::prelude::*;
+use mcontrol_api::{SceneService, SettingRow, SettingsPreview, SettingsResult};
 
 /// The values a switch changes, of every service.
 pub fn changes(settings: &[SettingsPreview]) -> Vec<SettingRow> {

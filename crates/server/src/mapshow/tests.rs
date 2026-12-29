@@ -1,6 +1,6 @@
 //! The Map setting's store, its moves and its log entry (#255).
 
-use dcontroller_api::{self as api, MapShow};
+use mcontrol_api::{self as api, MapShow};
 
 use super::{entry, validate};
 use crate::history::Store;

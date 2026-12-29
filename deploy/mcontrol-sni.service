@@ -1,5 +1,5 @@
 [Unit]
-Description=dcontroller SNI proxy: :443 passed through by TLS name (HAProxy)
+Description=mcontrol SNI proxy: :443 passed through by TLS name (HAProxy)
 Documentation=https://github.com/zbynekdrlik/dcontroller
 Wants=network-online.target
 After=network-online.target
@@ -9,13 +9,13 @@ StartLimitIntervalSec=0
 
 [Service]
 # The box's SNI proxy (#247), written by install.sh from [sni] in
-# /etc/dcontroller/config.toml; never the distro's haproxy.service.
+# /etc/mcontrol/config.toml; never the distro's haproxy.service.
 # HAProxy's master-worker mode tells systemd once it listens, so a start
 # (and install.sh's restart) succeeds only with every address bound.
 Type=notify
-ExecStartPre=/usr/sbin/haproxy -c -f /etc/dcontroller/sni.cfg
-ExecStart=/usr/sbin/haproxy -Ws -f /etc/dcontroller/sni.cfg
-ExecReload=/usr/sbin/haproxy -c -f /etc/dcontroller/sni.cfg
+ExecStartPre=/usr/sbin/haproxy -c -f /etc/mcontrol/sni.cfg
+ExecStart=/usr/sbin/haproxy -Ws -f /etc/mcontrol/sni.cfg
+ExecReload=/usr/sbin/haproxy -c -f /etc/mcontrol/sni.cfg
 ExecReload=/bin/kill -USR2 $MAINPID
 KillMode=mixed
 SuccessExitStatus=143

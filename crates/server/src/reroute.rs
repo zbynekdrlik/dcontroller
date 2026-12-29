@@ -8,7 +8,7 @@
 //!
 //! - **A far bridge renamed from its sender** (dtray's Rename… dialog,
 //!   dstack v0.6.268): the bridge renames itself and asks its host, the
-//!   `dcontroller far-bridge` process ([`crate::far::host`]), which asks
+//!   `mcontrol far-bridge` process ([`crate::far::host`]), which asks
 //!   this server: `POST /api/far/plan` lists the receivers on the old
 //!   name (dtray shows them), `POST /api/far/reroute` re-routes them after
 //!   the user's "Rename and re-route", logged as `far:<sender>`, within
@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use dcontroller_api as api;
 use dstack::device::valid_device_name;
+use mcontrol_api as api;
 use tracing::{info, warn};
 
 use crate::change::Changes;

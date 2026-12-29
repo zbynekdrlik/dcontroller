@@ -1,8 +1,8 @@
-//! One far sender's bridge as a process (`dcontroller far-bridge <config>
+//! One far sender's bridge as a process (`mcontrol far-bridge <config>
 //! <sender>`, #190): the dstack-far bridge on the Dante leg, its status
 //! written every second until SIGTERM, or until the bridge ends by itself
 //! (then the process exits non-zero and systemd starts it again). Its host
-//! ([`super::host::ServerHost`], #217) is this box's dcontroller server:
+//! ([`super::host::ServerHost`], #217) is this box's mcontrol server:
 //! a rename its sender asks re-routes receivers only through it.
 
 use std::io::Write;

@@ -1,6 +1,6 @@
 //! E2E helper (dcontroller #108): a real dstack Dante device that holds
 //! bridge figures, as a dasio bridge instance does, so the E2E reads them
-//! over the network the way dcontroller reads a dasio bridge. The figures
+//! over the network the way mcontrol reads a dasio bridge. The figures
 //! are fixed except the to-ASIO underruns, which tick every 10 s (as
 //! dasio's hand-over does) with the cause `driver`.
 //!

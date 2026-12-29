@@ -28,16 +28,16 @@ fn scene_error(what: &str, e: super::SceneError) -> (StatusCode, String) {
 fn scene_reply<T>(
     what: &str,
     r: Result<T, super::SceneError>,
-) -> Result<axum::Json<dcontroller_api::SceneReply<T>>, (StatusCode, String)> {
+) -> Result<axum::Json<mcontrol_api::SceneReply<T>>, (StatusCode, String)> {
     match r {
-        Ok(v) => Ok(axum::Json(dcontroller_api::SceneReply {
+        Ok(v) => Ok(axum::Json(mcontrol_api::SceneReply {
             ok: true,
             message: String::new(),
             value: Some(v),
         })),
         Err(super::SceneError::Refused(m)) => {
             tracing::warn!(what, message = %m, "scene: refused");
-            Ok(axum::Json(dcontroller_api::SceneReply {
+            Ok(axum::Json(mcontrol_api::SceneReply {
                 ok: false,
                 message: m,
                 value: None,
@@ -55,7 +55,7 @@ fn task_failed(what: &str, e: tokio::task::JoinError) -> (StatusCode, String) {
 /// `GET /api/scenes`: every saved scene, the newest first (#168).
 pub(crate) async fn scene_list(
     State(s): State<Shared>,
-) -> Result<axum::Json<Vec<dcontroller_api::Scene>>, (StatusCode, String)> {
+) -> Result<axum::Json<Vec<mcontrol_api::Scene>>, (StatusCode, String)> {
     tokio::task::spawn_blocking(move || s.history.scenes())
         .await
         .map_err(|e| task_failed("list", e))?
@@ -67,7 +67,7 @@ pub(crate) async fn scene_list(
 /// hold (#252): the ones that serve settings, asked now.
 pub(crate) async fn scene_services(
     State(s): State<Shared>,
-) -> Result<axum::Json<Vec<dcontroller_api::SceneService>>, (StatusCode, String)> {
+) -> Result<axum::Json<Vec<mcontrol_api::SceneService>>, (StatusCode, String)> {
     tokio::task::spawn_blocking(move || s.scenes.services())
         .await
         .map_err(|e| task_failed("services", e))
@@ -78,11 +78,8 @@ pub(crate) async fn scene_services(
 /// hold now, to show before the operator confirms. Stores nothing.
 pub(crate) async fn scene_draft(
     State(s): State<Shared>,
-    axum::Json(req): axum::Json<dcontroller_api::SceneSave>,
-) -> Result<
-    axum::Json<dcontroller_api::SceneReply<dcontroller_api::SceneDraft>>,
-    (StatusCode, String),
-> {
+    axum::Json(req): axum::Json<mcontrol_api::SceneSave>,
+) -> Result<axum::Json<mcontrol_api::SceneReply<mcontrol_api::SceneDraft>>, (StatusCode, String)> {
     let r = tokio::task::spawn_blocking(move || s.scenes.draft(&s.history, &s.dante, &req))
         .await
         .map_err(|e| task_failed("draft", e))?;
@@ -93,8 +90,8 @@ pub(crate) async fn scene_draft(
 pub(crate) async fn scene_save(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::SceneSave>,
-) -> Result<axum::Json<dcontroller_api::SceneReply<dcontroller_api::Scene>>, (StatusCode, String)> {
+    axum::Json(req): axum::Json<mcontrol_api::SceneSave>,
+) -> Result<axum::Json<mcontrol_api::SceneReply<mcontrol_api::Scene>>, (StatusCode, String)> {
     let (who, since) = (user(&headers), Instant::now());
     let r = tokio::task::spawn_blocking(move || {
         let asked = Asked { user: &who, since };
@@ -109,8 +106,8 @@ pub(crate) async fn scene_save(
 /// with warnings. Sends nothing.
 pub(crate) async fn scene_preview(
     State(s): State<Shared>,
-    axum::Json(req): axum::Json<dcontroller_api::SceneName>,
-) -> Result<axum::Json<dcontroller_api::ScenePreview>, (StatusCode, String)> {
+    axum::Json(req): axum::Json<mcontrol_api::SceneName>,
+) -> Result<axum::Json<mcontrol_api::ScenePreview>, (StatusCode, String)> {
     tokio::task::spawn_blocking(move || s.scenes.preview(&s.history, &s.dante, &req.name))
         .await
         .map_err(|e| task_failed("preview", e))?
@@ -122,11 +119,8 @@ pub(crate) async fn scene_preview(
 pub(crate) async fn scene_apply(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::SceneApply>,
-) -> Result<
-    axum::Json<dcontroller_api::SceneReply<dcontroller_api::SceneResult>>,
-    (StatusCode, String),
-> {
+    axum::Json(req): axum::Json<mcontrol_api::SceneApply>,
+) -> Result<axum::Json<mcontrol_api::SceneReply<mcontrol_api::SceneResult>>, (StatusCode, String)> {
     let (who, since) = (user(&headers), Instant::now());
     let r = tokio::task::spawn_blocking(move || {
         let asked = Asked { user: &who, since };
@@ -142,7 +136,7 @@ pub(crate) async fn scene_apply(
 /// differ from it now (read live); `null` before the first switch.
 pub(crate) async fn scene_last(
     State(s): State<Shared>,
-) -> Result<axum::Json<Option<dcontroller_api::LastSwitch>>, (StatusCode, String)> {
+) -> Result<axum::Json<Option<mcontrol_api::LastSwitch>>, (StatusCode, String)> {
     tokio::task::spawn_blocking(move || s.scenes.last(&s.history, &s.dante))
         .await
         .map_err(|e| task_failed("last", e))?
@@ -154,7 +148,7 @@ pub(crate) async fn scene_last(
 pub(crate) async fn scene_delete(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::SceneName>,
+    axum::Json(req): axum::Json<mcontrol_api::SceneName>,
 ) -> Result<StatusCode, (StatusCode, String)> {
     let who = user(&headers);
     tokio::task::spawn_blocking(move || s.scenes.delete(&s.history, &s.changes, &who, &req.name))
@@ -171,11 +165,9 @@ pub(crate) async fn scene_delete(
 pub(crate) async fn scene_rename(
     State(s): State<Shared>,
     headers: axum::http::HeaderMap,
-    axum::Json(req): axum::Json<dcontroller_api::SceneRenames>,
-) -> Result<
-    axum::Json<dcontroller_api::SceneReply<dcontroller_api::ScenePreview>>,
-    (StatusCode, String),
-> {
+    axum::Json(req): axum::Json<mcontrol_api::SceneRenames>,
+) -> Result<axum::Json<mcontrol_api::SceneReply<mcontrol_api::ScenePreview>>, (StatusCode, String)>
+{
     let (who, since) = (user(&headers), Instant::now());
     let r = tokio::task::spawn_blocking(move || {
         let asked = Asked { user: &who, since };

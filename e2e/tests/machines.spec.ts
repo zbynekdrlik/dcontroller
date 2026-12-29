@@ -604,7 +604,7 @@ test("every PC reads as a PC: a lone box joined to a new name in its panel is th
   let asked = "";
   try {
     // The camera, a lone box on the Video view, placed in a place of its
-    // own (#260: the one box dcontroller knows of a PC).
+    // own (#260: the one box mcontrol knows of a PC).
     expect((await page.request.post("/api/place", { data: { device: VIDEO.cam, place: PLACE } })).status()).toBe(200);
     await view(page, "video");
     await expect(box(VIDEO.cam)).toHaveAttribute("data-place", PLACE, { timeout: 90_000 });

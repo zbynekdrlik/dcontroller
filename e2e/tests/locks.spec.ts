@@ -2,7 +2,7 @@ import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
 import { LOCKS, nav, newEntries } from "../env";
 
 // Who works in a set of the hall (#406, owner 28.12.2026: "mal byt nejaky
-// zamok co manazuje dcontroller"): a program takes a lock over HTTP, the
+// zamok co manazuje mcontrol"): a program takes a lock over HTTP, the
 // sound engineer's press takes it from it at once and holds it with no
 // end, and a program gets it only when it was given back.
 type Lock = { id: string; state: string; holder: { who: string; since: number | null; until: number | null } | null; leaving: { who: string } | null };
@@ -41,7 +41,7 @@ test("the sound engineer takes a set from a program, no program gets it, and it 
     lease = (await got.json()).lease;
     await expect(row(LOCKS.band)).toHaveAttribute("data-state", "program", { timeout: 15_000 });
     await expect(row(LOCKS.band).getByTestId("lock-who")).toHaveText("zbynekdrlik/dasio");
-    await expect(row(LOCKS.band).getByTestId("lock-times")).toHaveText(/^driver 1\.0\.23 · since \d\d:\d\d, until \d\d:\d\d/);
+    await expect(row(LOCKS.band).getByTestId("lock-times")).toHaveText(/^driver 1\.0\.23 · since (\d+\.\d+\. )?\d\d:\d\d, until (\d+\.\d+\. )?\d\d:\d\d/);
 
     // A dismissed confirm sends nothing.
     page.once("dialog", (d) => void d.dismiss());
@@ -63,7 +63,7 @@ test("the sound engineer takes a set from a program, no program gets it, and it 
 
     // The program leaves; no program gets the engineer's set.
     expect(await (await page.request.post("/api/locks/give", { data: { lease } })).json()).toEqual({ given: true });
-    await expect(row(LOCKS.band).getByTestId("lock-times")).toHaveText(/^since \d\d:\d\d$/, { timeout: 15_000 });
+    await expect(row(LOCKS.band).getByTestId("lock-times")).toHaveText(/^since (\d+\.\d+\. )?\d\d:\d\d$/, { timeout: 15_000 });
     const no = await take(page, [LOCKS.master, LOCKS.band]);
     expect(no.status()).toBe(409);
     expect((await no.json()).why).toBe("Band Ableton is held by sound engineer: dcontroller");

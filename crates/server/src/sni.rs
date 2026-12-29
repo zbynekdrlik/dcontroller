@@ -1,8 +1,8 @@
 //! `[sni]`: the box's SNI proxy on :443 (#247, owner 13.12.2026 option 2).
-//! HAProxy (`dcontroller-sni.service`, `haproxy -Ws -f
-//! /etc/dcontroller/sni.cfg`) owns the box's :443, reads only the TLS
+//! HAProxy (`mcontrol-sni.service`, `haproxy -Ws -f
+//! /etc/mcontrol/sni.cfg`) owns the box's :443, reads only the TLS
 //! ClientHello's name and passes the bytes through to the app of that
-//! name, so dcontroller and presenter-serve both answer on :443 with their
+//! name, so mcontrol and presenter-serve both answer on :443 with their
 //! own certificates. TLS never ends at the proxy. Each backend may get a
 //! PROXY protocol v2 header first (`send_proxy_v2`) naming the client: both
 //! apps need it, since every connection reaches them from loopback.
@@ -21,8 +21,8 @@
 //! send_proxy_v2 = true
 //! ```
 //!
-//! `install.sh` writes [`render`]'s text to `/etc/dcontroller/sni.cfg`
-//! (`dcontroller --sni-config`), checks it with `haproxy -c` and (re)starts
+//! `install.sh` writes [`render`]'s text to `/etc/mcontrol/sni.cfg`
+//! (`mcontrol --sni-config`), checks it with `haproxy -c` and (re)starts
 //! the unit; without `[sni]` it touches nothing of the proxy. Every
 //! routing decision is a line in the unit's journal as soon as the backend
 //! answers the connection (`option logasap`): the name, the backend, the
@@ -127,9 +127,7 @@ pub fn check(cfg: &Config, others: Others<'_>) -> Result<(), String> {
             .chain(others.tls_listen)
             .chain(others.tls_proxied);
         if let Some(other) = taken.into_iter().find(|o| clash(**o, *addr)) {
-            return Err(format!(
-                "[sni] listen {addr} takes dcontroller's own {other}"
-            ));
+            return Err(format!("[sni] listen {addr} takes mcontrol's own {other}"));
         }
     }
     if cfg.routes.is_empty() {
@@ -138,7 +136,7 @@ pub fn check(cfg: &Config, others: Others<'_>) -> Result<(), String> {
     for (i, route) in cfg.routes.iter().enumerate() {
         if !wstack_https::is_public(&route.name) {
             return Err(format!(
-                "[sni] route name {:?}: a DNS name like dcontroller.example.org",
+                "[sni] route name {:?}: a DNS name like mcontrol.example.org",
                 route.name
             ));
         }
@@ -178,13 +176,13 @@ fn check_backend(
             "[sni] {name}: address {addr} is the proxy's own {own}"
         ));
     }
-    // Every connection from the proxy comes from loopback: dcontroller
+    // Every connection from the proxy comes from loopback: mcontrol
     // would take every client for the box, unless the PROXY header names
     // it on a proxied listener.
     let own = std::iter::once(&others.bind).chain(others.tls_listen);
     if own.into_iter().any(|o| clash(*o, addr)) {
         return Err(format!(
-            "[sni] {name}: address {addr} is dcontroller's own; through the proxy every \
+            "[sni] {name}: address {addr} is mcontrol's own; through the proxy every \
              client would be the box: route to a [tls] proxied address"
         ));
     }
@@ -220,9 +218,9 @@ fn server_line(name: &str, backend: Backend) -> String {
 /// HAProxy's configuration of `[sni]` (a checked one): `sni.cfg`.
 pub fn render(cfg: &Config) -> String {
     let mut out = String::from(
-        "# dcontroller's SNI proxy on :443 (#247), run by dcontroller-sni.service.\n\
-         # Written by dcontroller's install.sh from [sni] in /etc/dcontroller/config.toml\n\
-         # (`dcontroller --sni-config`): edit [sni] there, the next install writes this again.\n\
+        "# mcontrol's SNI proxy on :443 (#247), run by mcontrol-sni.service.\n\
+         # Written by mcontrol's install.sh from [sni] in /etc/mcontrol/config.toml\n\
+         # (`mcontrol --sni-config`): edit [sni] there, the next install writes this again.\n\
          # TLS passes through: the proxy reads only the ClientHello's name.\n\
          \n\
          global\n    \

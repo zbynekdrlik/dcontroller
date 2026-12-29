@@ -16,7 +16,7 @@
 //! that is switched off). The reader is played as [`Services::read_all`]
 //! asks (in a random order, as the askers answer), on a clock of its own.
 //! Every run is made from its seed alone. A failure gives the seeds;
-//! `DC_FUZZ_SEED=<seed> cargo test -p dcontroller --lib services::found::fuzz`
+//! `DC_FUZZ_SEED=<seed> cargo test -p mcontrol --lib services::found::fuzz`
 //! plays one again, read by read; `DC_FUZZ_RUNS=12000` makes more runs.
 
 use std::collections::BTreeMap;

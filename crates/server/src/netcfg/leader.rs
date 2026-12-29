@@ -9,8 +9,8 @@
 //! It runs at once, with no reboot, and the network may take another
 //! leader for it: every receiver is then silent for some seconds.
 
-use dcontroller_api::netcfg as napi;
 use dstack::info::client::{self as info_client, ClockStatus};
+use mcontrol_api::netcfg as napi;
 use tracing::{info, warn};
 
 use super::{Done, Live, NetCfg, READ_WAIT, SET_WAIT, info_words, listed_name, log};
@@ -155,7 +155,7 @@ impl NetCfg {
         }
         log(changes, user, "leader", &device, "", &done);
         dante::mark_all_due(dante, std::slice::from_ref(&device));
-        dcontroller_api::SceneReply {
+        mcontrol_api::SceneReply {
             ok: done.ok,
             message: done.message,
             value,

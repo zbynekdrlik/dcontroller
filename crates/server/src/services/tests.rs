@@ -55,13 +55,13 @@ fn an_address_is_host_and_port_with_port_80_when_it_names_none() {
             .unwrap_err()
             .contains("token_file")
     );
-    let entries = [with("a", "/etc/dcontroller/rig.token"), e("b:2")];
+    let entries = [with("a", "/etc/mcontrol/rig.token"), e("b:2")];
     assert!(check(&entries).is_ok());
     assert_eq!(
         token_files(&entries),
         [(
             "a:80".to_owned(),
-            std::path::PathBuf::from("/etc/dcontroller/rig.token")
+            std::path::PathBuf::from("/etc/mcontrol/rig.token")
         )]
     );
 }
@@ -469,7 +469,7 @@ fn a_save_the_service_took_but_reads_back_otherwise_is_logged_with_what_it_holds
 }
 
 #[test]
-fn every_request_to_a_service_names_dcontroller_and_its_version() {
+fn every_request_to_a_service_names_mcontrol_and_its_version() {
     let (addr, fake) = serve();
     let s = Services::new(std::slice::from_ref(&addr));
     s.read_all();
@@ -483,7 +483,7 @@ fn every_request_to_a_service_names_dcontroller_and_its_version() {
     };
     let saved = s.save(&addr, &req, "e2e", &changes);
     assert!(saved.ok, "{}", saved.message);
-    let want = format!("dcontroller/{}", env!("CARGO_PKG_VERSION"));
+    let want = format!("mcontrol/{}", env!("CARGO_PKG_VERSION"));
     let asked = fake.lock().unwrap().asked.clone();
     let paths: Vec<String> = asked.iter().map(|(m, p, _)| format!("{m} {p}")).collect();
     for p in [

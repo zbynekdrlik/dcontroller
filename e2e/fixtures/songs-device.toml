@@ -4,7 +4,7 @@
 # does) and checks the scene's preview, switch and "Use new names". It
 # stops and forgets it after. state_file is appended by the spec.
 name = "dc-e2e-songs"
-manufacturer = "dcontroller-e2e"
+manufacturer = "mcontrol-e2e"
 model = "songs-box"
 sample_rate = 48000
 encoding = 24

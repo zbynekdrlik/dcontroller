@@ -3,8 +3,8 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use dcontroller::app;
 use http_body_util::BodyExt;
+use mcontrol::app;
 use tower::ServiceExt;
 
 use crate::common::{off, post_as_op, web};
@@ -20,7 +20,7 @@ async fn a_machine_join_is_stored_answered_with_the_places_and_logged_per_part()
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    let p: mcontrol_api::Places = serde_json::from_str(&text).unwrap();
     assert_eq!(p.machine_of("strih-snv-obs"), Some("strih-snv"));
     assert_eq!(p.machine_of("strih-snv-intercom"), Some("strih-snv"));
     // The places' read carries the joins: the page gets them with the places.
@@ -30,7 +30,7 @@ async fn a_machine_join_is_stored_answered_with_the_places_and_logged_per_part()
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let p: dcontroller_api::Places = serde_json::from_slice(&text).unwrap();
+    let p: mcontrol_api::Places = serde_json::from_slice(&text).unwrap();
     assert_eq!(p.machines.len(), 2);
     assert_eq!(p.machine_of("STRIH-SNV-OBS"), Some("strih-snv"));
     // One part taken out.
@@ -41,7 +41,7 @@ async fn a_machine_join_is_stored_answered_with_the_places_and_logged_per_part()
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    let p: mcontrol_api::Places = serde_json::from_str(&text).unwrap();
     assert_eq!(p.machine_of("strih-snv-intercom"), None);
     assert_eq!(p.machine_of("strih-snv-obs"), Some("strih-snv"));
     // No part, a name no box can have, a name with a space at its end, no
@@ -61,7 +61,7 @@ async fn a_machine_join_is_stored_answered_with_the_places_and_logged_per_part()
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let p: dcontroller_api::Places = serde_json::from_slice(&text).unwrap();
+    let p: mcontrol_api::Places = serde_json::from_slice(&text).unwrap();
     assert_eq!(p.machines.len(), 1, "{p:?}");
     // Every part's change is in the log, by the operator, with the machine
     // before and after.
@@ -70,7 +70,7 @@ async fn a_machine_join_is_stored_answered_with_the_places_and_logged_per_part()
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let log: Vec<mcontrol_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
     let joins: Vec<_> = log
         .iter()
         .filter(|e| e.kind == "place" && e.what == "machine")
@@ -115,7 +115,7 @@ async fn a_machine_named_anew_keeps_its_place_and_the_move_is_logged() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    let p: mcontrol_api::Places = serde_json::from_str(&text).unwrap();
     let placed: Vec<(&str, &str)> = p
         .places
         .iter()
@@ -140,7 +140,7 @@ async fn a_machine_named_anew_keeps_its_place_and_the_move_is_logged() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let p: dcontroller_api::Places = serde_json::from_str(&text).unwrap();
+    let p: mcontrol_api::Places = serde_json::from_str(&text).unwrap();
     assert!(p.machines.is_empty());
     let placed: Vec<(&str, &str)> = p
         .places
@@ -154,7 +154,7 @@ async fn a_machine_named_anew_keeps_its_place_and_the_move_is_logged() {
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let log: Vec<mcontrol_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
     let kept: Vec<_> = log
         .iter()
         .filter(|e| e.kind == "place" && e.what == "place" && e.rx_device == "ableton-dlisten")
@@ -216,13 +216,13 @@ async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_re
     let capture = v2_service("cam7");
     let (carrier, joined) = (nobody(), nobody());
     let mut shared = off();
-    let services = std::sync::Arc::new(dcontroller::services::Services::new(&[
+    let services = std::sync::Arc::new(mcontrol::services::Services::new(&[
         capture.clone(),
         carrier.clone(),
         joined.clone(),
     ]));
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    dcontroller::services::start(
+    mcontrol::services::start(
         std::sync::Arc::clone(&services),
         std::sync::Arc::clone(&stop),
     );
@@ -249,7 +249,7 @@ async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_re
     // A 200 with the reason (never an HTTP error the browser would log);
     // nothing stored; the refusal logged for the part, by the operator.
     assert_eq!(status, StatusCode::OK, "{text}");
-    let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
+    let r: mcontrol_api::MachineReply = serde_json::from_str(&text).unwrap();
     assert!(!r.ok, "{text}");
     assert_eq!(
         r.message,
@@ -265,7 +265,7 @@ async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_re
     ] {
         let (status, text) = post_as_op(shared.clone(), "/api/machine", &body).await;
         assert_eq!(status, StatusCode::OK, "{text}");
-        let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
+        let r: mcontrol_api::MachineReply = serde_json::from_str(&text).unwrap();
         assert!(r.ok, "{body}: {text}");
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -275,7 +275,7 @@ async fn a_join_that_would_rename_a_named_machine_through_one_of_its_parts_is_re
         .await
         .unwrap();
     let text = res.into_body().collect().await.unwrap().to_bytes();
-    let log: Vec<dcontroller_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
+    let log: Vec<mcontrol_api::ChangeEntry> = serde_json::from_slice(&text).unwrap();
     let refused: Vec<_> = log
         .iter()
         .filter(|e| e.kind == "place" && e.what == "machine" && e.rx_device == capture)
@@ -303,11 +303,11 @@ async fn a_name_given_up_moves_only_the_parts_off_the_map_with_it() {
     // that gives a name up (the read is made for it too).
     let capture = v2_service("cam7");
     let mut shared = off();
-    let services = std::sync::Arc::new(dcontroller::services::Services::new(std::slice::from_ref(
+    let services = std::sync::Arc::new(mcontrol::services::Services::new(std::slice::from_ref(
         &capture,
     )));
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    dcontroller::services::start(
+    mcontrol::services::start(
         std::sync::Arc::clone(&services),
         std::sync::Arc::clone(&stop),
     );
@@ -325,7 +325,7 @@ async fn a_name_given_up_moves_only_the_parts_off_the_map_with_it() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(said(), "the stand-in was not read");
-    let stored = dcontroller_api::MachineSet {
+    let stored = mcontrol_api::MachineSet {
         parts: vec![capture.clone(), "old-laptop".into(), "row-x".into()],
         machine: "foh-snv".into(),
         was: None,
@@ -339,12 +339,12 @@ async fn a_name_given_up_moves_only_the_parts_off_the_map_with_it() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
+    let r: mcontrol_api::MachineReply = serde_json::from_str(&text).unwrap();
     assert!(r.ok, "{text}");
     assert_eq!(r.places.machine_of("row-x"), Some("cam7"));
     assert_eq!(r.places.machine_of("old-laptop"), Some("cam7"));
     assert_eq!(r.places.machine_of(&capture), Some("foh-snv"));
-    let at = |r: &dcontroller_api::MachineReply, name: &str| {
+    let at = |r: &mcontrol_api::MachineReply, name: &str| {
         r.places
             .places
             .iter()
@@ -357,7 +357,7 @@ async fn a_name_given_up_moves_only_the_parts_off_the_map_with_it() {
     // A take-out that gives a name up: the stand-in on the Map keeps its
     // join, the part off the Map is taken out with the name, and the place
     // goes to the part taken out.
-    let stored = dcontroller_api::MachineSet {
+    let stored = mcontrol_api::MachineSet {
         parts: vec![capture.clone(), "old-pc".into(), "row-y".into()],
         machine: "foh-x".into(),
         was: None,
@@ -372,7 +372,7 @@ async fn a_name_given_up_moves_only_the_parts_off_the_map_with_it() {
     .await;
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(status, StatusCode::OK, "{text}");
-    let r: dcontroller_api::MachineReply = serde_json::from_str(&text).unwrap();
+    let r: mcontrol_api::MachineReply = serde_json::from_str(&text).unwrap();
     assert!(r.ok, "{text}");
     assert_eq!(r.places.machine_of(&capture), Some("foh-x"));
     assert_eq!(r.places.machine_of("old-pc"), None);

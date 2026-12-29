@@ -118,7 +118,7 @@ fn a_long_range_reads_the_minutes_with_the_reads_not_rolled_up_yet() {
     assert_eq!(h.fcs.iter().sum::<u64>(), 4);
     assert_eq!(h.peak_bps, Some(900));
     assert_eq!(h.peak_7d_bps, Some(900));
-    assert!(h.t.len() as i64 <= dcontroller_api::HISTORY_POINTS);
+    assert!(h.t.len() as i64 <= mcontrol_api::HISTORY_POINTS);
 }
 
 #[test]
@@ -157,7 +157,7 @@ fn the_chart_plan_keeps_the_buckets_few_and_the_tier_that_holds_the_range() {
     for span in [60, 3600, 6 * 3600, 7 * 24 * 3600, KEEP_HOURS] {
         let (tier, step) = plan(span, span);
         assert_eq!(step % tier.unit_s(), 0);
-        assert!(span / step <= dcontroller_api::HISTORY_POINTS, "{span}");
+        assert!(span / step <= mcontrol_api::HISTORY_POINTS, "{span}");
     }
     assert_eq!(clamp(T0 - 10, T0 + 5, T0), (T0 - 60, T0));
 }
@@ -165,7 +165,7 @@ fn the_chart_plan_keeps_the_buckets_few_and_the_tier_that_holds_the_range() {
 #[test]
 fn a_device_moved_between_events_keeps_both_stretches_and_each_ports_figures() {
     let s = st();
-    let mics = |n: &str| dcontroller_api::switch::PortMac {
+    let mics = |n: &str| mcontrol_api::switch::PortMac {
         mac: "00:1b:66:43:f9:ea".into(),
         name: n.into(),
         ..Default::default()
@@ -362,7 +362,7 @@ fn a_catch_up_rolls_the_hours_left_from_before_a_long_stop() {
     s.take_plugs(
         T0,
         &[],
-        &[dcontroller_api::switch::PortMac {
+        &[mcontrol_api::switch::PortMac {
             mac: "aa".into(),
             name: "x".into(),
             ..Default::default()

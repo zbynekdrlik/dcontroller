@@ -1,4 +1,4 @@
-//! dcontroller dashboard: the Dante devices the server discovers, with
+//! mcontrol dashboard: the Dante devices the server discovers, with
 //! their channels and subscriptions, and the routing matrix. A click on a
 //! cross-point asks for a subscription change; nothing is sent before the
 //! user confirms it, and the server reads it back and logs it. The version label is
@@ -7,12 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
-use dcontroller_api::{
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use mcontrol_api::{
     ChangeResult, ChannelLevel, Device, Devices, Info, Mdns, MeterReport, MulticastCreate,
     MulticastDelete, RxChannel, SettingChange, Settings, Source, SubscriptionChange, TxFlows, chan,
 };
-use leptos::prelude::*;
-use leptos::task::spawn_local;
 
 mod alarms;
 mod carriage;
@@ -156,7 +156,7 @@ fn App() -> impl IntoView {
         machine_note: RwSignal::new(None),
         services: RwSignal::new(None),
         ready: RwSignal::new(readiness::Now::default()),
-        addresses: RwSignal::new(dcontroller_api::Addresses::default()),
+        addresses: RwSignal::new(mcontrol_api::Addresses::default()),
         losing: RwSignal::new(Vec::new()),
     };
     provide_context(mp);
@@ -313,7 +313,7 @@ fn App() -> impl IntoView {
     provide_context(clk);
     let load_clocks = move || {
         spawn_local(async move {
-            let new = Some(pages::get_json::<dcontroller_api::Clocks>("/api/clocks").await);
+            let new = Some(pages::get_json::<mcontrol_api::Clocks>("/api/clocks").await);
             if clk.0.with_untracked(|o| *o != new) {
                 clk.0.set(new);
             }
@@ -329,7 +329,7 @@ fn App() -> impl IntoView {
     let open_alarms = RwSignal::new(alarms::Line::default());
     let load_alarms = move || {
         spawn_local(async move {
-            match pages::get_json::<dcontroller_api::Alarms>("/api/alarms").await {
+            match pages::get_json::<mcontrol_api::Alarms>("/api/alarms").await {
                 Ok(a) => {
                     let new = alarms::line(&a);
                     if open_alarms.with_untracked(|o| *o != new) {
@@ -356,7 +356,7 @@ fn App() -> impl IntoView {
                 String::from(js_sys::encode_uri_component(&node)),
                 to - range
             );
-            let r = pages::get_json::<dcontroller_api::DsyncHistory>(&url).await;
+            let r = pages::get_json::<mcontrol_api::DsyncHistory>(&url).await;
             // Only the answer for what is still chosen shows.
             if dsel.node.get_untracked().as_deref() == Some(node.as_str())
                 && dsel.range.get_untracked() == range
@@ -566,7 +566,7 @@ fn App() -> impl IntoView {
     // The Map's strip says the network's mDNS and the clocks itself: one
     // trouble is said once (#345).
     let on_map = move || view_now.get() == View::Map;
-    let md_line = move |line: fn(&dcontroller_api::Mdns) -> Option<String>| {
+    let md_line = move |line: fn(&mcontrol_api::Mdns) -> Option<String>| {
         (!on_map())
             .then(|| md.0.with(|m| m.as_ref().and_then(line)))
             .flatten()
@@ -621,7 +621,7 @@ fn App() -> impl IntoView {
                 // Said by its alarm during a production (#259), and by the
                 // Map's own strip.
                 _ if open_alarms.with(|l| l.clock) || on_map() => None,
-                Some(Ok(c)) => dcontroller_api::lock_alarm(c, |node| {
+                Some(Ok(c)) => mcontrol_api::lock_alarm(c, |node| {
                     devices.with(|d| match d {
                         Some(Ok(d)) => clock::pc_name(d, node),
                         _ => clock::node_label(node).to_owned(),
@@ -834,7 +834,7 @@ const CLOCKS_POLL: Duration = Duration::from_secs(4);
 
 /// The devices' dsync clock figures, as last read.
 #[derive(Clone, Copy)]
-struct Clk(RwSignal<Option<Result<dcontroller_api::Clocks, String>>>);
+struct Clk(RwSignal<Option<Result<mcontrol_api::Clocks, String>>>);
 
 /// The dsync service node whose chart shows on the Clock page
 /// (`#clock/dsync/<node>`, #124 2c), its range and its last read.
@@ -842,7 +842,7 @@ struct Clk(RwSignal<Option<Result<dcontroller_api::Clocks, String>>>);
 struct DsyncSel {
     node: RwSignal<Option<String>>,
     range: RwSignal<i64>,
-    data: RwSignal<Option<Result<dcontroller_api::DsyncHistory, String>>>,
+    data: RwSignal<Option<Result<mcontrol_api::DsyncHistory, String>>>,
 }
 
 /// How often a shown dsync node's chart is read again (its states are
@@ -897,7 +897,7 @@ async fn fetch_mdns() -> Result<Mdns, String> {
 #[derive(Clone, Copy)]
 struct MdnsNow(RwSignal<Option<Mdns>>);
 
-async fn fetch_far() -> Result<dcontroller_api::Far, String> {
+async fn fetch_far() -> Result<mcontrol_api::Far, String> {
     let res = gloo_net::http::Request::get("/api/far")
         .send()
         .await
@@ -913,7 +913,7 @@ async fn fetch_far() -> Result<dcontroller_api::Far, String> {
 /// which is laid out again when its state changes).
 #[derive(Clone, Copy)]
 struct FarNow(
-    RwSignal<Option<dcontroller_api::Far>>,
+    RwSignal<Option<mcontrol_api::Far>>,
     RwSignal<String>,
     RwSignal<bool>,
 );
@@ -1359,8 +1359,7 @@ fn SettingDialog() -> impl IntoView {
             value.set(a.current);
             if a.kind == settings::Kind::Latency {
                 spawn_local(async move {
-                    if let Ok(o) =
-                        pages::get_json::<dcontroller_api::Overview>("/api/overview").await
+                    if let Ok(o) = pages::get_json::<mcontrol_api::Overview>("/api/overview").await
                     {
                         peak.set(
                             o.receivers
@@ -1701,13 +1700,13 @@ fn MulticastDialog() -> impl IntoView {
 
 /// What the address opens, as the record of use names it: the view and
 /// the rest of the hash (#142).
-fn use_of(hash: &str) -> dcontroller_api::UseEvent {
+fn use_of(hash: &str) -> mcontrol_api::UseEvent {
     let (view, target) = changes::use_parts(hash);
     let target = js_sys::decode_uri_component(&target)
         .ok()
         .map(String::from)
         .unwrap_or(target);
-    dcontroller_api::UseEvent {
+    mcontrol_api::UseEvent {
         view,
         target,
         automated: usage::automated(),
@@ -2186,7 +2185,7 @@ fn settings_rows(s: &Settings, i: Option<&Info>) -> Vec<(&'static str, String)> 
 }
 
 /// The clock rows of the device table.
-fn clock_rows(c: &dcontroller_api::Clock) -> Vec<(&'static str, String)> {
+fn clock_rows(c: &mcontrol_api::Clock) -> Vec<(&'static str, String)> {
     let mut rows = vec![
         ("Clock role", clock::role(c)),
         ("Clock sync", c.sync.clone()),
@@ -2198,7 +2197,7 @@ fn clock_rows(c: &dcontroller_api::Clock) -> Vec<(&'static str, String)> {
 }
 
 /// The network rows of the device table: one per interface.
-fn network_rows(ports: &[dcontroller_api::NetPort]) -> Vec<(&'static str, String)> {
+fn network_rows(ports: &[mcontrol_api::NetPort]) -> Vec<(&'static str, String)> {
     ports
         .iter()
         .take(2)
@@ -2347,7 +2346,7 @@ fn links_table(d: &Devices) -> AnyView {
     let (line, warn) = net::summary(&rows);
     let rows = parts::trouble_first(rows, |r| r.warn);
     let cell =
-        |p: &Option<dcontroller_api::NetPort>| p.as_ref().map(net::port_text).unwrap_or_default();
+        |p: &Option<mcontrol_api::NetPort>| p.as_ref().map(net::port_text).unwrap_or_default();
     view! {
         <p class=if warn { "status error" } else { "status" } data-testid="network-summary">{line}</p>
         <div class="clock-wrap"><table class="clock" data-testid="network-table">
@@ -2390,7 +2389,7 @@ fn links_table(d: &Devices) -> AnyView {
 #[component]
 fn FarSenders() -> impl IntoView {
     let FarNow(now, note, busy) = expect_context::<FarNow>();
-    let act = move |b: dcontroller_api::FarBridge, action: &'static str| {
+    let act = move |b: mcontrol_api::FarBridge, action: &'static str| {
         if busy.get_untracked()
             || !window()
                 .confirm_with_message(&far::question(&b, action))
@@ -2400,11 +2399,11 @@ fn FarSenders() -> impl IntoView {
         }
         busy.set(true);
         spawn_local(async move {
-            let req = dcontroller_api::FarAction {
+            let req = mcontrol_api::FarAction {
                 sender: b.sender.clone(),
                 action: action.to_owned(),
             };
-            let res: Result<dcontroller_api::FarReply, String> = async {
+            let res: Result<mcontrol_api::FarReply, String> = async {
                 let r = gloo_net::http::Request::post("/api/far")
                     .json(&req)
                     .map_err(|e| e.to_string())?
@@ -2635,7 +2634,7 @@ fn ptp_table(d: &Devices) -> AnyView {
             </tr></thead>
             <tbody>
                 {rows.into_iter().map(|r| {
-                    let class = if r.warn { "warn" } else if r.clock.as_ref().is_some_and(dcontroller_api::Clock::leads) { "lead" } else { "" };
+                    let class = if r.warn { "warn" } else if r.clock.as_ref().is_some_and(mcontrol_api::Clock::leads) { "lead" } else { "" };
                     let name = r.device.clone();
                     match r.clock {
                         Some(c) => view! {
@@ -2956,7 +2955,7 @@ fn DeviceBody(dev: Device) -> impl IntoView {
 #[component]
 fn RxRow(
     r: RxChannel,
-    check: Option<dcontroller_api::Carriage>,
+    check: Option<mcontrol_api::Carriage>,
     /// The source with its TX number (#176), empty when none.
     source: String,
 ) -> impl IntoView {
@@ -3070,10 +3069,10 @@ mod tests {
     pub(crate) fn site() -> Devices {
         let dev = |name: &str, tx: &[(u16, &str)]| Device {
             name: name.into(),
-            channels: Some(dcontroller_api::Channels {
+            channels: Some(mcontrol_api::Channels {
                 tx: tx
                     .iter()
-                    .map(|&(channel, l)| dcontroller_api::TxChannel {
+                    .map(|&(channel, l)| mcontrol_api::TxChannel {
                         channel,
                         label: l.into(),
                     })

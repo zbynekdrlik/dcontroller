@@ -1,5 +1,5 @@
 [package]
-name = "dcontroller"
+name = "mcontrol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,7 +14,7 @@ dstack = { git = "https://github.com/zbynekdrlik/dstack", tag = "v1.5.1" }
 dstack-far = { git = "https://github.com/zbynekdrlik/dstack", tag = "v1.5.1" }
 # The bridge's Dante device settings (ports, place, clock), dstack-far's own.
 dlink = { git = "https://github.com/zbynekdrlik/dstack", tag = "v1.5.1" }
-dcontroller-api = { path = "../api" }
+mcontrol-api = { path = "../api" }
 # The Dante interface's IPv4 address; already in the tree through dstack.
 if-addrs = "0.15"
 axum = "0.8"

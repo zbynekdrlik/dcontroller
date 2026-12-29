@@ -1,6 +1,6 @@
 //! E2E helper (#175): changes an RX subscription of a device the way another
 //! controller would (Dante Controller, a mixer), straight over ARC through
-//! dstack from its own address, not through dcontroller.
+//! dstack from its own address, not through mcontrol.
 //!
 //! Usage: arc_subscribe <our ip> <device ARC ip:port> <rx channel> <tx channel> <tx device>
 //! (`-` `-` removes the subscription). Prints the source read back

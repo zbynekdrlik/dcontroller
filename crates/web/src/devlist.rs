@@ -2,13 +2,13 @@
 //! the network is found by sorting newest first. Pure, so it is tested on
 //! the host.
 
-use dcontroller_api::{Device, Devices};
+use mcontrol_api::{Device, Devices};
 
 /// A device first seen within this many seconds of discovery's start was
-/// already on the network when dcontroller started.
+/// already on the network when mcontrol started.
 pub const FIRST_SWEEP_S: u64 = 120;
 
-/// When a device joined, as far as dcontroller knows.
+/// When a device joined, as far as mcontrol knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Joined {
     /// It was there when discovery started.

@@ -6,7 +6,7 @@
 use super::testkit::{self, dev, sum};
 use super::text::{SMALL_PX, width};
 use super::*;
-use dcontroller_api::{Devices, Links, Source};
+use mcontrol_api::{Devices, Links, Source};
 
 /// A rig in places: a rack feeding the desk beside it and the amplifier
 /// two columns on, with names as long as the venue's.
@@ -223,7 +223,7 @@ fn a_subscribed_channel_that_does_not_come_is_said_with_its_name() {
         r.source = Some(channel(label));
         r.state = Some(state.into());
     }
-    let with = |iem: &dcontroller_api::Device| Devices {
+    let with = |iem: &mcontrol_api::Device| Devices {
         devices: vec![rack.clone(), iem.clone()],
         ..Devices::default()
     };

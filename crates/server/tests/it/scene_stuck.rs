@@ -4,13 +4,13 @@
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
-use dcontroller::change::Changes;
-use dcontroller::change::renew::SENDS;
-use dcontroller::dante::{self, Read, Shared};
-use dcontroller::history::Store;
-use dcontroller::scenes::Scenes;
-use dcontroller::scenes::stuck::{STUCK_PASSES, STUCK_TRIES};
-use dcontroller_api as api;
+use mcontrol::change::Changes;
+use mcontrol::change::renew::SENDS;
+use mcontrol::dante::{self, Read, Shared};
+use mcontrol::history::Store;
+use mcontrol::scenes::Scenes;
+use mcontrol::scenes::stuck::{STUCK_PASSES, STUCK_TRIES};
+use mcontrol_api as api;
 
 use crate::common::card::{Card, Site};
 

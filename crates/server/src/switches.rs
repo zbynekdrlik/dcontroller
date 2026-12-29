@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use dcontroller_api::switch::PortMac;
+use mcontrol_api::switch::PortMac;
 use serde::Deserialize;
 use tracing::{error, info};
 
@@ -152,9 +152,9 @@ impl Seen {
     /// answer` after its first.
     pub fn state(&self) -> &'static str {
         match (self.answered, self.misses, &self.error) {
-            (_, _, None) if self.answered.is_none() => dcontroller_api::switch::NOT_ASKED,
-            (Some(_), m, _) if m < MISSES => dcontroller_api::switch::OK,
-            _ => dcontroller_api::switch::NO_ANSWER,
+            (_, _, None) if self.answered.is_none() => mcontrol_api::switch::NOT_ASKED,
+            (Some(_), m, _) if m < MISSES => mcontrol_api::switch::OK,
+            _ => mcontrol_api::switch::NO_ANSWER,
         }
     }
 
@@ -454,8 +454,8 @@ pub fn move_entry(
     who: &PortMac,
     from: &topo::PortKey,
     to: &topo::PortKey,
-) -> dcontroller_api::ChangeEntry {
-    dcontroller_api::ChangeEntry {
+) -> mcontrol_api::ChangeEntry {
+    mcontrol_api::ChangeEntry {
         at: u64::try_from(now).unwrap_or(0),
         user: "switch read".to_owned(),
         kind: "port".to_owned(),
@@ -466,7 +466,7 @@ pub fn move_entry(
         name_after: Some(port_text(to)),
         ok: true,
         message: format!("{}: {} → {}", who.name, port_text(from), port_text(to)),
-        ..dcontroller_api::ChangeEntry::default()
+        ..mcontrol_api::ChangeEntry::default()
     }
 }
 

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use dcontroller_api as api;
+use mcontrol_api as api;
 use serde::Deserialize;
 use tracing::{debug, error, info, warn};
 
@@ -173,6 +173,12 @@ pub fn start(s: Shared, stop: Arc<AtomicBool>) {
                 judge.look(&s, Instant::now(), unix_now());
                 let until = Instant::now() + EVERY;
                 while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                    // Right after a start: the locks answer nothing until the
+                    // production is known, and a program that works under one
+                    // stops without an answer (#406).
+                    if judge.can_tell_now(&s) {
+                        break;
+                    }
                     std::thread::sleep(Duration::from_millis(100));
                 }
             }
@@ -234,6 +240,15 @@ impl Judge {
             failing: None,
             failed: false,
         }
+    }
+
+    /// The production is not known yet and its service has answered.
+    fn can_tell_now(&self, s: &Shared) -> bool {
+        self.production.is_none()
+            && self.track.is_some()
+            && (self.cfg.production)
+                .answer(&s.services.snapshot(Instant::now()))
+                .is_some()
     }
 
     /// One look at `now` (`unix` by the wall clock): the readers' state

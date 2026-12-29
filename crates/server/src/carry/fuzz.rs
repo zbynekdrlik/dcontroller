@@ -9,12 +9,12 @@
 //! of reads and sends are lost (the send applied or not), sends are refused
 //! or clear the input, receivers go off and come back, the store fails.
 //! Every run is made from its seed alone. A failure gives the seeds; `DC_FUZZ_SEED=<seed>
-//! cargo test -p dcontroller --lib fuzz` plays one again, call by call.
+//! cargo test -p mcontrol --lib fuzz` plays one again, call by call.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 
 use super::run::{Dante, Waits, run};
 use crate::change::{Sent, Subscribed};

@@ -39,7 +39,7 @@ pub fn with_hover(base: String, open: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dcontroller_api::{Device, Devices};
+    use mcontrol_api::{Device, Devices};
 
     fn dev(name: &str, leg: Option<&str>) -> Device {
         Device {

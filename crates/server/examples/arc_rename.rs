@@ -1,6 +1,6 @@
 //! E2E helper: renames a channel of a device the way another controller
 //! would (Dante Controller, a mixer), straight over ARC through dstack, not
-//! through dcontroller. dstack removed its `dstack-dev card` tool (v0.6.95);
+//! through mcontrol. dstack removed its `dstack-dev card` tool (v0.6.95);
 //! `dstack::arc::control` is its replacement.
 //!
 //! Usage: arc_rename <our ip> <device ARC ip:port> rx|tx <channel> <label|->

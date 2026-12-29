@@ -68,7 +68,7 @@ fn proxied(ip: &str, limits: super::listen::Limits) -> (Arc<Https>, TestCa, Sock
     (https, ca, addr)
 }
 
-const FORGED: &str = "cf-access-authenticated-user-email: someone@example.org\r\nx-forwarded-for: 198.51.100.7\r\nx-dcontroller-lan: 1.2.3.4\r\n";
+const FORGED: &str = "cf-access-authenticated-user-email: someone@example.org\r\nx-forwarded-for: 198.51.100.7\r\nx-mcontrol-lan: 1.2.3.4\r\n";
 
 #[tokio::test]
 async fn a_proxied_listener_marks_the_client_its_header_names() {
@@ -311,7 +311,7 @@ async fn a_proxied_address_is_bound_and_shown_with_the_others() {
 #[test]
 fn proxied_addresses_are_loopback_and_take_no_port_twice() {
     let bind: SocketAddr = "127.0.0.1:8080".parse().unwrap();
-    let text = "listen = [\"10.77.9.25:2053\", \"127.0.0.1:2053\"]\nproxied = [\"127.0.0.1:2054\"]\nname = \"dcontroller.example.org\"\n";
+    let text = "listen = [\"10.77.9.25:2053\", \"127.0.0.1:2053\"]\nproxied = [\"127.0.0.1:2054\"]\nname = \"mcontrol.example.org\"\n";
     let parsed: Config = toml::from_str(text).unwrap();
     assert_eq!(parsed.proxied, vec!["127.0.0.1:2054".parse().unwrap()]);
     assert_eq!(check(&parsed, bind), Ok(()));

@@ -11,9 +11,9 @@
 //! losing the chosen port or its chart's zoom; the rows are keyed, so a
 //! poll updates their cells and leaves the open chart where it is.
 
-use dcontroller_api::switch::{NetDevice, NetDevices, Port, PortHistory, Switch, Switches};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::switch::{NetDevice, NetDevices, Port, PortHistory, Switch, Switches};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 

@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use dcontroller::alarms::{Alarms, Judge};
-use dcontroller::history::unix_now;
-use dcontroller::{Config, Shared, app};
-use dcontroller_api as api;
 use http_body_util::BodyExt;
+use mcontrol::alarms::{Alarms, Judge};
+use mcontrol::history::unix_now;
+use mcontrol::{Config, Shared, app};
+use mcontrol_api as api;
 use tower::ServiceExt;
 
 use crate::common::{off, post_as_op, web};
@@ -88,10 +88,10 @@ async fn the_open_alarms_and_those_of_the_last_days_newest_first() {
          [alarms]\nproduction = {{ service = \"{service}\", pointer = \"/event_live\", equals = true }}\n"
     ))
     .unwrap();
-    let ids = dcontroller::services::check(&cfg.services).unwrap();
-    let services = Arc::new(dcontroller::services::Services::new(&ids));
+    let ids = mcontrol::services::check(&cfg.services).unwrap();
+    let services = Arc::new(mcontrol::services::Services::new(&ids));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    dcontroller::services::start(Arc::clone(&services), Arc::clone(&stop));
+    mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
     for _ in 0..100 {
         if services.snapshot(Instant::now())[0].health.is_some() {
             break;
@@ -102,7 +102,7 @@ async fn the_open_alarms_and_those_of_the_last_days_newest_first() {
     let alarms = cfg.alarms.clone().unwrap();
     let shared = Shared {
         services,
-        readiness: Arc::new(dcontroller::readiness::Event::new(cfg.event.clone())),
+        readiness: Arc::new(mcontrol::readiness::Event::new(cfg.event.clone())),
         alarms: Arc::new(Alarms::new(cfg.alarms, None)),
         ..off()
     };
@@ -200,4 +200,42 @@ fn the_configs_production_is_checked_as_an_event_entry_is() {
         let e = cfg(alarms).unwrap_err();
         assert!(e.contains(why), "{alarms}: {e}");
     }
+}
+
+// #406: a program that works under a lock stops when the locks give no
+// answer for 10 s, and a deploy restarts the server. They answer as soon as
+// the production's service has, not with the judge's next look 5 s later.
+#[tokio::test]
+async fn the_locks_answer_a_moment_after_a_start() {
+    let service = restreamer();
+    let cfg = Config::parse(&format!(
+        "web_dir = \"d\"\n[[services]]\naddress = \"{service}\"\n\
+         [[lock]]\nid = \"band-live\"\nname = \"Band Ableton\"\n\
+         [alarms]\nproduction = {{ service = \"{service}\", pointer = \"/event_live\", equals = false }}\n"
+    ))
+    .unwrap();
+    let ids = mcontrol::services::check(&cfg.services).unwrap();
+    let shared = Shared {
+        services: Arc::new(mcontrol::services::Services::new(&ids)),
+        alarms: Arc::new(Alarms::new(cfg.alarms, None)),
+        locks: Arc::new(cfg.lock.clone()),
+        ..off()
+    };
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let begun = Instant::now();
+    mcontrol::services::start(Arc::clone(&shared.services), Arc::clone(&stop));
+    mcontrol::alarms::start(shared.clone(), Arc::clone(&stop));
+    let answered = loop {
+        let dir = tempfile::tempdir().unwrap();
+        let res = app(dir.path(), shared.clone())
+            .oneshot(Request::get("/api/locks").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        if res.status() == StatusCode::OK || begun.elapsed() > Duration::from_secs(8) {
+            break begun.elapsed();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(answered < Duration::from_secs(3), "{answered:?}");
 }

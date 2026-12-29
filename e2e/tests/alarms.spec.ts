@@ -79,7 +79,7 @@ test("what goes wrong during a production is an alarm on every page until it end
     await expect(line).toContainText(`${DSYNC.up} clock: PTP not locked (mode ACQ)`);
     await expect(line).toContainText(`${EVENT.missing} off: not on the Dante network`);
     await expect(page.getByTestId("dsync-alarm")).toHaveCount(0);
-    await expect(line.getByTestId("alarm-open").filter({ hasNotText: "loses what it receives" })).toHaveCount(4);
+    await expect(line.getByTestId("alarm-open").filter({ hasNotText: / loses what (it receives|comes from) / })).toHaveCount(4);
     // Nothing in the plan of events, but a production stops the work.
     expect(await plan()).toEqual([true, null]);
     // A production makes it due: red, by name.

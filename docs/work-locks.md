@@ -24,7 +24,7 @@ At SNV: `https://dcontroller.newlevel.media/api/locks`, by that name with no log
 
 `leaving` is a program whose lock a person or an event took and which has not given it back yet.
 
-**No answer, an error or an answer that does not read is never `free`.** For some seconds after dcontroller starts, at most two minutes, the answer is an error: it does not know yet whether a production runs. A venue with nothing to lock answers `"locks": []`.
+**No answer, an error or an answer that does not read is never `free`.** Right after dcontroller starts the answer is an error until it knows whether a production runs: a second as a rule, at most two minutes when the service that says it is silent. Ask again every second; only 10 s without an answer are a reason to stop. A venue with nothing to lock answers `"locks": []`.
 
 ## A program
 

@@ -5,9 +5,9 @@
 //! confirm, stored on the box (`POST /api/map-show`) and logged in Changes;
 //! what the drawing leaves out is pure in `map/show.rs`.
 
-use dcontroller_api::{DeviceShow, MapShow, Places, machine_of_key};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::{DeviceShow, MapShow, Places, machine_of_key};
 
 use crate::map::show::Drawn;
 use crate::mappage::MapCtl;
@@ -165,7 +165,7 @@ mod tests {
         );
         // A PC, a rig service (#385).
         assert_eq!(
-            question(&dcontroller_api::machine_key("dev2"), MapShow::OnProblem),
+            question(&mcontrol_api::machine_key("dev2"), MapShow::OnProblem),
             "Show dev2 on the Map: only on a problem?"
         );
         assert_eq!(

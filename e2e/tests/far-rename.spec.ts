@@ -222,7 +222,7 @@ test("a bridge whose host cannot reach its server says the host is unreachable",
   expect(suite).toMatch(/^bind = "127\.0\.0\.1:\d+"$/m);
   writeFileSync(config, suite.replace(/^bind = "127\.0\.0\.1:\d+"$/m, 'bind = "127.0.0.1:9"'));
   await page.request.post("/api/far", { data: { sender: FAR.sender, action: "stop" } });
-  const bridge = spawn(resolve(root, "target/debug/dcontroller"), ["far-bridge", config, FAR.sender], { stdio: "ignore" });
+  const bridge = spawn(resolve(root, "target/debug/mcontrol"), ["far-bridge", config, FAR.sender], { stdio: "ignore" });
   const failed = new Promise<never>((_, fail) => bridge.once("error", fail));
   failed.catch(() => {});
   try {

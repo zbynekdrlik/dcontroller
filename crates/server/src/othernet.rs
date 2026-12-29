@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use dcontroller_api as api;
 use dstack::discover::{Device, Discovery};
+use mcontrol_api as api;
 use tracing::{info, warn};
 
 use crate::dante::{interface_ipv4, interface_netmask};

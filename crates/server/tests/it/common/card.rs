@@ -10,10 +10,10 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 
-use dcontroller::dante::State;
 use dstack::arc::op;
 use dstack::discover::{Change, Device};
 use dstack::wire::{Body, HEADER_LEN, Header, STATUS_ERROR, STATUS_OK, read_u16, reply, string_at};
+use mcontrol::dante::State;
 
 /// One card: its labels, its subscriptions (`<label>`, `<device>`) and what
 /// it was sent, in order.

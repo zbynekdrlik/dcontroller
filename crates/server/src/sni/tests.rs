@@ -6,7 +6,7 @@ use super::*;
 /// A box config with `[tls]` (a direct and a proxied listener) and `extra`.
 fn box_config(extra: &str) -> String {
     format!(
-        "bind = \"127.0.0.1:18080\"\nweb_dir = \"/opt/dcontroller/web\"\n\n\
+        "bind = \"127.0.0.1:18080\"\nweb_dir = \"/opt/mcontrol/web\"\n\n\
          [tls]\nlisten = [\"10.77.9.25:2053\", \"127.0.0.1:2053\"]\nproxied = [\"127.0.0.1:2054\"]\n\
          name = \"dcontroller.newlevel.media\"\n\n{extra}"
     )
@@ -69,9 +69,9 @@ fn a_box_config_names_the_proxys_addresses_and_backends() {
 fn the_rendered_config_passes_tls_through_by_name_and_logs_each_decision() {
     let sni = parsed(SNV).unwrap().sni.unwrap();
     let expected = "\
-# dcontroller's SNI proxy on :443 (#247), run by dcontroller-sni.service.
-# Written by dcontroller's install.sh from [sni] in /etc/dcontroller/config.toml
-# (`dcontroller --sni-config`): edit [sni] there, the next install writes this again.
+# mcontrol's SNI proxy on :443 (#247), run by mcontrol-sni.service.
+# Written by mcontrol's install.sh from [sni] in /etc/mcontrol/config.toml
+# (`mcontrol --sni-config`): edit [sni] there, the next install writes this again.
 # TLS passes through: the proxy reads only the ClientHello's name.
 
 global
@@ -161,18 +161,18 @@ fn sni_is_refused_where_it_would_listen_or_route_wrong() {
             with("\"10.77.9.25:443\", \"10.77.9.25:443\"", presenter, &dc),
             "takes 10.77.9.25:443 again",
         ),
-        // dcontroller's own ports.
+        // mcontrol's own ports.
         (
             with("\"127.0.0.1:18080\"", presenter, &dc),
-            "takes dcontroller's own 127.0.0.1:18080",
+            "takes mcontrol's own 127.0.0.1:18080",
         ),
         (
             with("\"10.77.9.25:2053\"", presenter, &dc),
-            "takes dcontroller's own 10.77.9.25:2053",
+            "takes mcontrol's own 10.77.9.25:2053",
         ),
         (
             with("\"127.0.0.1:2054\"", presenter, &dc),
-            "takes dcontroller's own 127.0.0.1:2054",
+            "takes mcontrol's own 127.0.0.1:2054",
         ),
         (
             with("\"10.77.9.25:443\"", presenter, ""),

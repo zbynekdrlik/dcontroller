@@ -336,12 +336,12 @@ fn the_store_keeps_the_counts_per_window_and_per_bucket_and_rolls_them_up() {
     // The chart's buckets: an hour of minutes, read from the reads before
     // the rollup, from the minutes after it.
     let hist = |st: &Store| {
-        let mut h = dcontroller_api::History {
+        let mut h = mcontrol_api::History {
             device: "stream-obs".into(),
             step_s: 60,
             tier_s: 60,
             t: (0..60).map(|k| now - 3600 + k * 60).collect(),
-            ..dcontroller_api::History::default()
+            ..mcontrol_api::History::default()
         };
         st.resend_series(&mut h).unwrap();
         h.resend
@@ -362,12 +362,12 @@ fn the_store_keeps_the_counts_per_window_and_per_bucket_and_rolls_them_up() {
         (27, 4)
     );
     // An hour's tier reads the hours.
-    let mut h = dcontroller_api::History {
+    let mut h = mcontrol_api::History {
         device: "stream-obs".into(),
         step_s: 3600,
         tier_s: 3600,
         t: (0..6).map(|k| now - 6 * 3600 + k * 3600).collect(),
-        ..dcontroller_api::History::default()
+        ..mcontrol_api::History::default()
     };
     st.resend_series(&mut h).unwrap();
     assert_eq!(h.resend[0].recovered.iter().sum::<u64>(), 28);
@@ -754,12 +754,12 @@ fn the_store_keeps_what_was_filled_signed_per_read_and_shows_its_sums_clamped() 
     // The last 5 minutes: -3, shown as 0; the hour: 1.
     assert_eq!(w[0].filled, [0, 1, 1, 1]);
     let series = |st: &Store| {
-        let mut h = dcontroller_api::History {
+        let mut h = mcontrol_api::History {
             device: "rx".into(),
             step_s: 60,
             tier_s: 60,
             t: (0..60).map(|k| now - 3600 + k * 60).collect(),
-            ..dcontroller_api::History::default()
+            ..mcontrol_api::History::default()
         };
         st.resend_series(&mut h).unwrap();
         h.resend

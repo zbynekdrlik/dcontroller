@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use serde::Deserialize;
 use tracing::{info, warn};
 
@@ -434,7 +434,7 @@ impl Stages {
     }
 
     /// This read after `was`, the one before it. It is known to have
-    /// counted only since the first read dcontroller saw with every counter
+    /// counted only since the first read mcontrol saw with every counter
     /// there and the node's clock at this one's (`at`, the read's time);
     /// a read with one missing or off, or a new count, starts that over.
     pub fn after(mut self, was: Option<&Self>, at: i64) -> Self {
@@ -525,7 +525,7 @@ pub struct Counters {
     /// The frames received (#294); `None` while the node counts none.
     pub received: Option<u64>,
     /// When it was read, and when its run began (the node's `run_start`,
-    /// else the first read dcontroller saw of the run), unix seconds.
+    /// else the first read mcontrol saw of the run), unix seconds.
     pub at: i64,
     pub run_since: i64,
 }
@@ -653,7 +653,7 @@ fn trim((lost, late, nothing): (u64, u64, u64), most: u64) -> (u64, u64, u64) {
 
 /// What `now` added since `before`: frames lost (damaged pictures too),
 /// duplicated, skipped, each by [`summed`]; the first read of a connection
-/// adds nothing (what it counted came before dcontroller looked).
+/// adds nothing (what it counted came before mcontrol looked).
 pub fn delta(before: Option<&Counters>, now: &Counters) -> (u64, u64, u64) {
     let Some(b) = before else {
         return (0, 0, 0);
@@ -2233,7 +2233,7 @@ mod tests {
         };
         assert_eq!(c.resend(), Some(all));
         let now = Counters::of("r1", &c);
-        // The first read: what it counted came before dcontroller looked.
+        // The first read: what it counted came before mcontrol looked.
         assert_eq!(
             delta_jxs(None, &now),
             (0, Some(api::VideoResend::default()))

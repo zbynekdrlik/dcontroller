@@ -1,6 +1,6 @@
 //! The event plan's store and its log entries (#386).
 
-use dcontroller_api::{self as api, EventSet, EventSlot, EventTimes};
+use mcontrol_api::{self as api, EventSet, EventSlot, EventTimes};
 
 use super::entry;
 use crate::history::Store;

@@ -1,7 +1,7 @@
 //! The scenes' table in the history DB (schema step 12): one row per
 //! scene, its rows and addresses as JSON.
 
-use dcontroller_api as api;
+use mcontrol_api as api;
 use rusqlite::{OptionalExtension, params};
 use tracing::warn;
 

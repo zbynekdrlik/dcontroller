@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use dcontroller_api::HELD_MS;
+use mcontrol_api::HELD_MS;
 
 /// The steps an answer says a count in: a page that compares two answers
 /// finds a new one once a step, never at every read.

@@ -10,9 +10,9 @@
 
 use super::*;
 use crate::mappage::{MapCtl, fetch_links};
-use dcontroller_api::losses::short;
-use dcontroller_api::resend::{ResendDevice, ResendLine, ResendReply, ResendSeries, ResendSwitch};
-use dcontroller_api::{History, Links};
+use mcontrol_api::losses::short;
+use mcontrol_api::resend::{ResendDevice, ResendLine, ResendReply, ResendSeries, ResendSwitch};
+use mcontrol_api::{History, Links};
 
 /// The line `from` → `to` in `links` (case aside).
 pub fn line_of<'a>(links: Option<&'a Links>, from: &str, to: &str) -> Option<&'a ResendLine> {
@@ -810,7 +810,7 @@ mod tests {
         use map::testkit;
         let mut rx = testkit::dev("stream-obs", 0, &[Some("mbc-snv")]);
         rx.resend_missing = Some("silent".into());
-        let d = dcontroller_api::Devices {
+        let d = mcontrol_api::Devices {
             devices: vec![testkit::dev("mbc-snv", 2, &[]), rx],
             ..Default::default()
         };

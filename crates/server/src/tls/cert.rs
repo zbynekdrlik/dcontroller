@@ -65,7 +65,7 @@ impl ResolvesServerCert for Shown {
 pub fn asker(host: &str) -> String {
     let mut hash = DefaultHasher::new();
     host.trim().hash(&mut hash);
-    format!("dcontroller-{:08x}", hash.finish() >> 32)
+    format!("mcontrol-{:08x}", hash.finish() >> 32)
 }
 
 /// Whether `store` has a certificate for `name`. One that is not usable is

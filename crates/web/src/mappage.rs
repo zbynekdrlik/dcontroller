@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::mapdetail::{Row, links_head, row_marked, row_of, worst_chip};
-use dcontroller_api::Links;
+use mcontrol_api::Links;
 use pages::Hist;
 use wasm_bindgen::JsCast;
 
@@ -21,10 +21,10 @@ pub struct MapCtl {
     /// (#200), so it is read from [`Hist::range`], never set on its own.
     pub span: Memo<map::Span>,
     /// The video network (#124 phase 1), as `/api/video` last gave it.
-    pub video: RwSignal<Option<Result<dcontroller_api::VideoReport, String>>>,
+    pub video: RwSignal<Option<Result<mcontrol_api::VideoReport, String>>>,
     /// The video connection shown (its id) and its reads over the range.
     pub video_sel: RwSignal<Option<String>>,
-    pub video_hist: RwSignal<Option<Result<dcontroller_api::VideoHistory, String>>>,
+    pub video_hist: RwSignal<Option<Result<mcontrol_api::VideoHistory, String>>>,
     /// The network the schema and the Links table show (#124).
     pub layer: RwSignal<map::Layer>,
     /// Only the connections in trouble stay bright (#122).
@@ -32,7 +32,7 @@ pub struct MapCtl {
     /// A device looked for by name (#122).
     pub find: RwSignal<String>,
     /// Where the owner put each device (#122), as `/api/places` gave it.
-    pub places: RwSignal<Option<dcontroller_api::Places>>,
+    pub places: RwSignal<Option<mcontrol_api::Places>>,
     /// A place being typed (device, text) and what the last save said:
     /// kept here, since the detail is drawn again on every change.
     pub place_draft: RwSignal<Option<(String, String)>>,
@@ -49,20 +49,18 @@ pub struct MapCtl {
     pub machine_draft: RwSignal<Option<(String, String)>>,
     pub machine_note: RwSignal<Option<(String, String)>>,
     /// The rig services (#197), as `/api/services` last gave them.
-    pub services: RwSignal<Option<Result<Vec<dcontroller_api::service::Service>, String>>>,
+    pub services: RwSignal<Option<Result<Vec<mcontrol_api::service::Service>, String>>>,
     /// The venue's event set judged (#294), as `/api/readiness` last gave
     /// it, with the failed reads since: the strip's event tile.
     pub ready: RwSignal<crate::readiness::Now>,
     /// The names and the pages of the rig's addresses (#345), as
     /// `/api/addresses` last gave them; kept while a read fails.
-    pub addresses: RwSignal<dcontroller_api::Addresses>,
+    pub addresses: RwSignal<mcontrol_api::Addresses>,
     /// The Dante devices that lose what they receive (#395).
     pub losing: RwSignal<Vec<crate::losing::Losing>>,
 }
 
-pub(crate) async fn send_place(
-    req: &dcontroller_api::Place,
-) -> Result<dcontroller_api::Places, String> {
+pub(crate) async fn send_place(req: &mcontrol_api::Place) -> Result<mcontrol_api::Places, String> {
     let res = gloo_net::http::Request::post("/api/place")
         .json(req)
         .map_err(|e| e.to_string())?
@@ -81,7 +79,7 @@ pub(crate) async fn send_place(
 
 /// Leaves a video node out of the Map, or puts it back (#182).
 pub(crate) async fn send_leave_out(node: &str, out: bool) -> Result<(), String> {
-    let req = dcontroller_api::LeaveOut {
+    let req = mcontrol_api::LeaveOut {
         node: node.to_owned(),
         out,
     };
@@ -143,9 +141,7 @@ fn LeftOut() -> impl IntoView {
     }
 }
 
-async fn send_place_order(
-    req: &dcontroller_api::PlaceOrder,
-) -> Result<dcontroller_api::Places, String> {
+async fn send_place_order(req: &mcontrol_api::PlaceOrder) -> Result<mcontrol_api::Places, String> {
     let res = gloo_net::http::Request::post("/api/place-order")
         .json(req)
         .map_err(|e| e.to_string())?
@@ -203,12 +199,12 @@ pub fn load_links(m: MapCtl) {
 /// says now (#219: a switch's button) waits for it.
 pub async fn fetch_links(m: MapCtl) {
     let r = pages::get_json::<Links>("/api/links").await;
-    let p = pages::get_json::<dcontroller_api::Places>("/api/places").await;
-    let v = pages::get_json::<dcontroller_api::VideoReport>("/api/video").await;
+    let p = pages::get_json::<mcontrol_api::Places>("/api/places").await;
+    let v = pages::get_json::<mcontrol_api::VideoReport>("/api/video").await;
     let s = read_services().await;
-    let e = pages::get_json::<dcontroller_api::Readiness>("/api/readiness").await;
-    let a = pages::get_json::<dcontroller_api::Addresses>("/api/addresses").await;
-    let lost = pages::get_json::<dcontroller_api::losses::Losses>("/api/losses").await;
+    let e = pages::get_json::<mcontrol_api::Readiness>("/api/readiness").await;
+    let a = pages::get_json::<mcontrol_api::Addresses>("/api/addresses").await;
+    let lost = pages::get_json::<mcontrol_api::losses::Losses>("/api/losses").await;
     // All seven set in one go, each only when it changed: the schema is
     // drawn again once, not once per answer (its boxes are replaced on
     // every draw).
@@ -244,8 +240,8 @@ pub async fn fetch_links(m: MapCtl) {
 
 /// The rig services' state (#197), without the answers' ages: they move
 /// on every read, the state does not.
-async fn read_services() -> Result<Vec<dcontroller_api::service::Service>, String> {
-    pages::get_json::<Vec<dcontroller_api::service::Service>>("/api/services")
+async fn read_services() -> Result<Vec<mcontrol_api::service::Service>, String> {
+    pages::get_json::<Vec<mcontrol_api::service::Service>>("/api/services")
         .await
         .map(|mut all| {
             for x in &mut all {
@@ -265,7 +261,7 @@ pub fn load_video(m: MapCtl, from: i64, to: i64) {
             "/api/video/{}?from={from}&to={to}",
             String::from(js_sys::encode_uri_component(&id))
         );
-        let r = pages::get_json::<dcontroller_api::VideoHistory>(&url).await;
+        let r = pages::get_json::<mcontrol_api::VideoHistory>(&url).await;
         if m.video_sel.get_untracked().as_deref() == Some(id.as_str()) {
             m.video_hist.set(Some(r));
         }
@@ -275,7 +271,7 @@ pub fn load_video(m: MapCtl, from: i64, to: i64) {
 /// `g` with the rig's machines (#260): the parts at one address or joined
 /// by the operator stand in one box. From the video nodes' hosts, the
 /// services and the joins as the page last read them.
-fn with_machines(m: MapCtl, g: &map::Graph, d: &dcontroller_api::Devices) -> map::Graph {
+fn with_machines(m: MapCtl, g: &map::Graph, d: &mcontrol_api::Devices) -> map::Graph {
     m.video.with(|v| {
         m.services.with(|s| {
             m.places.with(|p| {
@@ -300,8 +296,8 @@ fn with_machines(m: MapCtl, g: &map::Graph, d: &dcontroller_api::Devices) -> map
 /// stands by (its own and its parts'), or it would stay where it is.
 pub(crate) async fn put_place(
     all: Memo<map::Graph>,
-    req: dcontroller_api::Place,
-) -> Result<dcontroller_api::Places, String> {
+    req: mcontrol_api::Place,
+) -> Result<mcontrol_api::Places, String> {
     // The page may be gone when a drop ends: then the names as they are.
     let names = if req.place.is_empty() {
         all.try_with_untracked(|g| map::placed_under(g, &req.device))
@@ -315,7 +311,7 @@ pub(crate) async fn put_place(
     });
     let mut last = Err("no box named".to_owned());
     for device in names {
-        last = Ok(send_place(&dcontroller_api::Place {
+        last = Ok(send_place(&mcontrol_api::Place {
             device,
             place: req.place.clone(),
             before: before.clone(),
@@ -334,7 +330,7 @@ async fn dropped(m: MapCtl, all: Memo<map::Graph>, d: crate::drag::Dropped) {
             place,
             before,
         } => {
-            let req = dcontroller_api::Place {
+            let req = mcontrol_api::Place {
                 device,
                 place,
                 before,
@@ -342,7 +338,7 @@ async fn dropped(m: MapCtl, all: Memo<map::Graph>, d: crate::drag::Dropped) {
             put_place(all, req).await
         }
         crate::drag::Dropped::Place { place, before } => {
-            send_place_order(&dcontroller_api::PlaceOrder { place, before }).await
+            send_place_order(&mcontrol_api::PlaceOrder { place, before }).await
         }
     };
     match stored {

@@ -18,9 +18,9 @@
 //! fails (the box's own, or the box's of the rig server) keeps the panels
 //! and the last good reports with its error above.
 
-use dcontroller_api::rigtest::{Holder, Kind, Reply, Report, Start, Step, Tests, WrongInput};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use mcontrol_api::rigtest::{Holder, Kind, Reply, Report, Start, Step, Tests, WrongInput};
 
 use crate::{changes, pages};
 

@@ -43,11 +43,11 @@ use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use dcontroller_api as api;
-use dcontroller_api::netcfg as napi;
 use dstack::info::client::{
     self as info_client, Addressing, Ask, InfoError, NetInterface, NetPort, PortMode, PortModes,
 };
+use mcontrol_api as api;
+use mcontrol_api::netcfg as napi;
 use tracing::{info, warn};
 
 use crate::change::Changes;

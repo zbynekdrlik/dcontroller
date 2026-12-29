@@ -16,13 +16,13 @@
 //! "Set ports…" (confirmed, naming the device and the other mode) sends
 //! `POST /api/ports`, and the same "Reboot" runs it.
 
-use dcontroller_api::NetPort;
-use dcontroller_api::netcfg::{
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use mcontrol_api::NetPort;
+use mcontrol_api::netcfg::{
     Addressing, LeaderReply, NetReply, PortMode, PortModes, PortsReply, Reboot, SetAddressing,
     SetPortMode, port_name,
 };
-use leptos::prelude::*;
-use leptos::task::spawn_local;
 
 use crate::{Ctl, fetch_devices};
 
@@ -251,7 +251,7 @@ impl NetCtl {
 
 /// A reply in words and whether it was taken. With no reply the server may
 /// have done it all the same: Changes says.
-fn said<T>(r: Result<dcontroller_api::SceneReply<T>, String>) -> (String, bool) {
+fn said<T>(r: Result<mcontrol_api::SceneReply<T>, String>) -> (String, bool) {
     match r {
         Ok(r) => (r.message, r.ok),
         Err(e) => (
@@ -349,7 +349,7 @@ pub fn SetLeader(device: String, clock: String, on: bool) -> impl IntoView {
         n.busy.set(true);
         let clock = clock.clone();
         spawn_local(async move {
-            let ask = dcontroller_api::netcfg::SetLeader {
+            let ask = mcontrol_api::netcfg::SetLeader {
                 device: device.clone(),
                 clock: clock.clone(),
                 on: to,
