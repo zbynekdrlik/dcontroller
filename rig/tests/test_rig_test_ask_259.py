@@ -234,7 +234,7 @@ def test_a_set_taken_between_the_look_and_the_start_is_waited_for_again(tmp_path
     assert len(s.systemd.lines) == 2
 
 
-@pytest.mark.parametrize("line", ["master-live: not taken: OSError: timed out", None])
+@pytest.mark.parametrize("line", ["master-live: not taken for this test: OSError: timed out", None])
 def test_a_set_that_was_not_given_for_another_reason_is_a_fault(tmp_path, token, line):
     locks = {"step": "locks", "ok": False, "lines": [line] if line else []}
     with Server(tmp_path) as s:

@@ -221,21 +221,24 @@ class RigRelease(rt.RigTest):
         names = self.facts["release"]["locks"]
         if not names:
             return
-        sets = live_lock.Sets(self.ports, self.url, self.address, names, rt.REPO, f"dcontroller rig-test {self.id}", self.dir / "lock-lease")
+        self.sets = live_lock.Sets(self.ports, self.url, self.address, names, rt.REPO,
+                                   f"release test {self.id}: its tones go through this set", f"dcontroller rig-test {self.id}",
+                                   self.dir / live_lock.KEPT)
         minutes = math.ceil(hold_s(len(self.boxes["cameras"]), self.youtube) / 60)
         try:
             with rt._shielded():  # a stop waits for the answer: without its lease nobody could give them back
-                until = sets.take(minutes, "release test of the rig: its tones go through this set")
-                self.sets = sets
+                until = self.sets.take(minutes)
         except live_lock.Held as exc:
             self.need(rt.Step("locks", False, [store.set_held_line(str(exc))]), error=True)
         except live_lock.NOT_READ as exc:
-            self.need(rt.Step("locks", False, [f"{', '.join(names)}: not taken: {_why(exc)}"]), error=True)
+            still = "" if self.sets.lease else self.sets.unanswered()
+            self.need(rt.Step("locks", False, [f"{', '.join(names)}: not taken for this test: {_why(exc)}"] + (
+                [f"held for it until {still} all the same: the answer that gives them back was lost"] if still else [])), error=True)
         self.add(rt.Step("locks", True, [f"{', '.join(names)} taken, held until {until}"]))
 
     def _sets_ours(self, step: str) -> None:
         """Somebody else's hand in a set breaks the sound for a moment: nothing is measured then, neither a pass nor a fault."""
-        if self.sets is None:
+        if self.sets is None or not self.sets.lease:
             return
         self.sets_at = self.ports.monotonic()
         while True:
@@ -454,7 +457,6 @@ class RigRelease(rt.RigTest):
             if not self.strih.expects(last["program"]):
                 raise cuts.Moved(last["program"])
         self._wait(cuts.TAIL_S, "cuts")
-        self._sets_ours("cuts")
         self._recorded()
         sent = [f"{rt.OBS_NAME}: {self.sent_said}"] if self.youtube else []
         self.add(rt.Step("cuts", True, [
@@ -485,6 +487,7 @@ class RigRelease(rt.RigTest):
             if stopped["path"] is None:
                 raise box.NoAnswer(stopped["said"])
             self.files["stream"] = stopped["path"]
+        self._sets_ours("cuts")  # the sound is judged to this recording's very end
         with self._step("cuts", STRIH):
             if gone := self._again(self.strih.stop_recording):
                 raise cuts.NotDone(gone)
@@ -573,7 +576,7 @@ class RigRelease(rt.RigTest):
         try:
             return True, [self._again(self.sets.give, 2)]
         except NOT_DONE as exc:
-            return True, [f"{', '.join(self.sets.names)}: not given back ({_why(exc)}), free by themselves in "
+            return True, [f"{', '.join(self.sets.names)}: not given back yet ({_why(exc)}), free by themselves in "
                           f"{max(0, math.ceil((self.sets.until - self.ports.time_ns() / 1e9) / 60))} min"]
 
     def _lit_off(self, what: str) -> str:
@@ -610,7 +613,7 @@ class RigRelease(rt.RigTest):
         if self.tones_since is not None:
             first.append(("the tones", lambda: self._back(
                 cam, self._tones_stopped, f"the tones may still sound, {self._tones_s()} s at most", 2)))
-        if self.sets is not None:  # nothing of this test sounds in them any more
+        if self.sets is not None and self.sets.lease:  # nothing of this test sounds in them any more
             first.append(("the sets", self._sets_back))
         if vs is not None and "crew" in vs.lit:
             last.append(("the crew's NDI output", lambda: self._back(
@@ -792,7 +795,11 @@ class RigRelease(rt.RigTest):
             report = super().run()
         finally:
             self.held.close()
-        if report["verdict"] == "pass" or decode.empty(self.dir):
+        if self.sets is not None and self.sets.lease:  # dcontroller was away at the clean-up
+            said = self._sets_back()[1]
+            next(s for s in report["steps"] if s["step"] == "clean-up")["lines"] += [f"at the end: {line}" for line in said]
+            self.keep()
+        if (report["verdict"] == "pass" and not (self.sets and self.sets.lease)) or decode.empty(self.dir):
             decode.forget(self.dir)
         else:
             report["evidence"] = str(self.dir)

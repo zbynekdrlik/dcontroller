@@ -208,6 +208,7 @@ class Sets:
 
     def __init__(self, ports):
         self.ports, self.told, self.down, self.lose_give = ports, [], False, False
+        self.sounding = []  # whether the tones were on at each give
         self.program, self.person, self.event_in = {}, {}, None  # by the lock's id; seconds until the next event
 
     def now(self):
@@ -237,6 +238,7 @@ class Sets:
             raise OSError("timed out")
         self.told.append((what, body))
         if what == "give":
+            self.sounding.append((self.ports.box / "run" / "rig-pilot-tones").exists())
             had = [k for k, v in self.program.items() if v["lease"] == body["lease"]]
             for k in had:
                 del self.program[k]

@@ -58,6 +58,7 @@ import rig_lease_state as rls  # noqa: E402
 import rig_lease_write as rlw  # noqa: E402
 import rig_serve_files as rsf  # noqa: E402
 import rig_test_store as store  # noqa: E402
+from release import decode, live_lock  # noqa: E402
 
 START_PATH = "/rig-test/start"
 LIST_PATH = "/rig-test.json"
@@ -196,6 +197,7 @@ class Routes:
             left = LEFT.get(store.kind_of(report), LEFT["test"])
             lines.append(f"its clean-up did not run or did not finish: {left}, and the lease stays held until its beat "
                          "is stale")
+            lines += self._sets_left(report)
         dead = dict(report, ended=store.utc(self.now()), verdict="error",
                     steps=steps + [{"step": "runner", "ok": False, "lines": lines}])
         try:
@@ -203,6 +205,16 @@ class Routes:
         except store.StoreError as exc:
             print(f"rig-test routes: {exc}", file=sys.stderr)
         return dead, False
+
+    def _sets_left(self, report: dict) -> list:
+        """The sets a killed release test still held (docs/work-locks.md) given back: nobody else has their lease."""
+        try:
+            facts = store.load_venues()[report["venue"]]
+            said = live_lock.give_left(decode.root() / str(report["id"]) / live_lock.KEPT, facts["readiness_url"],
+                                       facts["readiness_address"], f"dcontroller rig server for {report['id']}")
+        except (store.StoreError, KeyError, OSError) as exc:
+            said = f"whether it left a set held was not read: {type(exc).__name__}: {exc}"
+        return [said] if said else []
 
     def listing(self) -> dict:
         running, runs, listed = [], [], dict.fromkeys(store.KINDS, 0)

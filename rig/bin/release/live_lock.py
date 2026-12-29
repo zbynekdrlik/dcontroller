@@ -4,6 +4,7 @@ program does, reads them while it needs the sound, and gives them back. People c
 from __future__ import annotations
 
 import http.client
+import json
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ READ_S = 3    # one read; `rig_release` asks again until SILENT_S are over
 WRITE_S = 15  # a take whose answer is lost cannot be given back, so its answer is waited for
 EVERY_S = 5   # between two reads: the contract asks for 10 s at most
 SILENT_S = 10  # so long without an answer is a reason to stop
+KEPT = "lock-lease"  # the file in a run's folder that holds what gives its sets back, until they are
 NOT_READ = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError)
 
 
@@ -47,32 +49,52 @@ def in_the_way(answer, names: list) -> str:
     return "; ".join(filter(None, map(holder, named(answer, names))))
 
 
-class Sets:
-    """The locks NAMES of one venue for one run, through PORTS (rig_test.Ports). KEPT holds the lease until it is given back:
-    after a run that was killed they can be given back by hand."""
+def _not_begun(exc: OSError) -> bool:
+    """dcontroller did not do what it was asked, it only starts: nobody listened, or it said so (5xx)."""
+    return isinstance(exc, rig_http.Answered) and exc.code >= 500 or isinstance(getattr(exc, "reason", exc), ConnectionRefusedError)
 
-    def __init__(self, ports, url: str, address: str | None, names: list, who: str, client: str, kept: Path):
+
+class Sets:
+    """The locks NAMES of one venue for one run, through PORTS (rig_test.Ports). REASON is this run's alone. KEPT, a file, holds
+    the lease until it is given back, for a run that is killed (`give_left`)."""
+
+    def __init__(self, ports, url: str, address: str | None, names: list, who: str, reason: str, client: str, kept: Path):
         self.ports, self.url, self.address, self.names, self.who, self.client = ports, url, address, names, who, client
-        self.kept, self.lease, self.until = kept, "", 0
+        self.reason, self.kept, self.lease, self.until = reason, kept, "", 0
 
     def _tell(self, path: str, body: dict) -> dict:
         return self.ports.http_post(urllib.parse.urljoin(self.url, path), body, WRITE_S, self.client, self.address)
 
-    def take(self, minutes: int, reason: str) -> str:
-        """All of them or none -> until when; raises Held."""
-        try:
-            got = self._tell(TAKE, {"locks": self.names, "who": self.who, "reason": reason, "minutes": minutes})
-        except rig_http.Refusal as exc:
-            if exc.code == 409:
-                raise Held(exc.words) from exc
-            raise
-        self.lease, self.until = got["lease"], got["until"]
-        self.kept.write_text(self.lease + "\n", encoding="utf-8")
+    def _read(self) -> list:
+        return named(self.ports.http_json(urllib.parse.urljoin(self.url, READ), READ_S, self.address), self.names)
+
+    def take(self, minutes: int) -> str:
+        """All of them or none -> until when; raises Held, or one of NOT_READ (then `lease` says whether they are held)."""
+        until = self.ports.monotonic() + SILENT_S
+        while not self.lease:
+            try:
+                got = self._tell(TAKE, {"locks": self.names, "who": self.who, "reason": self.reason, "minutes": minutes})
+                self.lease, self.until = got["lease"], got["until"]
+            except OSError as exc:
+                if isinstance(exc, rig_http.Refusal) and exc.code == 409:
+                    raise Held(exc.words) from exc
+                if not _not_begun(exc) or self.ports.monotonic() >= until:
+                    raise
+                self.ports.sleep(1.0)
+        self.kept.write_text(json.dumps({"lease": self.lease, "until": self.until, "locks": self.names}) + "\n", encoding="utf-8")
         return _utc(self.until)
+
+    def unanswered(self) -> str:
+        """Until when a take whose answer never came holds one of them all the same, "" when it does not or does not say."""
+        try:
+            return next((_utc(of["until"]) for of in (lock["holder"] or {} for lock in self._read())
+                         if (of.get("who"), of.get("reason")) == (self.who, self.reason)), "")
+        except NOT_READ:
+            return ""
 
     def lost(self) -> str:
         """Who has one of them in this run's place, "" while all of them are this run's; raises one of NOT_READ."""
-        for lock in named(self.ports.http_json(urllib.parse.urljoin(self.url, READ), READ_S, self.address), self.names):
+        for lock in self._read():
             of = lock["holder"] or {}
             if (lock["state"], of.get("who"), of.get("until")) != ("program", self.who, self.until):
                 return holder(lock) or f"{lock['name']}: this test's hold is over"
@@ -80,5 +102,24 @@ class Sets:
 
     def give(self) -> str:
         given = self._tell(GIVE, {"lease": self.lease})["given"]
+        self.lease = ""
         self.kept.unlink(missing_ok=True)
         return f"{', '.join(self.names)} given back" if given else f"{', '.join(self.names)}: the hold was over already"
+
+
+def give_left(kept: Path, url: str, address: str | None, client: str) -> str:
+    """The sets that a killed run left held, given back by what it KEPT -> what to say, "" when it left none."""
+    try:
+        held = json.loads(kept.read_text(encoding="utf-8"))
+        names, until = ", ".join(held["locks"]), _utc(held["until"])
+        body = {"lease": held["lease"]}
+    except FileNotFoundError:
+        return ""
+    except NOT_READ as exc:
+        return f"what gives its sets back was not read from {kept}: {type(exc).__name__}"
+    try:
+        given = rig_http.post_json(urllib.parse.urljoin(url, GIVE), body, READ_S, client, address)["given"]
+        kept.unlink(missing_ok=True)
+    except NOT_READ as exc:
+        return f"{names} may be held until {until}: not given back ({type(exc).__name__}: {exc}); {kept} has the lease"
+    return f"{names} given back" if given else f"{names}: the hold was over already"

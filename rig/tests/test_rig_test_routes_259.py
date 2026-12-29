@@ -322,6 +322,32 @@ def test_a_release_test_runs_by_its_kind_and_a_dead_one_says_what_it_may_have_le
         assert "OBS may still stream to YouTube" in run["steps"][-1]["lines"][1]
 
 
+@pytest.mark.parametrize("answer, says", [({"given": True}, "master-live given back"), (OSError("timed out"), "master-live may be held until ")])
+def test_the_sets_a_killed_release_test_still_held_are_given_back_once(tmp_path, monkeypatch, answer, says):
+    """#437: their lease is in its folder alone, and the next test would wait for a hold of nobody."""
+    told = []
+
+    def post(url, body, timeout, client, address=None):
+        told.append((url, body, address))
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+    monkeypatch.setattr(rtr.live_lock.rig_http, "post_json", post)
+    with Server(tmp_path) as s:
+        run_id = s.request("POST", rtr.START_PATH, {"venue": "snv", "kind": "release"})[1]["id"]
+        kept = rtr.decode.root() / run_id / "lock-lease"
+        kept.parent.mkdir(parents=True)
+        kept.write_text(json.dumps({"lease": "l-7", "until": 1_798_300_000, "locks": ["master-live"]}))
+        report = store.read_report(store.report_path(s.report_dir, run_id))
+        store.write_report(s.report_dir, dict(report, steps=[{"step": x, "ok": True, "lines": []} for x in ("lease", "locks")]))
+        assert s.listing()["running"] and told == [], "one that runs keeps them"
+        s.systemd.running.clear()
+        [run] = s.listing()["runs"]
+        s.listing()
+    assert told == [("https://dcontroller.newlevel.media/api/locks/give", {"lease": "l-7"}, None)]
+    assert run["steps"][-1]["lines"][2].startswith(says) and kept.exists() is isinstance(answer, OSError)
+
+
 def test_a_release_test_that_only_decodes_leaves_the_venue_to_every_other_run(tmp_path):
     with Server(tmp_path) as s:
         run_id = s.request("POST", rtr.START_PATH, {"venue": "snv", "kind": "release"})[1]["id"]

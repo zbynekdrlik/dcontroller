@@ -3,13 +3,17 @@ them for 3 ms on 29.12.2026 and the test was red without a fault of any product.
 whose dcontroller gives and takes the locks by the contract."""
 from __future__ import annotations
 
+import json
 import os
 import signal
+import threading
+from http.server import HTTPServer
 
 import pytest
 
 from release_stands import STEPS, ReleasePorts, evidence, left, lines, release, rr
-from test_rig_release_259 import _in_the_cuts
+from test_program_audio_tones_1659 import hole, track
+from test_rig_release_259 import _Answers, _in_the_cuts
 from test_rig_test_259 import _lease_dir, _steps, rt
 
 TAKEN = ["Master Ableton is held by sound engineer: fohmixer tablet"]
@@ -18,6 +22,17 @@ TAKEN = ["Master Ableton is held by sound engineer: fohmixer tablet"]
 @pytest.fixture
 def ports(tmp_path, monkeypatch):
     return ReleasePorts(tmp_path, monkeypatch)
+
+
+class _Gives(_Answers):
+    """A dcontroller that takes sets back."""
+    got, given = [], True
+
+    def do_POST(self):  # noqa: N802
+        self.got.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({"given": self.given}).encode())
 
 
 def _order(ports):
@@ -39,6 +54,7 @@ def test_the_sets_are_this_tests_from_the_lease_until_the_tones_are_off(ports, t
     assert lines(report, "locks")[0].startswith("master-live taken, held until 2026-")
     assert "master-live given back" in lines(report, "clean-up")
     assert set(seen) == {"zbynekdrlik/dcontroller"} and len(seen) > 400
+    assert ports.sets.sounding == [False], "given back when the tones are off"
     order = _order(ports)
     assert order.index("take") < order.index("obs-burn") and order.index("give") < order.index("load-stop")
     assert left(ports) == {} and evidence() == set(), "nor is its lease left on this machine's disk"
@@ -52,7 +68,8 @@ def test_the_lease_of_the_sets_lies_on_the_disk_while_they_are_held(ports, tmp_p
         found.append(path.read_text())
     _in_the_cuts(ports, look)
     release(ports, tmp_path)
-    assert found == ["l-1\n"]
+    [held] = map(json.loads, found)
+    assert held["lease"] == "l-1" and held["locks"] == ["master-live"] and held["until"] > ports.sets.now()
 
 
 @pytest.mark.parametrize("whose", ["person", "program", "own", "event"])
@@ -76,7 +93,7 @@ def test_a_set_that_is_somebody_elses_costs_nobody_the_rig(ports, tmp_path, whos
 def test_a_dcontroller_that_does_not_answer_gives_no_set(ports, tmp_path):
     ports.sets.down = True
     rc, report = release(ports, tmp_path)
-    assert rc == 2 and lines(report, "locks") == ["master-live: not taken: OSError: timed out"]
+    assert rc == 2 and lines(report, "locks") == ["master-live: not taken for this test: OSError: timed out"]
     assert not rt.store.rig_was_held(report) and ports.vsw.told == [] and not _lease_dir().exists()
 
 
@@ -105,7 +122,7 @@ def test_a_set_taken_while_it_records_ends_the_test_as_not_measured(ports, tmp_p
     [line] = lines(report, "cuts")
     assert line.startswith(says) and line.endswith(": its sound may break, so it is not measured and the test ends")
     assert not rt.store.rig_was_held(report)
-    assert ports.sets.told[-1] == ("give", {"lease": "l-1"}) and not _lease_dir().exists()
+    assert ports.sets.told[-1] == ("give", {"lease": "l-1"}) and ports.sets.sounding == [False] and not _lease_dir().exists()
     ports.sets.program.clear()  # what the others have is theirs
     assert left(ports) == {}
 
@@ -119,15 +136,27 @@ def test_a_person_who_takes_the_set_waits_a_few_seconds_for_the_test_to_end(port
     assert 0 < off[0] - began[0] < 30, "the look every 5 s, and what lies over the picture and the tones off"
 
 
-def test_a_set_taken_in_the_last_seconds_of_the_recording_is_seen_too(ports, tmp_path):
+def test_a_set_taken_while_the_recording_is_being_stopped_makes_no_fault_of_the_sound(ports, tmp_path):
+    """The stream PC records until it is told to stop, seconds after the last window, and all of that is judged."""
+    ports.sound = [track(6.0, edit=hole(5.9, 144))] * 2
+
     def at(what):
-        if isinstance(what, float) and sum(w == "program" for w, _ in ports.vsw.told) == 9 and not ports.sets.person:
-            at.since = getattr(at, "since", ports.clock)
-            if ports.clock - at.since >= rr.cuts.SEGMENT_S + rr.cuts.TAIL_S - 1:
-                ports.sets.press()
+        if f"{rr.STREAM_OBS} stop" in str(what):
+            ports.sets.press()
     ports.at = at
     rc, report = release(ports, tmp_path)
     assert ports.sets.person and rc == 2 and _steps(report)[-3] == ("cuts", False)
+
+
+def test_a_set_taken_while_the_load_starts_is_seen_before_the_tones(ports, tmp_path):
+    """The load's start is one command of minutes: nothing is read meanwhile."""
+    def at(what):
+        if "rig-test-load.sh start" in str(what):
+            ports.sets.press()
+    ports.at = at
+    rc, report = release(ports, tmp_path)
+    assert ports.sets.person and rc == 2 and ("tones", False) in _steps(report) and "cuts" not in dict(_steps(report))
+    assert (ports.box / "run" / "rig-pilot-tones.csv").read_text().count("on,") == 0, "the tones never sounded"
 
 
 @pytest.mark.parametrize("silent_s, ok", [(8, True), (14, False)])
@@ -151,8 +180,101 @@ def test_a_set_that_cannot_be_given_back_is_said_and_fails_nothing(ports, tmp_pa
     ports.sets.lose_give = True
     rc, report = release(ports, tmp_path)
     assert rc == 0
-    [line] = [ln for ln in lines(report, "clean-up") if ln.startswith("master-live")]
-    assert line.startswith("master-live: not given back (OSError: timed out), free by themselves in ") and line.endswith(" min")
+    first, last = [ln for ln in lines(report, "clean-up") if "master-live" in ln]
+    assert first.startswith("master-live: not given back yet (OSError: timed out), free by themselves in ") and first.endswith(" min")
+    assert last.startswith("at the end: master-live: not given back yet")
+    assert "pp-test-1/lock-lease" in evidence() and report["evidence"].endswith("pp-test-1"), "what gives them back is not lost"
+
+
+def test_a_dcontroller_that_was_away_at_the_clean_up_gets_the_sets_back_after_the_decoding(ports, tmp_path):
+    ports.sets.lose_give = True
+
+    def at(what):
+        if "recording-verdict" in str(what):
+            ports.sets.lose_give = False
+    ports.at = at
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and lines(report, "clean-up")[-1] == "at the end: master-live given back"
+    assert left(ports) == {} and evidence() == set()
+
+
+def test_a_dcontroller_that_only_starts_is_asked_again_for_the_sets(ports, tmp_path):
+    post, asked = ports.sets.post, []
+
+    def starts(what, body):
+        asked.append(what)
+        if len(asked) == 1:
+            raise rt.rig_http.Answered(500, "just started, the production is not read yet")
+        if len(asked) == 2:
+            raise rt.rig_http.urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+        return post(what, body)
+    ports.sets.post = starts
+    rc, _ = release(ports, tmp_path)
+    assert rc == 0 and asked == ["take", "take", "take", "give"]
+
+
+@pytest.mark.parametrize("error, times", [
+    (lambda: rt.rig_http.Answered(500, "not taken: disk I/O error"), 11), (lambda: rt.rig_http.Refusal(400, "who: no program"), 1),
+    (lambda: OSError("timed out"), 1), (lambda: ValueError("no JSON"), 1)])
+def test_a_take_that_fails_is_no_held_set_and_only_a_start_is_waited_for(ports, tmp_path, error, times):
+    asked = []
+
+    def fails(what, body):
+        asked.append(what)
+        raise error()
+    ports.sets.post = fails
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and asked == ["take"] * times and not rt.store.rig_was_held(report)
+    assert _steps(report)[-2:] == [("locks", False), ("clean-up", True)] and evidence() == set()
+
+
+def test_a_take_whose_answer_is_lost_says_until_when_the_set_is_held(ports, tmp_path):
+    post = ports.sets.post
+
+    def lost(what, body):
+        post(what, body)
+        raise OSError("timed out")
+    ports.sets.post = lost
+    rc, report = release(ports, tmp_path)
+    [why, still] = lines(report, "locks")
+    assert rc == 2 and why == "master-live: not taken for this test: OSError: timed out"
+    assert still.startswith("held for it until 2026-") and still.endswith("all the same: the answer that gives them back was lost")
+
+
+def test_a_disk_that_does_not_take_the_lease_gives_the_set_back(ports, tmp_path, monkeypatch):
+    write = rr.live_lock.Path.write_text
+
+    def full(path, *args, **kw):
+        if path.name == "lock-lease":
+            raise OSError(28, "No space left on device")
+        return write(path, *args, **kw)
+    monkeypatch.setattr(rr.live_lock.Path, "write_text", full)
+    rc, report = release(ports, tmp_path)
+    assert rc == 2 and "No space left on device" in lines(report, "locks")[0]
+    assert "master-live given back" in lines(report, "clean-up") and left(ports) == {}
+
+
+def test_the_sets_of_a_killed_run_are_given_back_by_what_it_kept(tmp_path):
+    server = HTTPServer(("127.0.0.1", 0), _Gives)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    kept, url = tmp_path / "lock-lease", f"http://127.0.0.1:{server.server_port}/api/readiness"
+    left_by = {"lease": "l-9", "until": 1_798_300_000, "locks": ["master-live"]}
+    try:
+        assert rr.live_lock.give_left(kept, url, None, "a test") == "", "it left none"
+        for given, says in ((True, "master-live given back"), (False, "master-live: the hold was over already")):
+            _Gives.given = given
+            kept.write_text(json.dumps(left_by))
+            assert rr.live_lock.give_left(kept, url, None, "a test") == says and not kept.exists()
+        assert _Gives.got == [("/api/locks/give", {"lease": "l-9"})] * 2
+    finally:
+        server.shutdown()
+        server.server_close()
+    kept.write_text(json.dumps(left_by))
+    said = rr.live_lock.give_left(kept, url, None, "a test")
+    assert said.startswith("master-live may be held until 2026-12-26T") and str(kept) in said and kept.exists()
+    for broken in ("", "l-9\n", "[]", '{"lease": "l-9"}'):
+        kept.write_text(broken)
+        assert rr.live_lock.give_left(kept, url, None, "a test").startswith("what gives its sets back was not read from ")
 
 
 def test_a_stop_while_the_sets_are_asked_for_gives_them_back(ports, tmp_path):

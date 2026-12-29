@@ -47,12 +47,16 @@ def get_json(url: str, timeout: float, address: str | None = None):
         return json.loads(r.read(MAX_ANSWER))
 
 
-class Refusal(OSError):
-    """The box refused the command (4xx): it will not be done. A 5xx says nothing of that: it may still be."""
+class Answered(OSError):
+    """The box answered the command with an error, in its own words."""
 
     def __init__(self, code: int, words: str):
         super().__init__(f"HTTP {code}: {words}")
         self.code, self.words = code, words
+
+
+class Refusal(Answered):
+    """The box refused the command (4xx): it will not be done. A 5xx says nothing of that: it may still be."""
 
 
 class _To(urllib.request.HTTPSHandler):
@@ -78,12 +82,11 @@ def post_json(url: str, body: dict, timeout: float, client: str, address: str | 
         with exc:
             said = exc.read(4096).decode("utf-8", "replace")
         try:
-            said = json.loads(said)
-            said = said["why"] if "why" in said else said["error"]["message"]
+            got = json.loads(said)
+            said = got["why"] if "why" in got else got["error"]["message"]
         except (ValueError, KeyError, TypeError):
             pass  # airuleset:script-ok no words of its own: its answer as it is
-        said = str(said).strip()[:200]
-        raise (Refusal(exc.code, said) if exc.code < 500 else OSError(f"HTTP {exc.code}: {said}")) from exc
+        raise (Refusal if exc.code < 500 else Answered)(exc.code, str(said).strip()[:200]) from exc
 
 
 def event_live(read) -> tuple:

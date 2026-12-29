@@ -741,7 +741,8 @@ def test_a_command_over_http_says_who_sent_it_and_a_refusal_comes_in_the_boxs_wo
         assert ports.http_post(url, {"source": "cam2", "answer": [200, '{"ok": true}']}, 5, "a test") == {"ok": True}
         assert _Answers.got == [("/api/v1/program", "a test", "application/json", {"source": "cam2"})]
         for answer, words in (('{"ok": false, "error": {"message": "no source cam9"}}', "HTTP 404: no source cam9"),
-                              ("not found", "HTTP 404: not found"), ("[]", r"HTTP 404: \[\]")):
+                              ("not found", "HTTP 404: not found"), ("[]", r"HTTP 404: \[\]"), ("null", "HTTP 404: null"),
+                              ('{"ok": false, "reason": "x"}', 'HTTP 404: {"ok": false, "reason": "x"}')):
             with pytest.raises(OSError, match=words):
                 ports.http_post(url, {"answer": [404, answer]}, 5, "a test")
     finally:
