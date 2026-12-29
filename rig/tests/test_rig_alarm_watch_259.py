@@ -142,7 +142,7 @@ class Rig:
                 v[own] = {k: t - seconds for k, t in v.get(own, {}).items()}
             for w in v.get("quiet", []):
                 w["seen"] -= seconds
-                if w["start"] != w["hold"]:  # a time of the watch's own: after a service
+                if v.get("service") and w["start"] == v["service"] + 1:  # a time of the watch's own: after a service
                     w["start"] -= seconds
             if v.get("service"):
                 v["service"] -= seconds
@@ -751,10 +751,11 @@ def borrowed(ago=600, run="bucket-test-1", **keys):
 
 @pytest.fixture
 def idle(known):
-    """No production ran at the last look; now one does."""
+    """No production ran for two hours; now one does."""
     for venue in ("pp", "snv"):
         known.serve(venue, production="off")
     assert quiet(known.look(), known)
+    known.later(7200)
     for venue in ("pp", "snv"):
         known.serve(venue, production="on")
     return known

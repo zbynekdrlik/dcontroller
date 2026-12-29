@@ -23,7 +23,7 @@ A test broadcast of any project is the same (#432): what begins while somebody h
 runs there. A service is an event of the venue's plan, and its production for as long as it goes on after the planned
 end; what began in one is never a test's, however old the hold is. A tester gives the PC back at once and the production
 goes off a minute later, so a hold counts for TAIL_S after it was last seen. A plan that does not read stands as it was
-last read for PLAN_S, no longer than to its next event; after that nothing is held back.
+last read for PLAN_S, no longer than to its next event; after that nothing is held back until it reads again.
 """
 from __future__ import annotations
 
@@ -109,10 +109,11 @@ class Venue:
     well: dict = field(default_factory=dict)    # {own key: since when it is good again}, before that is its end
     records: list = field(default_factory=list)
     plan: dict = field(default_factory=dict)    # {"at", "runs", "next"}: its plan of events as it was last read
-    serving: bool = False                       # a service runs: an event of the plan, or its production still does
+    # A service runs: an event of the plan, or its production still does. A production the first look finds may be one
+    serving: bool = True
     service: int | None = None                  # the last look in one
-    # The holds whose alarms are kept back: {"hold": its start, "ours": a trial of ours, "start": what began before it is not
-    # its, "seen": the last look that saw it}
+    # The holds whose alarms are kept back: {"run": whose, "ours": a trial of ours, "start": what began before it is not its,
+    # "seen": the last look that saw it}
     quiet: list = field(default_factory=list)
 
 
@@ -138,11 +139,12 @@ def restore(raw) -> Venue:
     def known(kind, d: dict) -> dict:  # another version's state may have more
         return {f.name: d[f.name] for f in fields(kind) if f.name in d}
 
-    v = Venue(**dict(known(Venue, raw), cursor=cursor_of(raw["cursor"]), records=[Record(**known(Record, r)) for r in raw["records"]]))
+    more = {"cursor": cursor_of(raw["cursor"]), "records": [Record(**known(Record, r)) for r in raw["records"]]}
+    v = Venue(**{"serving": False, **known(Venue, raw), **more})
     fine = (_is(v.since, int) and _is(v.production, str, None) and _is(v.blind, bool) and _is(v.wrong, dict)
             and _is(v.serving, bool) and _is(v.service, int, None)
             and (v.plan == {} or (_is(v.plan["at"], int) and _is(v.plan["runs"], bool) and _is(v.plan["next"], int, None)))
-            and all(_is(w["ours"], bool) and all(_is(w[k], int) for k in ("hold", "start", "seen")) for w in v.quiet)
+            and all(_is(w["run"], str) and _is(w["ours"], bool) and _is(w["start"], int) and _is(w["seen"], int) for w in v.quiet)
             and _is(v.well, dict) and all(_is(t, int) for t in [*v.wrong.values(), *v.well.values()])
             and all(all(_is(x, str) for x in (r.source, r.key, r.words, r.last, r.project, r.reason))
                     and all(_is(x, int, None) for x in (r.start, r.end, r.gone, r.paged_at))
@@ -294,7 +296,7 @@ def _meter(v: Venue, e: dict) -> None:
 # --- our own trial of the alarms, and a test on a leased stream PC -------------------------------------------
 
 def holds(doc, atoms) -> list:
-    """[(since when, whether it is a trial of ours)] of the living holders in DOC, the lease's answer, that count at the venue
+    """[(its run, whether it is a trial of ours, since when)] of the living holders in DOC, the lease's answer, that count at the venue
     with ATOMS: a trial of ours on any of its machines, anybody else on its stream PC. ValueError when DOC is no such
     answer."""
     if not isinstance(doc, dict) or not isinstance(doc.get("holders"), list):
@@ -307,14 +309,15 @@ def holds(doc, atoms) -> list:
         ours = h.get("job") == TRIAL and common.project_of(h) == US
         at = [a for a in atoms if ours or a.startswith(STREAM)]
         if h.get("resources") is None or set(h["resources"]) & set(at):
-            out.append((int(since.timestamp()), ours))
+            out.append((f"{h.get('repo')}#{h.get('run_id')}", ours, int(since.timestamp())))
     return out
 
 
 def planned(v: Venue, doc, now: int) -> None:
     """Take in the plan, GET /api/events; ValueError when DOC is no such answer."""
     after = doc.get("next") if isinstance(doc, dict) else None
-    if not isinstance(doc, dict) or "running" not in doc or not (after is None or _is(after.get("start"), int)):
+    if (not isinstance(doc, dict) or "running" not in doc
+            or not (after is None or (isinstance(after, dict) and _is(after.get("start"), int)))):
         raise ValueError("no plan of events")
     # An entry the box could not read may be the event that runs now.
     v.plan = {"at": now, "runs": doc["running"] is not None or bool(doc.get("unread")), "next": after and after["start"]}
@@ -323,10 +326,14 @@ def planned(v: Venue, doc, now: int) -> None:
 def serves(v: Venue, now: int) -> None:
     """Whether a service runs at V, once its production and its plan are taken in."""
     p = v.plan
-    event = not p or p["runs"] or now - p["at"] >= PLAN_S or (p["next"] is not None and now >= p["next"])
+    event = bool(p) and (p["runs"] or (p["next"] is not None and now >= p["next"]))
     v.serving = event or (v.serving and v.production == "on")
     if v.serving:
         v.service = now
+
+
+def _plan_known(v: Venue, now: int) -> bool:
+    return bool(v.plan) and now - v.plan["at"] < PLAN_S
 
 
 def keep(v: Venue, held: list, heard: bool, now: int) -> tuple:
@@ -335,20 +342,22 @@ def keep(v: Venue, held: list, heard: bool, now: int) -> tuple:
     one), for the journal."""
     if v.serving:
         v.quiet, held = [w for w in v.quiet if w["ours"]], [h for h in held if h[1]]
-    def lives(w: dict) -> bool:
-        return (w["hold"], w["ours"]) in held or (not w["ours"] and now - w["seen"] < TAIL_S)
+    here = {h[:2] for h in held}
 
-    for hold, ours in held:
-        w = next((w for w in v.quiet if (w["hold"], w["ours"]) == (hold, ours)), None)
+    def lives(w: dict) -> bool:
+        return (w["run"], w["ours"]) in here or (not w["ours"] and now - w["seen"] < TAIL_S)
+
+    for run, ours, since in held:
+        w = next((w for w in v.quiet if (w["run"], w["ours"]) == (run, ours)), None)
         if w is None:
-            start = hold if ours or v.service is None else max(hold, v.service + 1)
-            v.quiet.append(w := {"hold": hold, "ours": ours, "start": start, "seen": now})
+            start = since if ours or v.service is None else max(since, v.service + 1)
+            v.quiet.append(w := {"run": run, "ours": ours, "start": start, "seen": now})
         w["seen"] = now
     kept, trial = [], False
     for r in v.records:
         if r.source != "box" or r.to is not None or r.done:
             continue
-        its = [w for w in v.quiet if w["start"] <= r.start <= w["seen"] + (LOOKS_S if w["ours"] else TAIL_S)]
+        its = [w for w in v.quiet if (w["ours"] or _plan_known(v, now)) and w["start"] <= r.start <= w["seen"] + (LOOKS_S if w["ours"] else TAIL_S)]
         if r.end is None:
             its = [w for w in its if lives(w)]
             r.trial = bool(its)

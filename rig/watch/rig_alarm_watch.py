@@ -13,8 +13,8 @@ The state is written before the first send and after each one taken: a look kill
 never swallows it.
 
 What dcontroller's own trial of the alarms makes, or a test on a stream PC that somebody holds while no service runs, is
-told to nobody (decision.keep, from the rig lease and `/api/events`). In a lease that does not read no new hold counts; that
-it does not read is the lease watch's to say.
+told to nobody (decision.keep, from the rig lease and `/api/events`). In a lease that does not read no hold is seen; that it
+does not read is the lease watch's to say.
 
 The owner's phone (decision.PAGES, `airuleset.py notify --dedup-key page:...`) is off until RIG_ALARM_WATCH_PAGES names
 the kinds that may page.
@@ -172,7 +172,7 @@ class Look:
             doc, table = common.read_lease(), rlr.load_table()
             held = {name: decision.holds(doc, rlr.resolve([box.lease], table)) for name, box in self.rig.items()}
         except NOT_READ as exc:
-            print(f"the rig lease was not read, no new hold counts: {type(exc).__name__}: {exc}", flush=True)
+            print(f"the rig lease was not read, no hold is seen: {type(exc).__name__}: {exc}", flush=True)
             held = {}
         for name, v in self.venues.items():
             decision.serves(v, self.now)
@@ -217,6 +217,8 @@ class Look:
 
     def page(self, on: list) -> None:
         for name, v in self.venues.items():
+            if name not in self.heard:  # a rig switched off with an alarm open: nobody knows whether it lasts
+                continue
             now = common.clock()
             for page, lasting in decision.pages_due(v, on, now):
                 if time.monotonic() >= self.until:
