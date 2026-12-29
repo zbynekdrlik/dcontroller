@@ -294,6 +294,27 @@ fn a_trouble_of_obs_ends_no_production_nobody_else_can_tell() {
     assert_eq!(v.answer().production, Some(api::Production::On));
 }
 
+// The third review: a server started while OBS was closed by hand, or an OBS
+// closed after restreamer had lost it, left no word at all.
+#[test]
+fn a_check_long_after_obs_was_closed_by_hand_is_no_production() {
+    let db = Arc::new(Store::memory().unwrap());
+    for before in [CLOSED, RUNS] {
+        let mut v = Venue::planned(&db);
+        (v.production, v.obs) = (Some(false), before);
+        v.looks(130);
+        v.obs = CLOSED;
+        v.looks(10);
+        v.production = Some(true);
+        v.looks(300);
+        assert_eq!(
+            v.answer().production,
+            Some(api::Production::Off),
+            "{before:?}"
+        );
+    }
+}
+
 #[test]
 fn a_production_obs_died_in_goes_on_after_a_restart_of_the_server() {
     let db = Arc::new(Store::memory().unwrap());
