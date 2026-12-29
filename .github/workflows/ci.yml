@@ -241,6 +241,13 @@ jobs:
           lease=$(curl -fsS -H "$json" -d '{"locks":["ci"],"who":"ci/ci","reason":"ci","minutes":5}' "$url/api/locks/take" | jq -r .lease)
           if sudo "$rel/install.sh" 2> "$dir/held"; then echo "installed over a program's lock"; exit 1; fi
           grep -q 'ci/ci' "$dir/held"
+          # Also when the config has a key already that only the new release
+          # knows, so that the installed program refuses it (Poprad, 1.20.2).
+          sudo mv /opt/mcontrol/mcontrol "$dir/installed"
+          printf '#!/bin/sh\nexit 1\n' | sudo tee /opt/mcontrol/mcontrol >/dev/null && sudo chmod +x /opt/mcontrol/mcontrol
+          if sudo "$rel/install.sh" 2> "$dir/held"; then echo "installed over a lock with a config for the new release"; exit 1; fi
+          grep -q 'ci/ci' "$dir/held"
+          sudo mv -f "$dir/installed" /opt/mcontrol/mcontrol
           test "$(systemctl show -p MainPID --value mcontrol)" = "$pid"
           test "$(curl -fsS -H "$json" -d "{\"lease\":\"$lease\"}" "$url/api/locks/give" | jq .given)" = true
           cfg_sum=$(sudo sha256sum /etc/mcontrol/config.toml)
