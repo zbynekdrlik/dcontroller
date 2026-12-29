@@ -169,6 +169,22 @@ def test_a_service_on_streamer_is_seen_beside_an_idle_obs(streamer, obs, scripts
     found = rt.obs_outputs.parse(r.stdout)
     assert r.returncode == 1 and (found["app"], found["before"]) == ("streamer", BOTH)
     assert rlc.main(["--venue", "pp", "--minutes", "0.1", "--drive"]) == 2 and obs.asked() == []
+    # the check reads that one too
+    assert json.loads(_script(scripts, rt.OBS_INPUTS).stdout)["stream"]["app"] == "streamer"
+    assert rlc._side(PC, "stream")["app"] == "streamer"
+
+
+def test_a_streamer_that_does_not_answer_in_time_is_not_no_streamer(streamer, obs, scripts, here, monkeypatch):
+    """It may be broadcasting beside an idle OBS."""
+    stand = streamer(program="pro", preview="post", **ON)
+    obs.say("yes")
+    stand.slow_s = 7
+    r = _script(scripts, OBS_OUTPUTS)
+    assert r.returncode == 2 and "timed out" in r.stderr and r.stdout == ""
+    monkeypatch.setattr(rt.streamer, "ANSWER_S", 0.2)
+    with pytest.raises(OSError):
+        rlc.found_on(PC)
+    assert "app" not in rlc._side(PC, "stream"), "judged by its OBS, which the check's OBS step says was not read"
 
 
 def test_the_clean_up_stops_only_the_program_the_test_drove(streamer, obs, scripts):
@@ -348,6 +364,8 @@ def test_pictures_that_come_too_late_are_a_fault(grade):
     stand.inputs["picture"]["surplus"] = 0
     stand.grows = {"picture": {"received": 200, "dropped": 5, "surplus": 5}, "sound": {"packets": 100}}
     assert main()[1] == []
+    stand.grows = {"picture": {"received": 200, "dropped": 7, "surplus": 5}, "sound": {"packets": 100}}
+    assert main()[1] == ["JXS PGM src: 2 pictures too late"]
 
 
 def test_an_outage_that_lasts_at_the_end_is_a_fault_before_it_is_counted(grade):
@@ -424,6 +442,24 @@ def test_the_rig_tests_report_names_streamer_from_the_load_to_the_clean_up(strea
         [cmd] = [c[1] for c in ports.calls if c[0] == kind]
         assert cmd[cmd.index("--of") + 1] == "streamer", kind
     assert ["--of" in c[1] for c in ports.calls if c[0] == "obs"] == [False, False, True], "asked anew before each start"
+
+
+def test_the_scene_goes_back_in_the_program_it_was_taken_in(streamer, obs, tmp_path):
+    """The release test reads the stream PC again after the scene was taken: a broadcast begun on the other program since
+    ends the test, and is no reason to put that one's picture back."""
+    stand = streamer(program="post", preview="pre")
+    obs.say("yes")
+    ports = FakePorts(tmp_path, obs_pre="real")
+    _with_obs(ports.tmp)
+    run = rt.RigTest(ports, "pp-test-1", "pp", 10, rt.store.load_venues()["pp"], str(tmp_path / "r.json"))
+    run.scripts, run.boxes, run.work = ports.tmp / "mediabox-helpers" / "scripts", {"dev_scene": "clip", "stream": PC}, str(tmp_path)
+    assert run._stream_pc_free("set-up") == (None, []) and run.stream_app == "obs"
+    run._take_scene("set-up")
+    stand.state.update(ON, program="test", preview="post")
+    step, _ = run._stream_pc_free("load")
+    assert step.lines[0].startswith(f"{NAME}: the stream and the recording are already on: ")
+    run._restore_scene()
+    assert [c[1][c[1].index("--of") + 1] for c in ports.calls if c[0].startswith("scene-")] == ["obs", "obs"]
 
 
 def test_a_service_on_streamer_starts_no_load(streamer, tmp_path):

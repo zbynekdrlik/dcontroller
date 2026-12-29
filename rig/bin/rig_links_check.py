@@ -98,6 +98,8 @@ def _link(label, a, b, minutes, program, fails, notes):
     fails += _signal(label, b)
     for key, what in LATE:
         d = _delta(a, b, key)
+        if key == "dropped" and d:  # more than the program takes: none of those missed its slot
+            d -= _delta(a, b, "surplus") or 0
         if d is None and key in b:
             fails.append(f"{label}: {key} not published")
         elif d:
@@ -266,8 +268,7 @@ def venue(name):
 
 
 def _get(url, quiet=False):
-    """QUIET: a program that may not be there (vswitcher or streamer beside an OBS): asked shortly, its silence is not
-    said."""
+    """QUIET: a program that may not be there (vswitcher beside an OBS): asked shortly, its silence is not said."""
     try:
         with urllib.request.urlopen(url, timeout=3 if quiet else 10) as r:
             answer = json.loads(r.read())
@@ -308,14 +309,16 @@ def _instead(host, side, app):
     itself says so."""
     if side == "strih":
         return vswitcher, vswitcher.cutting(_get, host)
-    if app:
-        return streamer, (streamer.on(_get, host) or {}) if app == streamer.APP else None
-    status = streamer.on(_get, host)
-    try:
-        return streamer, None if status and _obs_runs(host) else status
-    except Exception as e:  # noqa: BLE001 - said, and judged by its OBS
-        print(f"  could not read whether OBS runs beside streamer on {host}: {e}", file=sys.stderr)
+    if app == "obs":
         return streamer, None
+    try:
+        status = streamer.on(host)
+        if app == streamer.APP:
+            return streamer, status or {}
+        return streamer, status if status and found_on(host)[0] == streamer.APP else None
+    except Exception as e:  # noqa: BLE001 - said, and judged by the program it began with, else by its OBS
+        print(f"  could not read which program has {host}: {type(e).__name__}: {e}", file=sys.stderr)
+        return streamer, {} if app else None
 
 
 def _side(host, side, app=None):
@@ -382,7 +385,7 @@ def _obs_runs(host):
 def on_stream(host):
     """Which program has the stream PC HOST, "obs" or "streamer" (dcontroller#434): beside an OBS that runs, streamer is
     only tried."""
-    return streamer.APP if streamer.on(_get, host) and not _obs_runs(host) else "obs"
+    return streamer.APP if streamer.on(host) and not _obs_runs(host) else "obs"
 
 
 def stream(host, app=None):
@@ -396,7 +399,7 @@ def found_on(host):
     programs running the one that has an output on, for that may be a service."""
     app = on_stream(host)
     load = stream(host, app).load()
-    if app == "obs" and not any(load.values()) and streamer.on(_get, host):
+    if app == "obs" and not any(load.values()) and streamer.on(host):
         beside = streamer.Streamer(host).load()
         if any(beside.values()):
             return streamer.APP, beside

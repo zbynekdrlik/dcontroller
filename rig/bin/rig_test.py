@@ -757,8 +757,8 @@ class RigTest:
         # interrupted, timed out or killed, or a stop of its `finally` failed); False once it ended by itself with
         # every stop done, then an output on is somebody else's and the clean-up only reads
         self.obs_was_off, self.grade_refused, self.grade_left_on = False, False, True
-        # the stream PC's program by the newest read of its outputs before something is started there: the test drives
-        # and stops that one alone, whatever takes the PC over since
+        # the stream PC's program by the newest read of its outputs before its scene was taken: the test drives and
+        # stops that one alone, whatever takes the PC over since
         self.stream_app = "obs"
         self.scene_state = ""  # obs_scene.py's file, named before its take runs: what was on program before the test
         self.scene_left = []   # what the take said when it changed nothing (no file): the clean-up says it
@@ -1004,23 +1004,26 @@ class RigTest:
     NO_ANSWER = f"no answer in {OBS_TIMEOUT_S} s"
 
     def _outputs_on(self) -> tuple:
-        """-> (the stream PC's outputs that are on, []), or (None = OBS not read, why in lines)."""
+        """-> (the stream PC's outputs that are on, [], the program they were read of), or (None = not read, why in lines,
+        the program)."""
         try:
             r = self._obs_run(None, abort=self.abort)
         except subprocess.TimeoutExpired:
-            return None, [self.NO_ANSWER]
+            return None, [self.NO_ANSWER], self.obs_name
         found = obs_outputs.parse(r.out) if r.rc in (0, 1) else None
         if found is None or found["after"] is None:
-            return None, [f"rc {r.rc}"] + _tail(r.out + r.err)
-        self.stream_app = found.get("app", "obs")
-        return _on(found["before"]), []
+            return None, [f"rc {r.rc}"] + _tail(r.out + r.err), self.obs_name
+        app = found.get("app", "obs")
+        if not self.scene_state:
+            self.stream_app = app
+        return _on(found["before"]), [], streamer.called(app)
 
     def _stream_pc_busy(self) -> list:
         """Everything that says the stream PC may serve an event, in words: an output of its OBS on, an event live, any
         of it not read. [] = free."""
-        on, why = self._outputs_on()
-        busy = [f"{self.obs_name}: not read ({' / '.join(why[:1] + why[-1:] if len(why) > 1 else why)})"] if on is None else \
-            [f"{self.obs_name}: {obs_scene.are_on(on)}"] if on else []
+        on, why, who = self._outputs_on()
+        busy = [f"{who}: not read ({' / '.join(why[:1] + why[-1:] if len(why) > 1 else why)})"] if on is None else \
+            [f"{who}: {obs_scene.are_on(on)}"] if on else []
         return busy + rig_http.event_busy(*self._event_live())
 
     def _stream_pc_free(self, step: str, what: str = "") -> tuple:
@@ -1032,13 +1035,13 @@ class RigTest:
         the program's sound."""
         what = what or step
         no = f"the {what} did not start"
-        on, unread = self._outputs_on()
+        on, unread, who = self._outputs_on()
         if on is None:
             said = f"did not answer before the {what} in {OBS_TIMEOUT_S} s" if unread == [self.NO_ANSWER] else \
                 f"could not be read before the {what} ({unread[0]})"
-            return Step(step, False, [f"{self.obs_name} {said}: {no}"] + unread[1:]), []
+            return Step(step, False, [f"{who} {said}: {no}"] + unread[1:]), []
         if on:
-            return Step(step, False, [f"{self.obs_name}: {' and '.join(on)} {'is' if len(on) == 1 else 'are'} already on: "
+            return Step(step, False, [f"{who}: {' and '.join(on)} {'is' if len(on) == 1 else 'are'} already on: "
                                       f"{no} and nothing is stopped (an event may be live)"]), []
         live, why = self._event_live()
         if live is True:

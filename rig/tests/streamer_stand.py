@@ -7,6 +7,7 @@ import copy
 import http.server
 import json
 import threading
+import time
 
 ON = {"broadcast": {"on": True, "state": "live"}, "recording": {"on": True, "state": "writing"}}
 OFF = {"on": False, "state": "off"}
@@ -63,6 +64,7 @@ class Stand:
         self.on = state
         self.inputs, self.grows = copy.deepcopy(INPUTS), {}  # GROWS: what each read of the counts adds {part: {field: n}}
         self.starts = {"broadcast": "live", "recording": "writing"}  # what an output is once it was asked for
+        self.slow_s = 0  # how long its status takes
         self.breaks = None  # a command it answers with this 5xx, though it does it
         self.asked, self.clients, self.during = [], set(), lambda name: None
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -98,6 +100,7 @@ class Stand:
 
     def _get(self, path: str):
         if path == "/api/status":
+            time.sleep(self.slow_s)
             return {"app": "streamer", "version": "0.3.0", "run_id": "r1", "contract": 2, "state": self.on}
         if path == "/api/v1/state":
             return self.state

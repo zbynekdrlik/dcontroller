@@ -13,9 +13,10 @@ GET is the caller's `get(url, quiet)` -> a JSON object or list, {} for no answer
 from __future__ import annotations
 
 import os
+import urllib.error
 
 import rig_http
-from vswitcher import SOUND, _kept, says_on
+from vswitcher import SOUND, _kept
 
 APP = "streamer"
 PORT = 8785
@@ -38,10 +39,21 @@ def _at(host: str) -> str:
     return os.environ.get("RIG_STREAMER_AT") or f"{host}:{PORT}"
 
 
-def on(get, host: str) -> dict | None:
+def on(host: str) -> dict | None:
     """The status of the streamer that says it is on on HOST, else None. Whether it has the stream PC, or is only tried
-    beside an OBS that runs, is `rig_links_check.on_stream`'s to say."""
-    return says_on(get, _at(host), APP)
+    beside an OBS that runs, is `rig_links_check.on_stream`'s to say. Only a port where nobody listens, or somebody
+    else's, means that there is none: one that does not answer in time may be broadcasting, so that is raised."""
+    try:
+        status = rig_http.get_json(f"http://{_at(host)}/api/status", ANSWER_S)
+    except urllib.error.HTTPError as exc:
+        if exc.code < 500:
+            return None
+        raise
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, ConnectionRefusedError):
+            return None
+        raise
+    return status if isinstance(status, dict) and status.get("app") == APP and status.get("state") == "on" else None
 
 
 class Streamer:
@@ -81,7 +93,7 @@ class Streamer:
 
 PICTURE = {"received": "jxs_frames", "damaged": "jxs_concealed", "lost": "jxs_lost_frames", "resendHoldMs": "resend_hold_ms",
            "asked": "jxs_asked_datagrams", "recovered": "jxs_recovered", "tooLate": "jxs_too_late", "latencyMs": "latency_ms",
-           "repeated": "repeated", "dropped": "dropped", "signal": "signal"}
+           "repeated": "repeated", "dropped": "dropped", "surplus": "surplus", "signal": "signal"}
 
 
 def side(get, host: str, status: dict) -> dict:
@@ -95,8 +107,6 @@ def side(get, host: str, status: dict) -> dict:
     links = []
     if isinstance(picture, dict):
         said = dict(dict.fromkeys(("jxs_lost_frames", "repeated", "dropped")), **_kept(picture, PICTURE))
-        if None not in (said["dropped"], picture.get("surplus")):
-            said["dropped"] -= picture["surplus"]  # more pictures than the program takes: none of them missed its slot
         links.append(dict(said, **since, kind="jxs", sink_input="JXS PGM src", source=picture.get("from"), jxs_undecodable=0))
     if isinstance(sound, dict) and "packets" in sound:
         links.append(dict(_kept(sound, {**SOUND, "signal": "signal"}), **since, kind="dante", sink_input="dante-input"))
