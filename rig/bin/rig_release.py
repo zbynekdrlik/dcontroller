@@ -9,6 +9,9 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   mode          as the test reads it, and TEST it has to be: only then does the test camera paint. EVENT, or not read = error
   prepare       as the test, and what decodes here: vstack's recording-verdict, ffmpeg, numpy, room on the disk
   lease         the venue's, until everything is put back: the decoding needs no rig
+  locks         where the venue has them (`locks`): the sets the tones go through, taken at the venue's dcontroller for as long
+                as the lease (docs/work-locks.md), for work in one breaks the sound. Somebody's already = error at once, the rig
+                goes back. From the set-up on they are read every 5 s: taken by a person or an event ends the test
   readiness *   as the test, but what is not ready is only said (between events the stage TVs are off, the test camera has no
                 control); reads that did not agree are the fault here. A camera that is not ready ends the run, its pictures
                 would prove nothing
@@ -24,7 +27,7 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   cuts          the stream PC free again; both record; every camera is cut to for 60 s, in 2 rounds or
                 more and 300 s at least. An event that goes live, or somebody else's cut, ends it
   clean-up      always, also after a stop, a lost lease or a dead step: the stream to YouTube, the code, the marker, the recordings and the tones off,
-                the scene, the load, the crew's output, the strih's program and preview as found, the lease. A program that
+                the sets, the scene, the load, the crew's output, the strih's program and preview as found, the lease. A program that
                 somebody else cut to stays, and is said
   load totals   as the test
   vswitcher *   no count of a damaged, lost or late picture or of lost sound rose while it recorded
@@ -41,6 +44,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -56,7 +60,7 @@ import rig_test as rt  # noqa: E402
 import rig_test_store as store  # noqa: E402
 import streamer  # noqa: E402
 import vswitcher  # noqa: E402
-from release import box, broadcast, cuts, decode, judge, painter, stream_obs, tones  # noqa: E402
+from release import box, broadcast, cuts, decode, judge, live_lock, painter, stream_obs, tones  # noqa: E402
 
 STREAM_OBS = HERE / "release" / "stream_obs.py"
 TONES_JUDGE = HERE / "release" / "program_audio_tones.py"
@@ -72,7 +76,8 @@ DECODE_S, SOUND_S, MERGE_S = 3600, 600, 900  # both recordings at once: 28 minut
 # calls, three times each; the tones, the stream PC's recording and its marker, twice each
 OWN_CLEANUP_S = (3 * 12 * cuts.TIMEOUT_S + 8 * AGAIN_S + 4 * (SSH_S + rt.KILL_S) + 5 * AGAIN_S
                  + sum(2 * (stream_obs.DEADLINE_S[do] + START_S + rt.KILL_S) for do in ("stop", "unburn", "quiet"))
-                 + 3 * rt.READ_TIMEOUT_S + 2 * (SSH_S + rt.KILL_S))  # is an event live; whose session restreamer holds
+                 + 3 * rt.READ_TIMEOUT_S + 2 * (SSH_S + rt.KILL_S)  # is an event live; whose session restreamer holds
+                 + 2 * live_lock.WRITE_S + AGAIN_S)  # the sets
 STOP_S = rt.STOP_S + int(OWN_CLEANUP_S)  # the unit's stop timeout (rig_test_routes.RELEASE_STOP_GRACE_S)
 # versions, painter, set-up, tones and what stands around the cuts, each past its limit
 WORK_S = 1300
@@ -111,6 +116,7 @@ class RigRelease(rt.RigTest):
         self.tones_since = None    # the length of the painter's tones log when they were asked for; None = not asked
         self.recording_since = None  # when the stream PC's OBS was asked to record; None = not, or stopped
         self.asked_at = 0.0        # when the rig was last asked whether it is still this test's
+        self.sets, self.sets_at = None, 0.0  # live_lock.Sets while they are this test's; when they were last read
         self.made = []             # the cuts that were made: (camera, when, this machine's clock in ns)
         self.ended_ns = 0          # the end of the last window
         self.window = (0.0, 0.0)   # the recording's start and end, by time_ns in seconds
@@ -210,6 +216,45 @@ class RigRelease(rt.RigTest):
             self.need(rt.Step(name, False, [f"{of}: {_why(exc)}"]), error=True)
 
     # -- the steps on the rig --------------------------------------------------------------------------------
+    def _take_sets(self) -> None:
+        """Before anything is changed at the rig: a refusal costs nobody anything there."""
+        names = self.facts["release"]["locks"]
+        if not names:
+            return
+        self.sets = live_lock.Sets(self.ports, self.url, self.address, names, rt.REPO,
+                                   f"release test {self.id}: its tones go through this set", f"dcontroller rig-test {self.id}",
+                                   self.dir / live_lock.KEPT)
+        minutes = math.ceil(hold_s(len(self.boxes["cameras"]), self.youtube) / 60)
+        try:
+            with rt._shielded():  # a stop waits for the answer: without its lease nobody could give them back
+                until = self.sets.take(minutes)
+        except live_lock.Held as exc:
+            self.need(rt.Step("locks", False, [store.set_held_line(str(exc))]), error=True)
+        except live_lock.NOT_READ as exc:
+            still = "" if self.sets.lease else self.sets.unanswered()
+            self.need(rt.Step("locks", False, [f"{', '.join(names)}: not taken for this test: {_why(exc)}"] + (
+                [f"held for it until {still} all the same: the answer that gives them back was lost"] if still else [])), error=True)
+        self.add(rt.Step("locks", True, [f"{', '.join(names)} taken, held until {until}"]))
+
+    def _sets_ours(self, step: str) -> None:
+        """Somebody else's hand in a set breaks the sound for a moment: nothing is measured then, neither a pass nor a fault."""
+        if self.sets is None or not self.sets.lease:
+            return
+        self.sets_at = self.ports.monotonic()
+        while True:
+            try:
+                gone = self.sets.lost()
+                break
+            except live_lock.NOT_READ as exc:
+                if self.ports.monotonic() - self.sets_at >= live_lock.SILENT_S:
+                    self.need(rt.Step(step, False, [f"whose the sets are was not read for {live_lock.SILENT_S} s, so the sound is "
+                                                    f"not measured: {_why(exc)}"]), error=True)
+            if self.abort.is_set():
+                raise rt.LeaseLost()
+            self.ports.sleep(1.0)
+        if gone:
+            self.need(rt.Step(step, False, [f"{gone}: its sound may break, so it is not measured and the test ends"]), error=True)
+
     def _versions(self) -> None:
         snap = rig_links_check.snapshot(self.boxes, None)
         app = rig_links_check.cuts(snap["strih"])
@@ -347,6 +392,8 @@ class RigRelease(rt.RigTest):
         while (left := until - self.ports.monotonic()) > 0:
             if self.abort.is_set():
                 raise rt.LeaseLost()
+            if self.ports.monotonic() - self.sets_at >= live_lock.EVERY_S:
+                self._sets_ours(step)
             if self.ports.monotonic() - self.asked_at >= self.event_every:
                 self.asked_at = self.ports.monotonic()
                 self._still_ours(step)
@@ -381,6 +428,7 @@ class RigRelease(rt.RigTest):
         return self._tones_s() + (ON_AIR_S if self.youtube else 0)
 
     def _tones(self) -> None:
+        self._sets_ours("tones")
         cam, secs, self.tones_since = self.test_camera, self._tones_s(), 0
         try:
             self.tones_since, why = tones.started(self._camera(tones.on_script(secs)))
@@ -439,6 +487,7 @@ class RigRelease(rt.RigTest):
             if stopped["path"] is None:
                 raise box.NoAnswer(stopped["said"])
             self.files["stream"] = stopped["path"]
+        self._sets_ours("cuts")  # the sound is judged to this recording's very end
         with self._step("cuts", STRIH):
             if gone := self._again(self.strih.stop_recording):
                 raise cuts.NotDone(gone)
@@ -522,6 +571,14 @@ class RigRelease(rt.RigTest):
         self._tones_off()
         return "the tones are off"
 
+    def _sets_back(self) -> tuple:
+        """No fault when it fails: they are free by themselves when their minutes are over."""
+        try:
+            return True, [self._again(self.sets.give, 2)]
+        except NOT_DONE as exc:
+            return True, [f"{', '.join(self.sets.names)}: not given back yet ({_why(exc)}), free by themselves in "
+                          f"{max(0, math.ceil((self.sets.until - self.ports.time_ns() / 1e9) / 60))} min"]
+
     def _lit_off(self, what: str) -> str:
         self.strih.put_back(what)
         return f"{cuts.WORDS[what]} is off " + ("(it was on before the test)" if self.strih.found[what] else "as before the test")
@@ -556,6 +613,8 @@ class RigRelease(rt.RigTest):
         if self.tones_since is not None:
             first.append(("the tones", lambda: self._back(
                 cam, self._tones_stopped, f"the tones may still sound, {self._tones_s()} s at most", 2)))
+        if self.sets is not None and self.sets.lease:  # nothing of this test sounds in them any more
+            first.append(("the sets", self._sets_back))
         if vs is not None and "crew" in vs.lit:
             last.append(("the crew's NDI output", lambda: self._back(
                 STRIH, lambda: self._lit_off("crew"), f"{cuts.WORDS['crew']} may still be on")))
@@ -715,6 +774,7 @@ class RigRelease(rt.RigTest):
                                   f"dcontroller release test of {self.venue}: {recorded_s(len(cams)) // 60} min recorded"
                                   f"{', to YouTube too' if self.youtube else ''} (#259)",
                                   "rig-release"))
+        self._take_sets()
         self._ready()
         if away := self._cameras_not_ready():
             self.need(rt.Step("cameras", False, [f"not ready, so nothing is recorded: {' '.join(away)}"]))
@@ -735,7 +795,10 @@ class RigRelease(rt.RigTest):
             report = super().run()
         finally:
             self.held.close()
-        if report["verdict"] == "pass" or decode.empty(self.dir):
+        if self.sets is not None and self.sets.lease:  # dcontroller was away at the clean-up
+            self.add(rt.Step("locks back", *self._sets_back()))
+            self.keep()
+        if (report["verdict"] == "pass" and not (self.sets and self.sets.lease)) or decode.empty(self.dir):
             decode.forget(self.dir)
         else:
             report["evidence"] = str(self.dir)

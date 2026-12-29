@@ -260,9 +260,9 @@ class Ports:
         """A GET's JSON; with ADDRESS (https only) dialled there, checked as the URL's host."""
         return rig_http.get_json(url, timeout, address)
 
-    def http_post(self, url: str, body: dict, timeout: float, client: str):
+    def http_post(self, url: str, body: dict, timeout: float, client: str, address: str | None = None):
         """A command's JSON answer; a refusal is an OSError in the box's words."""
-        return rig_http.post_json(url, body, timeout, client)
+        return rig_http.post_json(url, body, timeout, client, address)
 
     def run(self, cmd: list, env: dict, timeout: float, abort: threading.Event | GradeWatch | None = None) -> Result:
         """One command in a session of its own. On a timeout, a stop or ABORT set (the lease lost; the grade's: or an

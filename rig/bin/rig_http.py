@@ -47,25 +47,46 @@ def get_json(url: str, timeout: float, address: str | None = None):
         return json.loads(r.read(MAX_ANSWER))
 
 
-class Refusal(OSError):
+class Answered(OSError):
+    """The box answered the command with an error, in its own words."""
+
+    def __init__(self, code: int, words: str):
+        super().__init__(f"HTTP {code}: {words}")
+        self.code, self.words = code, words
+
+
+class Refusal(Answered):
     """The box refused the command (4xx): it will not be done. A 5xx says nothing of that: it may still be."""
 
 
-def post_json(url: str, body: dict, timeout: float, client: str):
-    """A command's JSON answer; CLIENT is who sends it (`x-client`, what vswitcher's log keeps). A refusal is an OSError
-    (`Refusal`) with the box's own words."""
+class _To(urllib.request.HTTPSHandler):
+    """HTTPS to ADDRESS for the URL's host, as `_At` does it."""
+
+    def __init__(self, address: str):
+        super().__init__()
+        self._address = address
+
+    def https_open(self, req):
+        return self.do_open(lambda host, timeout, **_: _At(host, None, self._address, timeout), req)
+
+
+def post_json(url: str, body: dict, timeout: float, client: str, address: str | None = None):
+    """A command's JSON answer; CLIENT is who sends it (`x-client`, what vswitcher's log keeps). With ADDRESS (https only)
+    dialled there, checked as the URL's host. A refusal is an OSError (`Refusal`) with the box's own words."""
     ask = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", "x-client": client})
+    opener = urllib.request.build_opener(*([_To(address)] if address else []))
     try:
-        with urllib.request.urlopen(ask, timeout=timeout) as r:
+        with opener.open(ask, timeout=timeout) as r:
             return json.loads(r.read(MAX_ANSWER))
     except urllib.error.HTTPError as exc:
         with exc:
             said = exc.read(4096).decode("utf-8", "replace")
         try:
-            said = json.loads(said)["error"]["message"]
+            got = json.loads(said)
+            said = got["why"] if "why" in got else got["error"]["message"]
         except (ValueError, KeyError, TypeError):
             pass  # airuleset:script-ok no words of its own: its answer as it is
-        raise (Refusal if exc.code < 500 else OSError)(f"HTTP {exc.code}: {str(said).strip()[:200]}") from exc
+        raise (Refusal if exc.code < 500 else Answered)(exc.code, str(said).strip()[:200]) from exc
 
 
 def event_live(read) -> tuple:

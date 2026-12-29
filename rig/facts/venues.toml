@@ -43,6 +43,9 @@ box_user = "newlevel"
 # mixer of the stream (smixer since 26.12.2026, #375) and the FOH Ableton. No count of theirs may rise while the test
 # records
 loss_devices = ["smixer-snv", "band-snv"]
+# the sets the tones go through, by their locks at the venue's dcontroller (docs/work-locks.md): the test takes them, for
+# work in one breaks the sound (#437)
+locks = ["master-live"]
 # picture minus sound, in ms, that this test feed reads when the production's is 0: the painter's marker comes from the test
 # camera's jack, not from a microphone (camera-box's RIG_DIRECT_AV_EXPECTED_MS, measured 25.-27.10.2026 at -38 to -52).
 # Only another wiring of the test camera changes it, never a run's result

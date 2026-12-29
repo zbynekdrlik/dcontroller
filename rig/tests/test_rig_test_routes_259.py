@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -322,6 +323,44 @@ def test_a_release_test_runs_by_its_kind_and_a_dead_one_says_what_it_may_have_le
         assert "OBS may still stream to YouTube" in run["steps"][-1]["lines"][1]
 
 
+@pytest.mark.parametrize("steps", [("lease", "locks"), ("lease", "locks", "clean-up")], ids=["in-the-test", "while-it-decodes"])
+def test_the_sets_a_killed_release_test_still_held_are_given_back_until_it_is_done(tmp_path, monkeypatch, steps):
+    """#437: their lease is in its folder alone, and the next test would wait for a hold of nobody. After a reboot the first
+    question may come before the network is up."""
+    told, away, clock = [], [True], [datetime(2026, 12, 29, 21, 0, tzinfo=timezone.utc)]
+
+    def post(url, body, timeout, client, address=None):
+        told.append((url, body, address))
+        if away[0]:
+            raise OSError("timed out")
+        return {"given": True}
+    monkeypatch.setattr(rtr.live_lock.rig_http, "post_json", post)
+    with Server(tmp_path) as s:
+        s.routes.now = lambda: clock[0]
+        run_id = s.request("POST", rtr.START_PATH, {"venue": "snv", "kind": "release"})[1]["id"]
+        folder = rtr.decode.root() / run_id
+        folder.mkdir(parents=True)
+        kept = folder / "lock-lease"
+        kept.write_text(json.dumps({"lease": "l-7", "until": int(time.time()) + 3600, "locks": ["master-live"], "address": None,
+                                    "url": "https://dc.example/api/readiness"}))
+        report = store.read_report(store.report_path(s.report_dir, run_id))
+        store.write_report(s.report_dir, dict(report, steps=[{"step": x, "ok": True, "lines": []} for x in steps]))
+        with store.runner_lock(str(folder)):
+            clock[0] += timedelta(seconds=90)
+            assert s.listing()["running"] and told == [], "one that runs keeps them"
+        s.systemd.running.clear()
+        [run] = s.listing()["runs"]
+        assert run["steps"][-1]["lines"][-1].startswith("master-live may be held until 20") and len(told) == 1
+        s.listing()
+        assert len(told) == 1, "not at every look"
+        clock[0] += timedelta(seconds=61)
+        away[0] = False
+        s.listing()
+        clock[0] += timedelta(seconds=61)
+        s.listing()
+    assert told == [("https://dc.example/api/locks/give", {"lease": "l-7"}, None)] * 2 and not kept.exists()
+
+
 def test_a_release_test_that_only_decodes_leaves_the_venue_to_every_other_run(tmp_path):
     with Server(tmp_path) as s:
         run_id = s.request("POST", rtr.START_PATH, {"venue": "snv", "kind": "release"})[1]["id"]
@@ -564,7 +603,9 @@ def test_a_venue_has_a_release_test_by_its_test_camera_and_its_facts(tmp_path):
     f.write_text(RELEASE + 'test_camera = "cam2"\n')
     assert store.no_release("x", store.load_venues(f)["x"]) == "venue x has no facts for a release test (rig/facts/venues.toml)"
     f.write_text(RELEASE + 'test_camera = "cam2"\n' + FACTS)
-    assert store.load_venues(f)["x"]["release"] == {"strih_login": "s", "box_user": "op", "loss_devices": ["mbc"], "av_expected_ms": -46}
+    assert store.load_venues(f)["x"]["release"] == {"strih_login": "s", "box_user": "op", "loss_devices": ["mbc"], "locks": [], "av_expected_ms": -46}
+    f.write_text(RELEASE + 'test_camera = "cam2"\n' + FACTS + 'locks = ["master-live"]\n')
+    assert store.load_venues(f)["x"]["release"]["locks"] == venues["snv"]["release"]["locks"] == ["master-live"]
 
 
 @pytest.mark.parametrize("camera, facts, error", [
@@ -573,6 +614,8 @@ def test_a_venue_has_a_release_test_by_its_test_camera_and_its_facts(tmp_path):
     ('test_camera = "cam2"\n', FACTS.replace('["mbc"]', "[]"), r"\[x.release\] loss_devices must name"),
     ('test_camera = "cam2"\n', FACTS.replace('["mbc"]', '["a b"]'), r"\[x.release\] loss_devices must name"),
     ('test_camera = "cam2"\n', FACTS.replace("-46", '"-46"'), r"\[x.release\] av_expected_ms must be a number"),
+    ('test_camera = "cam2"\n', FACTS + 'locks = "master-live"\n', r"\[x.release\] locks must name"),
+    ('test_camera = "cam2"\n', FACTS + 'locks = ["Master Ableton"]\n', r"\[x.release\] locks must name"),
 ])
 def test_the_facts_of_a_release_test_are_checked(tmp_path, camera, facts, error):
     f = tmp_path / "venues.toml"
