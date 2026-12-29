@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from release_stands import (
-    CAMERA, CAMS, FILE, STEPS, STRIH, ReleasePorts, evidence, left, lines, release, rr)
+    CAMERA, CAMS, FILE, PAGE_FLIP, STEPS, STRIH, TORN, ReleasePorts, evidence, left, lines, release, rr)
 from test_program_audio_tones_1659 import hole, track
 from test_rig_test_259 import NO_EVENT, _bash_lease, _lease_dir, _steps, rt
 
@@ -375,6 +375,8 @@ def test_a_stream_pc_in_use_in_test_ends_the_run_before_the_lease(tmp_path, monk
     (lambda p: (p.box / "painter").write_text("failed\n"), "painter", "cam4: the painter does not run (failed)"),
     (lambda p: (p.box / "run_id").write_text(""), "painter", "cam4: the painter does not say its run id"),
     (lambda p: (p.box / "silent").touch(), "painter", "cam4: the painter plays no marker: its log stood at 2002 lines for 2 s"),
+    (lambda p: (p.box / "presenter").write_text(PAGE_FLIP + TORN), "painter",
+     "cam4: the painter draws torn pictures: it found the graphics card taken when it started; cam2-painter has to be started again"),
     (lambda p: p.down.add("camera"), "painter", "cam4: rc 255: ssh: connect to host 10.76.9.64 port 22: No route to host"),
     (lambda p: p.vsw.state.update(recording={"active": True, "file": "x.mkv"}), "set-up",
      "the strih's vswitcher records already (x.mkv): nothing is changed"),
@@ -390,6 +392,12 @@ def test_what_the_test_needs_and_does_not_find_ends_it_before_a_recording(ports,
     assert any(ln.startswith(words) for ln in lines(report, step)), lines(report, step)
     assert json.dumps(ports.vsw.state) == was and not [a for a in ports.obs_now()["asked"] if a[0] == "StartRecord"]
     assert not _lease_dir().exists() and evidence() == set()
+
+
+def test_the_painters_newest_start_says_how_it_draws(ports, tmp_path):
+    (ports.box / "presenter").write_text(TORN + PAGE_FLIP)
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and lines(report, "painter")[0] == "cam4: run id 4242", report
 
 
 @pytest.mark.parametrize("off, way, most", [(-1.0, 0.02, 1.0), (1.0, 0.02, 1.0), (0.0, 1.1, 1.1)], ids=["slow", "fast", "read-too-slowly"])
