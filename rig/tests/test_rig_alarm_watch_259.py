@@ -302,15 +302,21 @@ def test_what_no_session_takes_goes_to_dcontroller_in_one_message_with_its_own(k
 
 
 def test_every_project_the_judge_names_is_one_a_message_can_reach():
-    """The alarm's words come from the venue's judge, the receivers from airuleset's links (read 22.12.2026)."""
+    """The alarm's words come from the venue's judge, the receivers from airuleset's links (read 29.12.2026)."""
     judge = (ROOT / "crates" / "server" / "src" / "alarms" / "judge.rs").read_text()
-    named = set(re.findall(r'^const [A-Z_]+: &str = "([a-z][a-z-]+)";', judge, re.M)) | set(
-        re.findall(r'=> "([a-z][a-z-]+)",', judge.split("fn project(")[1].split("\n}")[0]))
+    owners = re.findall(r'=> "([a-z][a-z-]+)",', judge.split("fn project(")[1].split("\n}")[0])
+    said = dict(re.findall(r'^const ([A-Z_]+): &str = "([a-z][a-z-]+)";', judge, re.M))
+    named = {*owners, *(said[who] for who in ("OURS", "OBS", "CAMERA", "CLOCK"))}
     linked = {"airuleset", "mediabox", "dasio", "dstack", "fohmixer", "iemmixer", "intercom", "mikrotik-nlm", "obs",
               "presenter", "restreamer", "shading", "songplayer", "tally", "vstack", "dcontroller"}
-    projects = named & {"obs", "vstack", "dsync", "dstack", "intercom", "tally", "shading", "mediabox", "dcontroller"}
-    assert {"obs", "vstack", "dsync"} <= projects
-    assert {decision.ROUTE.get(p, p) for p in projects} <= linked
+    assert {"vstack", "intercom", "tally", "shading", "mediabox"} <= set(owners)
+    assert {decision.ROUTE.get(p, p) for p in named} <= linked
+
+
+def test_the_end_of_an_alarm_told_to_an_old_name_goes_to_the_new_one():
+    """#427: who took the start is kept, and that project may be renamed before the end."""
+    told = decision.Record("snv", "k", 1, "w", "w", "lipsync", end=2, to="camera-box")
+    assert decision.receiver(told) == "mediabox"
 
 
 def test_a_venue_that_says_a_projects_old_name_reaches_it(known):

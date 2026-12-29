@@ -631,11 +631,21 @@ def test_an_extend_outside_a_repos_hours_names_both():
              "time; without a booking it may hold it for 75 min, only 00:00-07:00). Its reason: \"r\".")
     look = LOOK.replace("holders", "asks")
     assert r.messages == (
-        ("mediabox", facts + " Please answer it: grant a booking (rig_lease_booking.py grant on dev1) or refuse "
-                               "it." + look),
+        ("mediabox", facts + " Please answer it: grant a booking (rig_lease_booking.py grant --repo o/asker on dev1) or "
+                             "refuse it." + look),
         ("dcontroller", facts + " You get this because it reached no session of mediabox, which grants the bookings: "
                                 "please see that the ask gets an answer." + look))
     assert r.owner is None
+
+
+def test_an_ask_under_a_projects_old_name_says_the_repository_a_booking_has_to_name():
+    """A booking serves the repository as the run says it, so a grant for the project's name of today opens nothing."""
+    ask = {"repo": "zbynekdrlik/camera-box", "run_id": "7", "kind": "acquire", "max_hold_s": 7200, "ceiling_s": 4500,
+           "reason": "r", "at": "2026-12-20T03:30:00Z"}
+    [r] = decision.decide({"schema": 1, "held": False, "asks": [ask]}, set()).reports
+    to, text = r.messages[0]
+    assert to == "mediabox" and text.startswith("Rig lease ask: mediabox (run 7) ")
+    assert " grant --repo zbynekdrlik/camera-box on dev1" in text
 
 
 def test_a_holders_words_cannot_break_a_command_or_the_journal():
