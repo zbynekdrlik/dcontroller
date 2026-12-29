@@ -77,6 +77,7 @@ class Rig:
             self.docs[venue] = {"production": "on", "judged_s": 1, "open": [], "ended": [], "error": None}
             self.serve(venue)
             self.changes(venue)
+            self.plan(venue)
 
     def close(self):
         self.server.shutdown()
@@ -88,6 +89,11 @@ class Rig:
 
     def changes(self, venue="snv", *entries):
         self.server.answers[f"/{venue}/api/changes"] = (200, json.dumps(entries).encode())
+
+    def plan(self, venue="snv", running=None, status=200):
+        """The venue's plan of events, RUNNING: the event that is on now."""
+        doc = {"now": int(time.time()), "stop": running is not None, "running": running, "next": None, "plan": []}
+        self.server.answers[f"/{venue}/api/events"] = (status, json.dumps(doc).encode())
 
     def off(self, venue="snv", host="255.255.255.255"):
         """The venue's box cannot be reached (`Network is unreachable`), as with its power off."""
@@ -132,6 +138,8 @@ class Rig:
         for v in state.values():
             for own in ("wrong", "well"):
                 v[own] = {k: t - seconds for k, t in v.get(own, {}).items()}
+            if v.get("test_seen"):
+                v["test_seen"] -= seconds
             for r in v["records"]:
                 for at in ("gone", "paged_at"):
                     if r.get(at):
@@ -720,6 +728,109 @@ def test_only_a_living_trial_of_ours_at_that_venue_keeps_an_alarm(known, lease):
     r = known.look()
     assert (r.returncode, r.stderr, known.receivers()) == (0, "", ["obs"])
     assert ("the rig lease was not read" in r.stdout) == (lease is None)
+
+
+# --- a test on a leased stream PC (#432) ---------------------------------------------------------------------
+
+SERVICE = {"day": "2026-12-31", "from": "17:00", "to": "21:00", "name": "Thursday service", "start": 1, "end": 2}
+PAGES_ON = {"RIG_ALARM_WATCH_PAGES": "stream-box strih-box clocks lost network"}
+
+
+def borrowed(ago=600, **keys):
+    """restreamer has the stream PC for a test broadcast."""
+    return held(ago, **{"job": "bucket-test", "repo": "zbynekdrlik/restreamer", "resources": ["stream-snv"], **keys})
+
+
+def quiet(r, rig):
+    return (r.returncode, r.stderr, rig.told(), rig.pages()) == (0, "", [], [])
+
+
+@pytest.mark.parametrize("holder", [
+    borrowed(), borrowed(resources=None), borrowed(repo="zbynekdrlik/dcontroller", job="rig-test", resources=["snv-cams", "stream-snv"]),
+], ids=["the stream PC", "the whole rig", "our release test"])
+def test_a_test_broadcast_on_a_leased_stream_pc_wakes_nobody_and_pages_nobody(known, holder):
+    """29.12.2026 01:43-01:51: a check of restreamer made seven alarms at SNV."""
+    known.lease(holder)
+    a, b = alarm(ago=60), alarm("silent:strih-snv", "vswitcher", ago=60, words="strih-snv does not answer")
+    known.start(a)
+    known.start(b)
+    r = known.look(**PAGES_ON)
+    assert quiet(r, known), r.stderr
+    assert "kept: a test on the held stream PC made it: snv " in r.stdout
+    known.end(a)
+    assert quiet(known.look(**PAGES_ON), known)
+    # The tester gives the PC back at once; the production goes off a minute after the last picture.
+    known.lease()
+    assert quiet(known.look(**PAGES_ON), known)
+    known.later(90)
+    known.end(b, reason="the production ended")
+    assert quiet(known.look(**PAGES_ON), known)
+    known.later(180)
+    assert quiet(known.look(**PAGES_ON), known)
+    c = alarm(ago=0, words="cam3 → strih: 4 pictures damaged")
+    known.start(c)
+    known.look(**PAGES_ON)
+    assert known.receivers() == ["obs"] and len(known.pages()) == 1, "after the test an alarm is an alarm"
+
+
+def test_what_a_test_leaves_broken_is_told_three_minutes_after_it(known):
+    known.lease(borrowed())
+    known.start(alarm("silent:stream-snv", ago=60, words="OBS on stream-snv does not answer"))
+    known.look(**PAGES_ON)
+    known.lease()
+    known.look(**PAGES_ON)
+    known.later(170)
+    assert quiet(known.look(**PAGES_ON), known)
+    known.later(20)
+    known.look(**PAGES_ON)
+    assert known.receivers() == ["obs"] and len(known.pages()) == 1
+    assert "stream-snv does not answer" in known.told()[0][1]
+
+
+def test_an_event_of_the_plan_ends_the_quiet_of_a_test_at_once(known):
+    """A hold somebody forgot must not hide a service's alarms, nor may the three minutes after one."""
+    known.lease(borrowed())
+    known.start(alarm(ago=60))
+    assert quiet(known.look(**PAGES_ON), known)
+    known.plan(running=SERVICE)
+    known.look(**PAGES_ON)
+    assert known.receivers() == ["obs"] and len(known.pages()) == 1
+    known.start(alarm("clocks", "dstack", ago=0, words="3 clocks lost their lock: a, b, c"))
+    known.lease()
+    known.look(**PAGES_ON)
+    assert known.receivers() == ["obs", "dstack"]
+
+
+def test_the_plan_of_a_service_ends_the_minutes_after_a_test(known):
+    known.lease(borrowed())
+    known.look()
+    known.lease()
+    known.plan(running=SERVICE)
+    known.start(alarm(ago=0))
+    known.look()
+    assert known.receivers() == ["obs"]
+
+
+@pytest.mark.parametrize("holder, plan", [
+    (borrowed(resources=["strih-snv", "resolume-snv"]), 200),
+    (borrowed(resources=["stream-pp"]), 200),
+    (borrowed(stale=True), 200),
+    (borrowed(), 503),
+], ids=["another machine", "another venue", "a dead hold", "a plan not read"])
+def test_only_a_living_hold_of_that_stream_pc_beside_a_plan_that_reads_keeps_an_alarm(known, holder, plan):
+    known.lease(holder)
+    known.plan(status=plan)
+    known.start(alarm(ago=60))
+    r = known.look()
+    assert (r.returncode, r.stderr, known.receivers()) == (0, "", ["obs"])
+    assert ("snv: its plan of events was not read" in r.stdout) == (plan == 503)
+
+
+def test_what_began_before_the_test_is_told(known):
+    known.lease(borrowed(ago=60))
+    known.start(alarm(ago=300))
+    known.look()
+    assert known.receivers() == ["obs"]
 
 
 # --- the owner's phone ------------------------------------------------------------------------------------
