@@ -12,9 +12,9 @@ again at every look, within the pace. A message that only says what is over leav
 The state is written before the first send and after each one taken: a look killed in a send may tell that once more, it
 never swallows it.
 
-What dcontroller's own trial of the alarms makes, or a test on a stream PC that somebody holds outside the plan of
-events, is told to nobody (decision.keep, from the rig lease and `/api/events`). A lease or a plan that does not read keeps
-nothing back; that the lease does not read is the lease watch's to say.
+What dcontroller's own trial of the alarms makes, or a test on a stream PC that somebody holds while no service runs, is
+told to nobody (decision.keep, from the rig lease and `/api/events`). In a lease that does not read no new hold counts; that
+it does not read is the lease watch's to say.
 
 The owner's phone (decision.PAGES, `airuleset.py notify --dedup-key page:...`) is off until RIG_ALARM_WATCH_PAGES names
 the kinds that may page.
@@ -158,6 +158,10 @@ class Look:
         self.heard.add(name)
         print(line, flush=True)
         try:
+            decision.planned(v, box.get("/api/events"), self.now)
+        except NOT_READ as exc:
+            print(f"{name}: its plan of events was not read: {type(exc).__name__}: {exc}", flush=True)
+        try:
             decision.changed(v, box.get("/api/changes"), self.now)
         except NOT_READ as exc:
             self.fail(f"{name}: its changes were not read, the mDNS alarms wait: {type(exc).__name__}: {exc}")
@@ -166,29 +170,16 @@ class Look:
         """Hold back what dcontroller's own trial made, or a test on a stream PC somebody holds."""
         try:
             doc, table = common.read_lease(), rlr.load_table()
-            atoms = {name: rlr.resolve([box.lease], table) for name, box in self.rig.items()}
-            trials = {name: decision.trial_since(doc, a) for name, a in atoms.items()}
-            tests = {name: decision.test_since(doc, a) for name, a in atoms.items()}
+            held = {name: decision.holds(doc, rlr.resolve([box.lease], table)) for name, box in self.rig.items()}
         except NOT_READ as exc:
-            print(f"the rig lease was not read, nothing is kept back: {type(exc).__name__}: {exc}", flush=True)
-            trials, tests = {}, {}
+            print(f"the rig lease was not read, no new hold counts: {type(exc).__name__}: {exc}", flush=True)
+            held = {}
         for name, v in self.venues.items():
-            trial, test = trials.get(name), self.tested(name, tests.get(name))
-            since = min((t for t in (trial, test) if t is not None), default=None)
-            if kept := decision.keep(v, since, name in self.heard):
-                what = "a test on the held stream PC" if trial is None else "a trial of the alarms"
+            decision.serves(v, self.now)
+            kept, trial = decision.keep(v, held.get(name, []), name in self.heard, self.now)
+            if kept:
+                what = "a trial of the alarms" if trial else "a test on the held stream PC"
                 print(f"kept: {what} made it: {_names([(name, r) for r in kept])}", flush=True)
-
-    def tested(self, name: str, since: int | None) -> int | None:
-        """decision.tested; the plan is read only while a hold or the minutes after one count."""
-        v, event = self.venues[name], True
-        if since is None and v.test is None:
-            return None
-        try:
-            event = decision.event_runs(self.rig[name].get("/api/events"))
-        except NOT_READ as exc:
-            print(f"{name}: its plan of events was not read, no test keeps anything back: {type(exc).__name__}: {exc}", flush=True)
-        return decision.tested(v, since, event, self.now)
 
     def send(self, to: str, items: list, why_not: dict) -> str:
         """"" once TO took ITEMS as one message, else why it did not."""

@@ -144,8 +144,11 @@ pub(crate) fn report(s: &Shared) -> Result<api::Events, String> {
 }
 
 fn answer(st: &Store, now: i64, production: bool) -> Result<api::Events, String> {
-    let (plan, _unread) = st.plan_read()?;
-    Ok(api::events_at(plan, now, production))
+    let (plan, unread) = st.plan_read()?;
+    Ok(api::Events {
+        unread,
+        ..api::events_at(plan, now, production)
+    })
 }
 
 /// An event of the plan is today and not over ([`api::event_due`]). A plan

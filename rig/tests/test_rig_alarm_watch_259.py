@@ -142,6 +142,8 @@ class Rig:
                 v[own] = {k: t - seconds for k, t in v.get(own, {}).items()}
             for w in v.get("quiet", []):
                 w["seen"] -= seconds
+                if w["start"] != w["hold"]:  # a time of the watch's own: after a service
+                    w["start"] -= seconds
             if v.get("service"):
                 v["service"] -= seconds
             if v.get("plan"):
@@ -889,7 +891,6 @@ def test_the_alarms_of_a_service_stay_its_own_when_it_ends_under_a_hold(known):
     known.serve(production="off")
     known.plan()
     known.sessions("obs", "vswitcher", "dcontroller")
-    known.later(601)
     known.look()
     told = dict(known.told()[-2:])
     assert "OVER ALREADY" in told["obs"] and "STARTED" in told["vswitcher"]
@@ -902,17 +903,21 @@ def test_a_service_that_runs_over_its_plan_is_no_test(known):
     known.plan()
     known.later(600)
     known.look()
-    known.start(alarm("silent:stream-snv", ago=5, words="OBS on stream-snv does not answer"))
+    dead = alarm("silent:stream-snv", ago=5, words="OBS on stream-snv does not answer")
+    known.start(dead)
     known.look(**PAGES_ON)
     assert known.receivers() == ["obs"] and len(known.pages()) == 1
     # The production of the service ends; the next one is the holder's test.
-    known.serve(production="off", open=[])
+    known.end(dead, reason="the production ended")
+    known.serve(production="off")
     known.look()
+    assert known.receivers() == ["obs", "obs"]
     known.later(300)
     known.serve(production="on")
     known.start(alarm("silent:strih-snv", "vswitcher", ago=0))
-    known.look(**PAGES_ON)
-    assert known.receivers() == ["obs"] and len(known.pages()) == 1
+    r = known.look(**PAGES_ON)
+    assert "kept: a test on the held stream PC made it: snv silent:strih-snv started" in r.stdout
+    assert known.receivers() == ["obs", "obs"] and len(known.pages()) == 1
 
 
 def test_what_one_test_leaves_broken_is_told_under_the_next_hold_too(known):
