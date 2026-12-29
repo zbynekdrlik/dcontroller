@@ -744,6 +744,17 @@ def test_only_the_kinds_switched_on_page_once_with_their_own_key(known):
     assert known.receivers() == ["obs"], "the session is told all the same"
 
 
+def test_a_dead_strih_and_a_dead_stream_pc_are_a_page_each_once(known):
+    """mediabox's pager of lost pictures told of a strih it could not read as well; ours takes that over (#259)."""
+    known.serve(open=[alarm("silent:strih-snv", "vswitcher"), alarm("silent:stream-snv"), alarm("silent:cam2")])
+    on = {"RIG_ALARM_WATCH_PAGES": "stream-box strih-box"}
+    assert known.look(**on).returncode == 0 and known.look(**on).returncode == 0
+    start = known.docs["snv"]["open"][0]["start"]
+    pages = dict(known.pages())
+    assert len(known.pages()) == 2 and set(pages) == {f"page:strih-box-snv:{start}", f"page:stream-box-snv:{start}"}
+    assert ": strih neodpovedá alebo " in pages[f"page:strih-box-snv:{start}"]
+
+
 @pytest.mark.parametrize("key, words, who", [
     ("clock:cam2", "cam2 clock: follower not locked", "cam2"),
     ("clock-service:10.0.0.5:8898", "strih clock: PTP not locked (mode ACQ)", "strih"),
