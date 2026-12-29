@@ -144,10 +144,13 @@ class Rig:
                 w["seen"] -= seconds
                 if v.get("service") and w["start"] == v["service"] + 1:  # a time of the watch's own: after a service
                     w["start"] -= seconds
-            if v.get("service"):
-                v["service"] -= seconds
+            for at in ("service", "heard", "back"):
+                if v.get(at):
+                    v[at] -= seconds
             if v.get("plan"):
                 v["plan"]["at"] -= seconds
+                if v["plan"]["next"]:
+                    v["plan"]["next"] -= seconds
             for r in v["records"]:
                 for at in ("gone", "paged_at"):
                     if r.get(at):
@@ -882,13 +885,33 @@ def test_a_test_is_quiet_again_once_the_plan_reads_again(idle):
     assert quiet(idle.look(**PAGES_ON), idle)
 
 
+def test_an_alarm_told_while_nobody_knew_the_plan_pages_no_more_once_it_reads(idle):
+    idle.plan(next_in=86400)
+    idle.lease(borrowed())
+    a = alarm(ago=60)
+    idle.start(a)
+    assert quiet(idle.look(**PAGES_ON), idle)
+    idle.plan(status=503)
+    idle.later(960)
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1
+    idle.plan(next_in=86400)
+    for _ in range(3):
+        idle.later(620)
+        idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1
+    idle.end(a)
+    idle.look(**PAGES_ON)
+    assert idle.receivers() == ["obs", "obs"], "who has its start gets its end"
+
+
 def test_a_plan_that_does_not_read_ends_with_the_start_of_its_next_event(idle):
-    idle.plan(next_in=1)
+    idle.plan(next_in=600)
     idle.lease(borrowed())
     idle.start(alarm(ago=60))
     assert quiet(idle.look(), idle)
     idle.plan(status=503)
-    time.sleep(1.1)
+    idle.later(700)
     idle.look()
     assert idle.receivers() == ["obs"]
 
@@ -1005,14 +1028,16 @@ def test_a_state_of_another_version_is_read(idle):
     idle.look()
     state = json.loads(idle.state.read_text())
     for v in state.values():
-        for k in ("plan", "service", "serving", "quiet"):
-            del v[k]
+        for k in ("plan", "service", "serving", "quiet", "heard", "back"):
+            v.pop(k, None)
         v["trial"], v["of a later version"] = None, 1
         for r in v["records"]:
             r["of a later version"] = 1
     idle.state.write_text(json.dumps(state))
+    idle.lease(borrowed())
+    idle.start(alarm("clocks", "dstack", ago=5, words="3 clocks lost their lock: a, b, c"))
     r = idle.look()
-    assert (r.returncode, r.stderr, idle.receivers()) == (0, "", ["obs"])
+    assert (r.returncode, r.stderr, idle.receivers()) == (0, "", ["obs"]), "a production found running then is no service"
 
 
 def test_what_began_before_the_test_is_told(idle):
@@ -1037,9 +1062,25 @@ def test_a_box_that_was_switched_off_pages_nobody_again(known):
         known.later(620)
         known.look(**on)
     assert len(known.pages()) == 1
+    # Switched on again its server says "on" until it knows better: not a word of it before that.
     known.on()
     known.look(**on)
-    assert len(known.pages()) == 2, "it answers and the pictures are still lost"
+    known.later(100)
+    known.look(**on)
+    assert len(known.pages()) == 1
+    known.later(520)
+    known.look(**on)
+    assert len(known.pages()) == 2, "a production runs and the pictures are still lost"
+
+
+def test_a_box_that_did_not_answer_for_a_moment_pages_at_once(known):
+    known.start(alarm(ago=60))
+    known.down()
+    known.look(RIG_ALARM_WATCH_PAGES="lost")
+    known.later(300)
+    known.serve()
+    known.look(RIG_ALARM_WATCH_PAGES="lost")
+    assert len(known.pages()) == 1
 
 
 def test_no_alarm_pages_while_no_page_is_switched_on(known):
