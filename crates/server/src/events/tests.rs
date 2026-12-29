@@ -73,10 +73,13 @@ fn an_entry_this_build_cannot_read_is_left_out() {
         )
         .unwrap();
     assert!(st.event_plan().unwrap().is_empty());
+    let told = super::answer(&st, NOW, false).unwrap();
+    assert_eq!((told.running, told.unread), (None, 1), "the answer says so");
     let eight = [times("08:00", "13:00")];
     let before = st.set_events(&ask("sunday", Some(&eight)), NOW, "owner");
     assert_eq!(before, Ok(None));
     assert_eq!(st.event_plan().unwrap().len(), 1);
+    assert_eq!(super::answer(&st, NOW, false).unwrap().unread, 0);
 }
 
 #[test]

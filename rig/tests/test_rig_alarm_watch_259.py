@@ -90,9 +90,11 @@ class Rig:
     def changes(self, venue="snv", *entries):
         self.server.answers[f"/{venue}/api/changes"] = (200, json.dumps(entries).encode())
 
-    def plan(self, venue="snv", running=None, status=200):
-        """The venue's plan of events, RUNNING: the event that is on now."""
-        doc = {"now": int(time.time()), "stop": running is not None, "running": running, "next": None, "plan": []}
+    def plan(self, venue="snv", running=None, status=200, next_in=None, unread=0):
+        """The venue's plan of events. RUNNING: the event that is on now; NEXT_IN: seconds to the next one; UNREAD: entries
+        the box could not read and left out."""
+        doc = {"now": int(time.time()), "stop": running is not None, "running": running, "unread": unread, "plan": [],
+               "next": None if next_in is None else dict(SERVICE, start=int(time.time()) + next_in)}
         self.server.answers[f"/{venue}/api/events"] = (status, json.dumps(doc).encode())
 
     def off(self, venue="snv", host="255.255.255.255"):
@@ -138,8 +140,12 @@ class Rig:
         for v in state.values():
             for own in ("wrong", "well"):
                 v[own] = {k: t - seconds for k, t in v.get(own, {}).items()}
-            if v.get("test_seen"):
-                v["test_seen"] -= seconds
+            for w in v.get("quiet", []):
+                w["seen"] -= seconds
+            if v.get("service"):
+                v["service"] -= seconds
+            if v.get("plan"):
+                v["plan"]["at"] -= seconds
             for r in v["records"]:
                 for at in ("gone", "paged_at"):
                     if r.get(at):
@@ -811,19 +817,152 @@ def test_the_plan_of_a_service_ends_the_minutes_after_a_test(known):
     assert known.receivers() == ["obs"]
 
 
-@pytest.mark.parametrize("holder, plan", [
-    (borrowed(resources=["strih-snv", "resolume-snv"]), 200),
-    (borrowed(resources=["stream-pp"]), 200),
-    (borrowed(stale=True), 200),
-    (borrowed(), 503),
-], ids=["another machine", "another venue", "a dead hold", "a plan not read"])
-def test_only_a_living_hold_of_that_stream_pc_beside_a_plan_that_reads_keeps_an_alarm(known, holder, plan):
+@pytest.mark.parametrize("holder", [
+    borrowed(resources=["strih-snv", "resolume-snv"]), borrowed(resources=["stream-pp"]), borrowed(stale=True),
+], ids=["another machine", "another venue", "a dead hold"])
+def test_only_a_living_hold_of_that_stream_pc_keeps_an_alarm(known, holder):
     known.lease(holder)
-    known.plan(status=plan)
     known.start(alarm(ago=60))
     r = known.look()
     assert (r.returncode, r.stderr, known.receivers()) == (0, "", ["obs"])
-    assert ("snv: its plan of events was not read" in r.stdout) == (plan == 503)
+
+
+@pytest.mark.parametrize("plan", [dict(status=503), dict(unread=1)], ids=["it does not read", "an entry of it does not"])
+def test_a_plan_nobody_could_read_keeps_nothing_back(rig, plan):
+    rig.plan(**plan)
+    rig.look()
+    rig.lease(borrowed())
+    rig.start(alarm(ago=60))
+    r = rig.look()
+    assert (r.returncode, r.stderr, rig.receivers()) == (0, "", ["obs"])
+    assert ("snv: its plan of events was not read" in r.stdout) == ("status" in plan)
+
+
+def test_a_plan_that_does_not_read_for_a_moment_stands_as_it_was(known):
+    """A look's read that fails, or the box started anew in a test, must not ring the phone."""
+    known.plan(next_in=7200)
+    known.lease(borrowed())
+    known.start(alarm("silent:stream-snv", ago=60, words="OBS on stream-snv does not answer"))
+    assert quiet(known.look(**PAGES_ON), known)
+    known.plan(status=503)
+    assert quiet(known.look(**PAGES_ON), known)
+    known.later(800)
+    assert quiet(known.look(**PAGES_ON), known)
+    known.later(120)
+    known.look(**PAGES_ON)
+    assert known.receivers() == ["obs"] and len(known.pages()) == 1, "after 15 minutes nobody knows the plan"
+
+
+def test_a_plan_that_does_not_read_ends_with_the_start_of_its_next_event(known):
+    known.plan(next_in=1)
+    known.lease(borrowed())
+    known.start(alarm(ago=60))
+    assert quiet(known.look(), known)
+    known.plan(status=503)
+    time.sleep(1.1)
+    known.look()
+    assert known.receivers() == ["obs"]
+
+
+def test_a_lease_that_does_not_read_for_a_moment_ends_no_test(known):
+    known.lease(borrowed())
+    known.start(alarm(ago=60))
+    assert quiet(known.look(), known)
+    known.lease(status=503)
+    r = known.look()
+    assert quiet(r, known) and "the rig lease was not read, no new hold counts" in r.stdout
+    known.later(190)
+    known.look()
+    assert known.receivers() == ["obs"]
+
+
+def test_the_alarms_of_a_service_stay_its_own_when_it_ends_under_a_hold(known):
+    """The hold is older than the service. No session took them while it ran."""
+    known.lease(borrowed(ago=7200))
+    known.plan(running=SERVICE)
+    known.sessions()
+    over, open_ = alarm(ago=300), alarm("silent:strih-snv", "vswitcher", ago=60, words="strih-snv does not answer")
+    known.start(over)
+    known.start(open_)
+    assert known.look().returncode == 1
+    known.end(over)
+    known.serve(production="off")
+    known.plan()
+    known.sessions("obs", "vswitcher", "dcontroller")
+    known.later(601)
+    known.look()
+    told = dict(known.told()[-2:])
+    assert "OVER ALREADY" in told["obs"] and "STARTED" in told["vswitcher"]
+
+
+def test_a_service_that_runs_over_its_plan_is_no_test(known):
+    known.lease(borrowed(ago=7200))
+    known.plan(running=SERVICE)
+    known.look()
+    known.plan()
+    known.later(600)
+    known.look()
+    known.start(alarm("silent:stream-snv", ago=5, words="OBS on stream-snv does not answer"))
+    known.look(**PAGES_ON)
+    assert known.receivers() == ["obs"] and len(known.pages()) == 1
+    # The production of the service ends; the next one is the holder's test.
+    known.serve(production="off", open=[])
+    known.look()
+    known.later(300)
+    known.serve(production="on")
+    known.start(alarm("silent:strih-snv", "vswitcher", ago=0))
+    known.look(**PAGES_ON)
+    assert known.receivers() == ["obs"] and len(known.pages()) == 1
+
+
+def test_what_one_test_leaves_broken_is_told_under_the_next_hold_too(known):
+    known.lease(borrowed(ago=600))
+    known.start(alarm("clock:mixer", "dstack", ago=300, words="mixer has no clock"))
+    assert quiet(known.look(), known)
+    known.lease(borrowed(ago=60, repo="zbynekdrlik/mediabox"))
+    known.start(alarm(ago=30))
+    assert quiet(known.look(), known)
+    known.later(190)
+    known.look()
+    assert known.receivers() == ["dstack"], "the second hold keeps back what began in it, no more"
+
+
+def test_an_alarm_that_came_and_went_long_after_a_test_while_the_box_was_silent_is_told(known):
+    known.lease(borrowed(ago=600))
+    known.look()
+    known.lease()
+    known.later(3600)
+    a = alarm(ago=600)
+    known.serve(ended=[dict(a, end=a["start"] + 300, reason="over")])
+    known.look()
+    [(to, text)] = known.told()
+    assert to == "obs" and "OVER ALREADY" in text
+
+
+def test_our_own_trial_on_the_stream_pc_has_no_minutes_after_it(known):
+    known.lease(held(resources=["stream-snv", "strih-snv"]))
+    known.start(alarm(ago=60))
+    r = known.look()
+    assert quiet(r, known) and "kept: a trial of the alarms made it: snv " in r.stdout
+    known.lease()
+    known.look()
+    assert known.receivers() == ["obs"]
+
+
+def test_a_state_of_another_version_is_read(known):
+    """The one before has no word of a test, a later one may have words of its own."""
+    known.start(alarm(ago=60))
+    known.look()
+    state = json.loads(known.state.read_text())
+    for v in state.values():
+        for k in ("plan", "service", "serving", "quiet"):
+            del v[k]
+        v["trial"], v["of a later version"] = None, 1
+        for r in v["records"]:
+            r["of a later version"] = 1
+    known.state.write_text(json.dumps(state))
+    r = known.look()
+    assert (r.returncode, r.stderr, known.receivers()) == (0, "", ["obs"])
 
 
 def test_what_began_before_the_test_is_told(known):
