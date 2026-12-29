@@ -36,8 +36,11 @@ test -f "$src/web/index.html" || { echo "missing $src/web/index.html" >&2; exit 
 locks_free() {
     local at said
     [ "${DC_OVER_LOCKS:-}" != 1 ] || return 0
-    [ -x "$opt/mcontrol" ] && [ -f "$cfg" ] || return 0
-    at=$("$opt/mcontrol" --check-config "$cfg") || return 0
+    [ -f "$cfg" ] || return 0
+    # Asked of the new program: the config may have a key already that the
+    # installed one does not know. A config the new one refuses ends the
+    # install further down, with nothing changed.
+    at=$("$src/mcontrol" --check-config "$cfg" 2>/dev/null) || return 0
     said=$(curl -sS -m 5 -w '\n%{http_code}' "http://$at/api/locks" 2>/dev/null) || return 0   # it does not run
     if [ "${said##*$'\n'}" != 200 ]; then
         echo "the running server cannot say yet who works under its locks, try again in a minute; nothing changed" >&2
