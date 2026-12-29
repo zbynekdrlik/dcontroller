@@ -4,6 +4,13 @@ const NODE: &str = "10.0.0.22:8898";
 const RESTREAMER: &str = "10.0.0.24:8910";
 /// The service of the OBS on restreamer's PC.
 const OBS: &str = "10.0.0.24:8899";
+/// Its words (mediabox's `bundle_state_status.py`): OBS runs, is switched
+/// off, and is not switched off but somebody closed its window.
+const RUNS: Option<&str> = Some(r#"{"app": "obs", "state": "on", "health": "ok", "problems": []}"#);
+const OFF: Option<&str> = Some(r#"{"app": "obs", "state": "off", "health": "ok", "problems": []}"#);
+const CLOSED: Option<&str> = Some(
+    r#"{"app": "obs", "state": "on", "health": "warn", "problems": ["OBS je zapnuté, ale nebeží"]}"#,
+);
 /// The wall clock when the judge starts.
 const UNIX: i64 = 1_000_000;
 
@@ -57,8 +64,9 @@ struct Venue {
     /// restreamer's `obs_streaming` as it stands in its status; it leaves
     /// the field out while it has no connection to OBS.
     streams: Option<&'static str>,
-    /// What OBS's own service there says of OBS: `on` or `off`.
-    obs: &'static str,
+    /// What OBS's own service there says of OBS, `None` while it says
+    /// nothing.
+    obs: Option<&'static str>,
     locked: bool,
     /// The dsync service answers.
     answers: bool,
@@ -100,7 +108,7 @@ impl Venue {
             unix: UNIX,
             production: None,
             streams: None,
-            obs: "on",
+            obs: RUNS,
             locked: true,
             answers: true,
             run: "r1",
@@ -121,13 +129,11 @@ impl Venue {
                 let read = crate::services::parse(RESTREAMER, &status).unwrap();
                 self.s.services.put(read, now);
             }
-            let obs = format!(
-                r#"{{"app": "obs", "health": "ok", "problems": [], "contract": 2, "state": "{}",
-                    "machine": {{"name": "stream-snv", "addresses": ["10.0.0.24"]}}}}"#,
-                self.obs
-            );
-            let obs = crate::services::parse(OBS, &obs).unwrap();
-            self.s.services.put(obs, now);
+            if let Some(obs) = self.obs {
+                self.s
+                    .services
+                    .put(crate::services::parse(OBS, obs).unwrap(), now);
+            }
             self.s.video.write().unwrap().nodes = vec![(
                 api::VideoNode {
                     name: "strih-snv".into(),
@@ -220,7 +226,8 @@ fn a_status_that_stops_saying_whether_it_streams_changes_nothing() {
         for gone in [None, Some("null")] {
             let mut v = Venue::planned(&db);
             (v.production, v.streams) = (Some(true), said);
-            v.looks(30);
+            // The start gives every reader its time to answer.
+            v.looks(125);
             assert_eq!(v.answer().production, Some(is), "{said:?}");
             v.streams = gone;
             v.looks(90);
@@ -234,21 +241,61 @@ fn a_status_that_stops_saying_whether_it_streams_changes_nothing() {
 #[test]
 fn a_stream_that_obs_took_with_it_is_over_with_its_event() {
     let db = Arc::new(Store::memory().unwrap());
+    for gone in [OFF, CLOSED] {
+        let mut v = Venue::planned(&db);
+        (v.production, v.streams) = (Some(true), Some("true"));
+        v.looks(30);
+        assert_eq!(v.answer().production, Some(api::Production::On));
+        // OBS died in it: still a production, its alarms have to stand.
+        (v.obs, v.streams) = (gone, None);
+        v.looks(180);
+        assert_eq!(v.answer().production, Some(api::Production::On));
+        v.production = Some(false);
+        v.looks(70);
+        assert_eq!(v.answer().production, Some(api::Production::Off));
+        // A check at night, OBS closed.
+        v.production = Some(true);
+        v.looks(300);
+        assert_eq!(
+            v.answer().production,
+            Some(api::Production::Off),
+            "{gone:?}"
+        );
+    }
+}
+
+// The review of 1.20.7: a "no" is not forgotten while nobody can say more.
+#[test]
+fn a_stream_pc_switched_off_with_its_event_left_on_starts_no_production() {
+    let db = Arc::new(Store::memory().unwrap());
     let mut v = Venue::planned(&db);
-    (v.production, v.streams) = (Some(true), Some("true"));
+    (v.production, v.streams) = (Some(true), Some("false"));
     v.looks(30);
-    assert_eq!(v.answer().production, Some(api::Production::On));
-    // OBS died in it: still a production, its alarms have to stand.
-    (v.obs, v.streams) = ("off", None);
-    v.looks(180);
-    assert_eq!(v.answer().production, Some(api::Production::On));
-    v.production = Some(false);
-    v.looks(70);
+    // OBS goes first, then restreamer and the PC: neither answers any more.
+    (v.obs, v.streams) = (OFF, None);
+    v.looks(10);
+    (v.obs, v.production) = (None, None);
+    v.looks(600);
     assert_eq!(v.answer().production, Some(api::Production::Off));
-    // A check at night, OBS closed.
-    v.production = Some(true);
-    v.looks(300);
+}
+
+#[test]
+fn a_check_during_the_start_waits_for_what_obs_says() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::planned(&db);
+    (v.production, v.obs) = (Some(true), None);
+    v.looks(10);
+    assert_eq!(v.answer().production, None);
+    v.obs = OFF;
+    v.looks(5);
     assert_eq!(v.answer().production, Some(api::Production::Off));
+    // Nobody can say it: nothing is hidden, once every reader had its time.
+    let mut v = Venue::planned(&db);
+    (v.production, v.obs) = (Some(true), None);
+    v.looks(115);
+    assert_eq!(v.answer().production, None);
+    v.looks(10);
+    assert_eq!(v.answer().production, Some(api::Production::On));
 }
 
 // The same review: a "false" kept from before hid a stream nobody planned.
@@ -272,24 +319,31 @@ fn a_stream_restreamer_cannot_see_is_hidden_by_no_old_word() {
 #[test]
 fn obs_started_again_in_a_check_makes_no_production_of_it() {
     let db = Arc::new(Store::memory().unwrap());
-    let mut v = Venue::planned(&db);
-    (v.production, v.streams) = (Some(true), Some("false"));
-    v.looks(30);
-    (v.obs, v.streams) = ("off", None);
-    v.looks(200);
-    v.obs = "on";
-    v.looks(60);
-    assert_eq!(v.answer().production, Some(api::Production::Off));
-    v.streams = Some("false");
-    v.looks(60);
-    assert_eq!(v.answer().production, Some(api::Production::Off));
+    for gone in [OFF, CLOSED] {
+        let mut v = Venue::planned(&db);
+        (v.production, v.streams) = (Some(true), Some("false"));
+        v.looks(30);
+        (v.obs, v.streams) = (gone, None);
+        v.looks(200);
+        assert_eq!(
+            v.answer().production,
+            Some(api::Production::Off),
+            "{gone:?}"
+        );
+        v.obs = RUNS;
+        v.looks(60);
+        assert_eq!(v.answer().production, Some(api::Production::Off));
+        v.streams = Some("false");
+        v.looks(60);
+        assert_eq!(v.answer().production, Some(api::Production::Off));
+    }
 }
 
 #[test]
 fn a_config_without_the_stream_asks_nothing_about_obs() {
     let db = Arc::new(Store::memory().unwrap());
     let mut v = Venue::new(&db);
-    (v.production, v.obs) = (Some(true), "off");
+    (v.production, v.obs) = (Some(true), OFF);
     v.looks(30);
     assert_eq!(v.answer().production, Some(api::Production::On));
 }
