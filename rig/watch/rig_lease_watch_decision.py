@@ -137,7 +137,9 @@ def _ask(a: dict) -> Report:
     facts = (f"Rig lease ask: {common.project_of(a) or 'an unknown project'} (run {a.get('run_id') or '?'}) wants to {wants} "
              f"{_minutes(hold_s)} (refused {_local(at)} local time; without a booking it may hold it for "
              f"{_minutes(a.get('ceiling_s'))}{hours}).")
-    asks = {GRANTER: "Please answer it: grant a booking (rig_lease_booking.py grant on dev1) or refuse it.",
+    # The repository as the ask says it: a booking is compared with that, not with the project's name of today (#427).
+    asks = {GRANTER: f"Please answer it: grant a booking (rig_lease_booking.py grant --repo {a.get('repo') or '?'} on dev1) or "
+                     "refuse it.",
             MANAGER: f"You get this because it reached no session of {GRANTER}, which grants the bookings: please see that "
                      "the ask gets an answer."}
     return Report(f"ask:{run}:{kind}:{hold_s}", f"ask {run} to {kind} {hold_s} s at {at}",

@@ -19,6 +19,10 @@ pub const SILENT_AFTER_YES: Duration = Duration::from_secs(600);
 /// How long a production must be over before it ended: a service that
 /// starts again says "no" for a moment.
 pub const ENDS_AFTER: Duration = Duration::from_secs(60);
+/// How long a "not on the air" stands once its service says nothing of it
+/// any more: restreamer looks for OBS every 30 s, and OBS needs its time to
+/// start.
+const SAID_STANDS: Duration = Duration::from_secs(120);
 
 /// `[alarms] production = { service, pointer, equals }`: the read, as an
 /// `[[event]]` entry names one. A site fact.
@@ -74,6 +78,21 @@ impl Read {
         self.of(services)?.status.pointer(pointer)?.as_bool()
     }
 
+    /// The OBS on its service's machine is switched off, as OBS's own
+    /// service there (`app: obs`) says it: nothing streams.
+    pub fn obs_off(&self, services: &[Service]) -> bool {
+        let Some(of) = self.of(services) else {
+            return false;
+        };
+        let machine = |s: &Service| s.machine.as_ref().map(|m| m.name.to_ascii_lowercase());
+        let there = |s: &&Service| {
+            s.host.eq_ignore_ascii_case(&of.host)
+                || machine(s).is_some_and(|m| Some(m) == machine(of))
+        };
+        (services.iter().filter(there))
+            .any(|s| s.app.as_deref() == Some(super::judge::OBS) && super::judge::is_off(s))
+    }
+
     /// What the service's last answer says and how old it is; `None` when
     /// it never answered or its status has no such field.
     pub fn answer(&self, services: &[Service]) -> Option<(bool, Duration)> {
@@ -82,6 +101,32 @@ impl Read {
         let says = s.status.pointer(&self.pointer)?;
         let runs = self.equals.as_ref().unwrap_or(&Value::Bool(true));
         Some((readiness::same(says, runs), age))
+    }
+}
+
+/// Whether the stream is on the air, over the looks so far (#422). Its
+/// service leaves the word out while it has no connection to OBS, and that
+/// says two things: OBS is closed, or nobody sees what it does.
+#[derive(Debug, Default)]
+pub struct Stream {
+    /// The last word and when it was given.
+    word: Option<(bool, Duration)>,
+}
+
+impl Stream {
+    /// Whether it may be on the air at `now`: `says` is its service's word,
+    /// `event` whether that one's event runs, `off` whether OBS is switched
+    /// off. A "yes" stands to the end of its event, also when OBS died in
+    /// it. What is not known hides no production.
+    pub fn look(&mut self, says: Option<bool>, event: bool, off: bool, now: Duration) -> bool {
+        self.word = match (says, self.word) {
+            (Some(on), _) => Some((on, now)),
+            (None, Some((true, at))) if event => Some((true, at)),
+            (None, _) if off => Some((false, now)),
+            (None, Some((false, at))) if now.saturating_sub(at) < SAID_STANDS => Some((false, at)),
+            (None, _) => None,
+        };
+        self.word.is_none_or(|(on, _)| on)
     }
 }
 
@@ -245,6 +290,81 @@ mod tests {
             assert_eq!(without.streams(&svc), None);
         }
         assert_eq!(read.streams(&[]), None);
+    }
+
+    /// A service of the app `app` on the machine `name`, switched `state`.
+    fn service(id: &str, app: &str, name: &str, state: &str, health: &str) -> Service {
+        let status = format!(
+            r#"{{"app": "{app}", "health": "{health}", "problems": [], "contract": 2,
+                "state": "{state}", "machine": {{"name": "{name}", "addresses": []}}}}"#
+        );
+        let mut s = crate::services::parse(id, &status).unwrap();
+        s.age_s = Some(3);
+        s
+    }
+
+    #[test]
+    fn only_the_obs_on_its_own_machine_says_that_nothing_streams() {
+        let read: Read =
+            toml::from_str("service = \"stream.lan:8910\"\npointer = \"/event_live\"").unwrap();
+        let own = service("stream.lan:8910", "restreamer", "stream-snv", "on", "ok");
+        let off = |obs: Service| read.obs_off(&[own.clone(), obs]);
+        assert!(off(service("stream.lan:8899", "obs", "x", "off", "ok")));
+        assert!(off(service(
+            "10.0.0.24:8899",
+            "obs",
+            "STREAM-SNV",
+            "off",
+            "ok"
+        )));
+        // The strih's is off for good since vswitcher cuts there.
+        assert!(!off(service(
+            "10.0.0.22:8899",
+            "obs",
+            "strih-snv",
+            "off",
+            "ok"
+        )));
+        assert!(!off(service(
+            "stream.lan:8899",
+            "obs",
+            "stream-snv",
+            "on",
+            "ok"
+        )));
+        assert!(!off(service(
+            "stream.lan:8896",
+            "vcapture",
+            "stream-snv",
+            "off",
+            "ok"
+        )));
+        // It runs though it is switched off; it does not answer any more.
+        assert!(!off(service(
+            "stream.lan:8899",
+            "obs",
+            "stream-snv",
+            "off",
+            "bad"
+        )));
+        let mut silent = service("stream.lan:8899", "obs", "stream-snv", "off", "ok");
+        silent.error = Some("timed out".into());
+        assert!(!off(silent));
+        assert!(!read.obs_off(&[]));
+    }
+
+    #[test]
+    fn a_word_that_is_not_given_any_more_stands_as_long_as_it_can_be_true() {
+        let mut st = Stream::default();
+        assert!(st.look(None, true, false, s(5)), "never said: it may be");
+        assert!(!st.look(None, true, true, s(10)));
+        assert!(!st.look(Some(false), true, false, s(15)));
+        assert!(!st.look(None, true, false, s(134)));
+        assert!(st.look(None, true, false, s(135)));
+        assert!(st.look(Some(true), true, false, s(140)));
+        assert!(st.look(None, true, true, s(4000)), "OBS died in it");
+        assert!(!st.look(None, false, true, s(4005)), "its event is over");
+        assert!(!st.look(None, true, true, s(4010)));
     }
 
     #[test]
