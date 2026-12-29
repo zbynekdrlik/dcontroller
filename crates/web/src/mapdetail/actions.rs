@@ -103,7 +103,7 @@ fn VideoNodeCard(name: String) -> impl IntoView {
     view! {
         <div data-testid="map-video-node">
             <button class="act" data-testid="map-leave-out" on:click=leave
-                title="Reported by camera-box. A camera with another role than the editing rig can leave the Map.">{format!("Leave {name} out of the Map")}</button>
+                title="Reported by mediabox. A camera with another role than the editing rig can leave the Map.">{format!("Leave {name} out of the Map")}</button>
             <span class="muted small" data-testid="map-leave-out-note">{move || note.get()}</span>
         </div>
     }

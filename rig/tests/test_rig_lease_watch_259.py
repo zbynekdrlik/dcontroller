@@ -213,13 +213,13 @@ def test_a_next_hold_of_the_same_run_is_a_new_report(known):
 
 
 def test_a_run_that_keeps_asking_is_told_once_and_a_longer_ask_again(known):
-    known.sessions("camera-box")
+    known.sessions("mediabox")
     now = datetime.now(timezone.utc).replace(microsecond=0)
     for minutes in (3, 2, 1):  # a waiting client asks again and again: the ask's `at` moves
         known.ask(at=now - timedelta(minutes=minutes))
         assert known.check().returncode == 0
     [(to, text)] = known.told()
-    assert to == "camera-box" and text.startswith("Rig lease ask: asker (run 77) wants to hold the rig for 90 min ")
+    assert to == "mediabox" and text.startswith("Rig lease ask: asker (run 77) wants to hold the rig for 90 min ")
     assert "without a booking it may hold it for 15 min" in text and 'Its reason: "a longer soak".' in text
     known.ask(hold=7200)
     assert known.check().returncode == 0
@@ -227,14 +227,14 @@ def test_a_run_that_keeps_asking_is_told_once_and_a_longer_ask_again(known):
 
 
 def test_an_answered_ask_is_forgotten_so_the_runs_next_one_is_told(known):
-    known.sessions("camera-box")
+    known.sessions("mediabox")
     known.ask()
     known.check()
     rlb.grant(known.lease, repo="o/asker", max_hold_s=5400, reason="ok")  # the grant takes the ask away
     assert known.check().returncode == 0
     known.ask(at=datetime.now(timezone.utc) + timedelta(seconds=30))
     known.check()
-    assert known.receivers() == ["camera-box", "camera-box"]
+    assert known.receivers() == ["mediabox", "mediabox"]
 
 
 # --- who is told ------------------------------------------------------------------------------------------
@@ -243,12 +243,13 @@ def test_an_answered_ask_is_forgotten_so_the_runs_next_one_is_told(known):
     ("o/late", ["late", "dcontroller"], ["late"]),
     ("o/late", ["dcontroller"], ["late", "dcontroller"]),
     ("o/late", [], ["late", "dcontroller"]),
+    ("zbynekdrlik/camera-box", ["mediabox", "dcontroller"], ["mediabox"]),  # its name until 29.12.2026 (#427)
     ("zbynekdrlik/dcontroller", ["dcontroller"], ["dcontroller"]),
     ("zbynekdrlik/dcontroller", [], ["dcontroller"]),
     ("", ["dcontroller"], ["dcontroller"]),
 ])
 def test_an_overdue_hold_goes_to_its_project_then_to_dcontroller(known, repo, live, tried):
-    known.sessions(*live, "camera-box")
+    known.sessions(*live, "mediabox")
     known.hold(repo, "2", PAST)
     r = known.check()
     assert known.receivers() == tried
@@ -260,10 +261,10 @@ def test_an_overdue_hold_goes_to_its_project_then_to_dcontroller(known, repo, li
         assert all(f"{to}: {to} has no live session" in r.stderr for to in tried)
 
 
-@pytest.mark.parametrize("live, tried", [(["camera-box", "dcontroller", "asker"], ["camera-box"]),
-                                         (["dcontroller", "asker"], ["camera-box", "dcontroller"]),
-                                         (["asker"], ["camera-box", "dcontroller"])])
-def test_an_ask_goes_to_camera_box_then_to_dcontroller(known, live, tried):
+@pytest.mark.parametrize("live, tried", [(["mediabox", "dcontroller", "asker"], ["mediabox"]),
+                                         (["dcontroller", "asker"], ["mediabox", "dcontroller"]),
+                                         (["asker"], ["mediabox", "dcontroller"])])
+def test_an_ask_goes_to_mediabox_then_to_dcontroller(known, live, tried):
     known.sessions(*live)
     known.ask()
     r = known.check()
@@ -373,20 +374,20 @@ def test_an_ask_never_reaches_the_owner(known):
     known.later(45)
     r = known.check()
     assert r.returncode == 1 and len(errors(r)) == 1 and known.owner() == []
-    assert known.receivers() == ["camera-box", "dcontroller"] * 2
+    assert known.receivers() == ["mediabox", "dcontroller"] * 2
 
 
 # --- the receiver's limit ---------------------------------------------------------------------------------
 
 def test_many_asks_at_once_leave_half_of_the_receivers_limit(known):
-    known.sessions("camera-box", "dcontroller")
+    known.sessions("mediabox", "dcontroller")
     for run in range(8):
         known.ask(run_id=str(run))
     r = known.check()
-    assert known.receivers() == ["camera-box"] * 3 + ["dcontroller"] * 3
+    assert known.receivers() == ["mediabox"] * 3 + ["dcontroller"] * 3
     assert r.returncode == 1 and len(errors(r)) == 2
     known.later(10)
-    assert known.check().returncode == 0 and known.receivers()[6:] == ["camera-box"] * 2
+    assert known.check().returncode == 0 and known.receivers()[6:] == ["mediabox"] * 2
     assert len(set(known.told())) == 8, "each ask once"
 
 
@@ -394,21 +395,21 @@ def test_the_pace_is_one_for_every_watch_of_the_rig(known):
     """The alarm watch sends to the same sessions: two paces of half the limit each would take all of it."""
     now = int(time.time())
     known.pace.parent.mkdir(parents=True, exist_ok=True)
-    known.pace.write_text(json.dumps({"camera-box": [now - 60] * 3, "dcontroller": [now - 60]}))
-    known.sessions("camera-box", "dcontroller")
+    known.pace.write_text(json.dumps({"mediabox": [now - 60] * 3, "dcontroller": [now - 60]}))
+    known.sessions("mediabox", "dcontroller")
     known.ask()
     r = known.check()
     assert r.returncode == 0 and known.receivers() == ["dcontroller"]
-    assert ": taken by dcontroller (camera-box: tried 3 times in the last 10 minutes)" in r.stdout
+    assert ": taken by dcontroller (mediabox: tried 3 times in the last 10 minutes)" in r.stdout
     left = json.loads(known.pace.read_text())
-    assert [len(left[to]) for to in ("camera-box", "dcontroller")] == [3, 2], "its own try counts for the others"
+    assert [len(left[to]) for to in ("mediabox", "dcontroller")] == [3, 2], "its own try counts for the others"
 
 
 def test_a_session_that_did_not_take_one_report_is_not_asked_for_the_next_in_the_same_check(known):
     known.ask(run_id="1")
     known.ask(run_id="2")
     r = known.check()
-    assert known.receivers() == ["camera-box", "dcontroller"] and len(errors(r)) == 2
+    assert known.receivers() == ["mediabox", "dcontroller"] and len(errors(r)) == 2
 
 
 # --- an extended hold -------------------------------------------------------------------------------------
@@ -565,7 +566,7 @@ def test_a_state_lost_while_the_owner_has_the_line_never_leaves_it_there(known):
 @pytest.mark.parametrize("which", ["state", "pace"])
 def test_a_state_or_a_pace_that_cannot_be_written_sends_nothing_and_says_so(rig, which):
     """Else the same report would go out every minute."""
-    rig.sessions("camera-box")
+    rig.sessions("mediabox")
     rig.ask()
     parent = getattr(rig, which).parent
     parent.parent.mkdir(exist_ok=True)
@@ -630,9 +631,9 @@ def test_an_extend_outside_a_repos_hours_names_both():
              "time; without a booking it may hold it for 75 min, only 00:00-07:00). Its reason: \"r\".")
     look = LOOK.replace("holders", "asks")
     assert r.messages == (
-        ("camera-box", facts + " Please answer it: grant a booking (rig_lease_booking.py grant on dev1) or refuse "
+        ("mediabox", facts + " Please answer it: grant a booking (rig_lease_booking.py grant on dev1) or refuse "
                                "it." + look),
-        ("dcontroller", facts + " You get this because it reached no session of camera-box, which grants the bookings: "
+        ("dcontroller", facts + " You get this because it reached no session of mediabox, which grants the bookings: "
                                 "please see that the ask gets an answer." + look))
     assert r.owner is None
 

@@ -310,7 +310,7 @@ def due(venues: dict) -> list:
 
 
 def receiver(r: Record) -> str:
-    return r.to or ROUTE.get(r.project, r.project)
+    return common.name_now(r.to or ROUTE.get(r.project, r.project))
 
 
 def waits(r: Record) -> bool:

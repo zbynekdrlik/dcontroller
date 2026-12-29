@@ -29,6 +29,9 @@ import rig_lease_booking as rlb  # noqa: E402
 import rig_lease_sidecar as rsc  # noqa: E402
 
 US = "dcontroller"
+# A project's old name on the peer channel -> its name now (#427). A hold, a venue's older server or an alarm told before may
+# still say the old one, and a message to it reaches nobody. A line goes once nothing says it any more.
+RENAMED = {"camera-box": "mediabox"}
 TRIES, TRIES_WINDOW_S = 3, 600
 TOO_OFTEN = f"tried {TRIES} times in the last {TRIES_WINDOW_S // 60} minutes"
 KEPT = f"the last message in {TRIES_WINDOW_S // 60} minutes is a start's"
@@ -60,9 +63,13 @@ def read_lease():
         return json.load(r)
 
 
+def name_now(project: str) -> str:
+    return RENAMED.get(project, project)
+
+
 def project_of(entry: dict) -> str:
     """The peer channel's name of the project behind ENTRY's repo (the same as the repo's), "" when it names none."""
-    return str(entry.get("repo") or "").rsplit("/", 1)[-1].strip()
+    return name_now(str(entry.get("repo") or "").rsplit("/", 1)[-1].strip())
 
 
 def write_state(path: str, data: dict) -> None:

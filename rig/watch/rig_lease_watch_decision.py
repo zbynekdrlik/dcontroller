@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ on sys.path)
 import rig_lease_state as rls  # noqa: E402
 
-MANAGER, GRANTER = common.US, "camera-box"
+MANAGER, GRANTER = common.US, "mediabox"
 OWNER_AFTER_S = 1800
 
 
