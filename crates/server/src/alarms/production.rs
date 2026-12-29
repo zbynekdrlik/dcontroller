@@ -144,7 +144,8 @@ impl Stream {
     /// What is known of it at `now`: `says` is its service's word, `event`
     /// whether that one's event runs. A "yes" stands to the end of its
     /// event, also when OBS died in it. A "no" is forgotten only while OBS
-    /// is seen to run and nobody says what it does.
+    /// is seen to run and nobody says what it does. Without an event, an
+    /// OBS nobody can tell of does not stream.
     pub fn look(
         &mut self,
         says: Option<bool>,
@@ -159,6 +160,7 @@ impl Stream {
                 (now.saturating_sub(at) < SAID_STANDS).then_some((false, at))
             }
             (None, Some(_), _) | (None, None, Obs::Off) => Some((false, now)),
+            (None, None, Obs::Untold) if !event => Some((false, now)),
             (None, None, _) => None,
         };
         self.word.map(|(on, _)| on)
@@ -399,7 +401,10 @@ mod tests {
             Some(true),
             "alarms of it were open when the server stopped"
         );
-        assert_eq!(Stream::new(false).look(None, true, Runs, s(5)), None);
+        let mut st = Stream::new(false);
+        assert_eq!(st.look(None, false, Runs, s(5)), None);
+        assert_eq!(st.look(None, false, Untold, s(10)), Some(false));
+        assert_eq!(st.look(None, true, Untold, s(4000)), Some(false));
     }
 
     #[test]
