@@ -1072,7 +1072,10 @@ fn run(
             let was = streamer_pictures.remove(&l.name);
             let gets = |s: &api::service::Service| {
                 let b = ask(&agent, &streamer::url(s)).ok()?;
-                let now = vswitcher::pictures(&streamer::read(&b, &l.name).ok()?, &names);
+                let r = streamer::read(&b, &l.name).ok()?;
+                // Its one line is the strih's program, whatever it calls it.
+                let from: Vec<&str> = r.connections.iter().map(|c| c.source.as_str()).collect();
+                let now = vswitcher::pictures(&r, &from);
                 let grew = was.as_ref().and_then(|w| now.grew(w));
                 streamer_pictures.insert(l.name.clone(), now);
                 grew

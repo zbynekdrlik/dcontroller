@@ -344,8 +344,7 @@ fn with_obs_and_streamer_on_the_stream_pc_is_the_ones_the_program_comes_to() {
                     more(0)
                 ),
                 "/api/v1/inputs" if app == "streamer" => format!(
-                    r#"{{"sinceMs": 5, "picture": {{"from": "strih-a", "way": "jpeg-xs",
-                    "signal": "ok", "received": {}, "damaged": 0, "lost": 0}}}}"#,
+                    r#"{{"sinceMs": 5, "picture": {{"way": "jpeg-xs", "signal": "ok", "received": {}, "damaged": 0, "lost": 0}}}}"#,
                     more(1)
                 ),
                 "/api/status" => format!(
