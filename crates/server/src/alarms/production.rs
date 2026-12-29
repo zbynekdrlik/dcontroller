@@ -71,10 +71,12 @@ impl Read {
         let age = Duration::from_secs(u64::try_from(s.age_s?).ok()?);
         let says = s.status.pointer(&self.pointer)?;
         let runs = self.equals.as_ref().unwrap_or(&Value::Bool(true));
-        let says = readiness::same(says, runs);
-        // TODO on the air
-        let _ = planned;
-        Some((says, age))
+        // What of it anybody can see, asked only outside the plan's events.
+        let on_air = (self.on_air.as_ref())
+            .filter(|_| !planned)
+            .and_then(|p| s.status.pointer(p))
+            .is_none_or(|v| readiness::same(v, &Value::Bool(true)));
+        Some((readiness::same(says, runs) && on_air, age))
     }
 }
 
