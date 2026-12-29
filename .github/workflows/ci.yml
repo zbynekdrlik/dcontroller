@@ -247,9 +247,18 @@ jobs:
           printf '#!/bin/sh\nexit 1\n' | sudo tee /opt/mcontrol/mcontrol >/dev/null && sudo chmod +x /opt/mcontrol/mcontrol
           if sudo "$rel/install.sh" 2> "$dir/held"; then echo "installed over a lock with a config for the new release"; exit 1; fi
           grep -q 'ci/ci' "$dir/held"
-          sudo mv -f "$dir/installed" /opt/mcontrol/mcontrol
-          test "$(systemctl show -p MainPID --value mcontrol)" = "$pid"
           test "$(curl -fsS -H "$json" -d "{\"lease\":\"$lease\"}" "$url/api/locks/give" | jq .given)" = true
+          # Nor without a lock: a failed install would restore a program that
+          # refuses its config, and the venue would have no server (#422).
+          if sudo "$rel/install.sh" 2> "$dir/held"; then echo "installed without a way back"; exit 1; fi
+          grep -q 'could not come back' "$dir/held"
+          sudo mv -f "$dir/installed" /opt/mcontrol/mcontrol
+          # A server that runs and gives no answer about its locks (#422).
+          sudo kill -STOP "$pid"
+          if sudo "$rel/install.sh" 2> "$dir/held"; then echo "installed over a server that does not answer"; exit 1; fi
+          sudo kill -CONT "$pid"
+          grep -q 'gives no answer about its locks' "$dir/held"
+          test "$(systemctl show -p MainPID --value mcontrol)" = "$pid"
           cfg_sum=$(sudo sha256sum /etc/mcontrol/config.toml)
 
           # Update path: keeps the config, really restarts, still serves.

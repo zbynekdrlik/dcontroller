@@ -394,8 +394,11 @@ def test_what_the_test_needs_and_does_not_find_ends_it_before_a_recording(ports,
     assert not _lease_dir().exists() and evidence() == set()
 
 
-def test_the_painters_newest_start_says_how_it_draws(ports, tmp_path):
-    (ports.box / "presenter").write_text(TORN + PAGE_FLIP)
+@pytest.mark.parametrize("before, now", [(TORN, PAGE_FLIP), (TORN, ""), ("", "")], ids=["drawn-well-since", "silent-since", "silent"])
+def test_the_painters_newest_start_says_how_it_draws(ports, tmp_path, before, now):
+    """A painter that says nothing about its way goes on: its pictures are judged."""
+    (ports.box / "before").write_text("2026-12-26 frame-probe start: mode=paint run_id=1717 fps=60\n" + before)
+    (ports.box / "presenter").write_text(now)
     rc, report = release(ports, tmp_path)
     assert rc == 0 and lines(report, "painter")[0] == "cam4: run id 4242", report
 

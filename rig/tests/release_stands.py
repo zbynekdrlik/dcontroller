@@ -37,8 +37,10 @@ TORN = ("2026-12-28T22:49:16Z  WARN camera_box::probe::presenter: presenter: DRM
 
 BOX = {
     "systemctl": '[ "$1 $2" = "is-active cam2-painter" ] || exit 9; cat "$BOX/painter"',
-    "journalctl": 'case "$*" in *"frame-probe start"*) echo "2026-12-27 frame-probe start: mode=paint run_id=$(cat "$BOX/run_id") fps=60";; '
-                  '*presenter*) cat "$BOX/presenter";; esac',
+    # the painter's journal, an earlier start first; asked for a pattern (-g) as the real one is
+    "journalctl": '''while [ $# -gt 0 ] && [ "$1" != -g ]; do shift; done; [ -n "$2" ] || { echo "no pattern" >&2; exit 9; }
+{ cat "$BOX/before"; echo "2026-12-27 frame-probe start: mode=paint run_id=$(cat "$BOX/run_id") fps=60"; cat "$BOX/presenter"; } |
+/usr/bin/grep -iP -- "$2"''',
     "date": 'if [ "$1" = +%s%N ]; then echo $(($(cat "$BOX/now_ns") + OFF_NS)); else exec /bin/date "$@"; fi',
     # the time goes on, and so does the painter while a script sleeps: two markers, and its word about the tones
     "sleep": '''ms=$(/usr/bin/awk -v s="$1" 'BEGIN {printf "%d", s * 1000}'); "$BOX/later" $((ms * 1000000))
@@ -217,6 +219,7 @@ class ReleasePorts(FakePorts):
             (self.box / path).chmod(0o755)
         (self.box / "painter").write_text("active\n")
         (self.box / "run_id").write_text("4242")
+        (self.box / "before").write_text("")
         (self.box / "presenter").write_text(PAGE_FLIP)
         (self.box / "run" / "rig-qpsk-markers.csv").write_text(
             "# qpsk-params hz=442\nindex,frame_id,emit_ts_ns\n" + "".join(f"{i},{i * 30},{i}\n" for i in range(2000)))
