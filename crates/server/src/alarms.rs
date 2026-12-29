@@ -247,7 +247,7 @@ impl Judge {
         self.production.is_none()
             && self.track.is_some()
             && (self.cfg.production)
-                .answer(&s.services.snapshot(Instant::now()))
+                .answer(&s.services.snapshot(Instant::now()), true)
                 .is_some()
     }
 
@@ -283,7 +283,8 @@ impl Judge {
         }
         let mut video = readiness::video_now(&s.video);
         video.left_out.clone_from(&self.left_out);
-        let answer = self.cfg.production.answer(&services);
+        let planned = self.cfg.production.on_air.is_some() && crate::events::runs(s, unix);
+        let answer = self.cfg.production.answer(&services, planned);
         let production = watch.look(answer, up);
         if production != self.production {
             let was = self

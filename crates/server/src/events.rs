@@ -148,6 +148,18 @@ pub fn due(s: &Shared, unix: i64) -> bool {
     }
 }
 
+/// An event of the plan runs now. A plan that does not read is said and
+/// counts as one: nothing is hidden because of it.
+pub fn runs(s: &Shared, unix: i64) -> bool {
+    match s.history.event_plan() {
+        Ok(plan) => api::events_at(plan, unix, false).running.is_some(),
+        Err(e) => {
+            warn!(error = %e, "event plan: not read");
+            true
+        }
+    }
+}
+
 type Reply = Result<axum::Json<api::Events>, (StatusCode, String)>;
 
 fn failed(what: &str, e: String) -> (StatusCode, String) {
