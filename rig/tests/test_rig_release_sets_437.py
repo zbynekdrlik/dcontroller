@@ -8,6 +8,7 @@ import os
 import signal
 import threading
 from http.server import HTTPServer
+from urllib.error import URLError
 
 import pytest
 
@@ -180,9 +181,10 @@ def test_a_set_that_cannot_be_given_back_is_said_and_fails_nothing(ports, tmp_pa
     ports.sets.lose_give = True
     rc, report = release(ports, tmp_path)
     assert rc == 0
-    first, last = [ln for ln in lines(report, "clean-up") if "master-live" in ln]
+    [first] = [ln for ln in lines(report, "clean-up") if "master-live" in ln]
+    [last] = lines(report, "locks back")
     assert first.startswith("master-live: not given back yet (OSError: timed out), free by themselves in ") and first.endswith(" min")
-    assert last.startswith("at the end: master-live: not given back yet")
+    assert last.startswith("master-live: not given back yet")
     assert "pp-test-1/lock-lease" in evidence() and report["evidence"].endswith("pp-test-1"), "what gives them back is not lost"
 
 
@@ -194,7 +196,7 @@ def test_a_dcontroller_that_was_away_at_the_clean_up_gets_the_sets_back_after_th
             ports.sets.lose_give = False
     ports.at = at
     rc, report = release(ports, tmp_path)
-    assert rc == 0 and lines(report, "clean-up")[-1] == "at the end: master-live given back"
+    assert rc == 0 and _steps(report)[-1] == ("locks back", True) and lines(report, "locks back") == ["master-live given back"]
     assert left(ports) == {} and evidence() == set()
 
 
@@ -206,16 +208,19 @@ def test_a_dcontroller_that_only_starts_is_asked_again_for_the_sets(ports, tmp_p
         if len(asked) == 1:
             raise rt.rig_http.Answered(500, "just started, the production is not read yet")
         if len(asked) == 2:
-            raise rt.rig_http.urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+            raise URLError(ConnectionRefusedError(111, "Connection refused"))
+        if len(asked) == 3:
+            raise URLError(ConnectionResetError(104, "Connection reset by peer"))  # the box's proxy, with nobody behind it
         return post(what, body)
     ports.sets.post = starts
     rc, _ = release(ports, tmp_path)
-    assert rc == 0 and asked == ["take", "take", "take", "give"]
+    assert rc == 0 and asked == ["take"] * 4 + ["give"]
 
 
 @pytest.mark.parametrize("error, times", [
     (lambda: rt.rig_http.Answered(500, "not taken: disk I/O error"), 11), (lambda: rt.rig_http.Refusal(400, "who: no program"), 1),
-    (lambda: OSError("timed out"), 1), (lambda: ValueError("no JSON"), 1)])
+    (lambda: OSError("timed out"), 1), (lambda: ConnectionResetError(104, "reset"), 1), (lambda: URLError(TimeoutError("timed out")), 1),
+    (lambda: ValueError("no JSON"), 1)])
 def test_a_take_that_fails_is_no_held_set_and_only_a_start_is_waited_for(ports, tmp_path, error, times):
     asked = []
 
@@ -257,24 +262,25 @@ def test_a_disk_that_does_not_take_the_lease_gives_the_set_back(ports, tmp_path,
 def test_the_sets_of_a_killed_run_are_given_back_by_what_it_kept(tmp_path):
     server = HTTPServer(("127.0.0.1", 0), _Gives)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    kept, url = tmp_path / "lock-lease", f"http://127.0.0.1:{server.server_port}/api/readiness"
-    left_by = {"lease": "l-9", "until": 1_798_300_000, "locks": ["master-live"]}
+    kept = tmp_path / "lock-lease"
+    left_by = {"lease": "l-9", "until": 1_798_300_000, "locks": ["master-live"], "address": None,
+               "url": f"http://127.0.0.1:{server.server_port}/api/readiness"}
     try:
-        assert rr.live_lock.give_left(kept, url, None, "a test") == "", "it left none"
+        assert rr.live_lock.give_left(kept, "a test") == "", "it left none"
         for given, says in ((True, "master-live given back"), (False, "master-live: the hold was over already")):
             _Gives.given = given
             kept.write_text(json.dumps(left_by))
-            assert rr.live_lock.give_left(kept, url, None, "a test") == says and not kept.exists()
+            assert rr.live_lock.give_left(kept, "a test") == says and not kept.exists()
         assert _Gives.got == [("/api/locks/give", {"lease": "l-9"})] * 2
     finally:
         server.shutdown()
         server.server_close()
     kept.write_text(json.dumps(left_by))
-    said = rr.live_lock.give_left(kept, url, None, "a test")
+    said = rr.live_lock.give_left(kept, "a test")
     assert said.startswith("master-live may be held until 2026-12-26T") and str(kept) in said and kept.exists()
     for broken in ("", "l-9\n", "[]", '{"lease": "l-9"}'):
         kept.write_text(broken)
-        assert rr.live_lock.give_left(kept, url, None, "a test").startswith("what gives its sets back was not read from ")
+        assert rr.live_lock.give_left(kept, "a test").startswith("what gives its sets back was not read from ")
 
 
 def test_a_stop_while_the_sets_are_asked_for_gives_them_back(ports, tmp_path):

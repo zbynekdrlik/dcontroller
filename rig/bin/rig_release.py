@@ -796,8 +796,7 @@ class RigRelease(rt.RigTest):
         finally:
             self.held.close()
         if self.sets is not None and self.sets.lease:  # dcontroller was away at the clean-up
-            said = self._sets_back()[1]
-            next(s for s in report["steps"] if s["step"] == "clean-up")["lines"] += [f"at the end: {line}" for line in said]
+            self.add(rt.Step("locks back", *self._sets_back()))
             self.keep()
         if (report["verdict"] == "pass" and not (self.sets and self.sets.lease)) or decode.empty(self.dir):
             decode.forget(self.dir)

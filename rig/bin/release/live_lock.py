@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import urllib.error
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,8 +51,11 @@ def in_the_way(answer, names: list) -> str:
 
 
 def _not_begun(exc: OSError) -> bool:
-    """dcontroller did not do what it was asked, it only starts: nobody listened, or it said so (5xx)."""
-    return isinstance(exc, rig_http.Answered) and exc.code >= 500 or isinstance(getattr(exc, "reason", exc), ConnectionRefusedError)
+    """dcontroller did not do what it was asked, it only starts: it said so (5xx), or the question never left (a URLError: behind
+    the box's proxy a dcontroller that is down is a closed connection, not a refused one)."""
+    if isinstance(exc, urllib.error.URLError):
+        return not isinstance(exc.reason, TimeoutError)
+    return isinstance(exc, rig_http.Answered) and exc.code >= 500
 
 
 class Sets:
@@ -81,7 +85,8 @@ class Sets:
                 if not _not_begun(exc) or self.ports.monotonic() >= until:
                     raise
                 self.ports.sleep(1.0)
-        self.kept.write_text(json.dumps({"lease": self.lease, "until": self.until, "locks": self.names}) + "\n", encoding="utf-8")
+        self.kept.write_text(json.dumps({"lease": self.lease, "until": self.until, "locks": self.names, "url": self.url,
+                                         "address": self.address}) + "\n", encoding="utf-8")
         return _utc(self.until)
 
     def unanswered(self) -> str:
@@ -107,19 +112,19 @@ class Sets:
         return f"{', '.join(self.names)} given back" if given else f"{', '.join(self.names)}: the hold was over already"
 
 
-def give_left(kept: Path, url: str, address: str | None, client: str) -> str:
+def give_left(kept: Path, client: str) -> str:
     """The sets that a killed run left held, given back by what it KEPT -> what to say, "" when it left none."""
     try:
         held = json.loads(kept.read_text(encoding="utf-8"))
-        names, until = ", ".join(held["locks"]), _utc(held["until"])
-        body = {"lease": held["lease"]}
+        names, until, address = ", ".join(held["locks"]), _utc(held["until"]), held["address"]
+        url, body = urllib.parse.urljoin(held["url"], GIVE), {"lease": held["lease"]}
     except FileNotFoundError:
         return ""
     except NOT_READ as exc:
         return f"what gives its sets back was not read from {kept}: {type(exc).__name__}"
     try:
-        given = rig_http.post_json(urllib.parse.urljoin(url, GIVE), body, READ_S, client, address)["given"]
+        given = rig_http.post_json(url, body, READ_S, client, address)["given"]
         kept.unlink(missing_ok=True)
     except NOT_READ as exc:
-        return f"{names} may be held until {until}: not given back ({type(exc).__name__}: {exc}); {kept} has the lease"
+        return f"{names} may be held until {until}: not given back yet ({type(exc).__name__}: {exc}); {kept} has the lease"
     return f"{names} given back" if given else f"{names}: the hold was over already"

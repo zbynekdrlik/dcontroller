@@ -79,6 +79,7 @@ CHECK_MAX_S = 600  # a check's reads, a camera put-back's steps, each at their l
 # and judged, each step past its own limit:
 # rig_release.MAX_S (test_rig_release_259 checks it)
 RELEASE_MAX_S = 7 * 3600
+SETS_EVERY_S = 60
 RUNNING_STATES = ("active", "activating", "deactivating", "reloading")
 # the unit's stop timeout: the runner's clean-up after a stop (the running child's interruption, the load's stop,
 # OBS's check, the lease), each part past its own limit: rig_test.STOP_S (test_rig_test_obs_259 checks it)
@@ -173,6 +174,7 @@ class Routes:
     # One start or one listing at a time: the window between a start's first report and its unit is never seen
     # as a dead runner (re-entrant: a start checks the running tests under it).
     lock: threading.RLock = field(default_factory=threading.RLock)
+    sets_at: datetime | None = None  # when the sets of gone runners were last looked for
 
     # -- GET /rig-test.json -------------------------------------------------------------------------------
     def _view(self, report: dict) -> tuple:
@@ -197,7 +199,7 @@ class Routes:
             left = LEFT.get(store.kind_of(report), LEFT["test"])
             lines.append(f"its clean-up did not run or did not finish: {left}, and the lease stays held until its beat "
                          "is stale")
-            lines += self._sets_left(report)
+        lines += filter(None, [self._give_left(decode.root() / run_id)])
         dead = dict(report, ended=store.utc(self.now()), verdict="error",
                     steps=steps + [{"step": "runner", "ok": False, "lines": lines}])
         try:
@@ -206,15 +208,25 @@ class Routes:
             print(f"rig-test routes: {exc}", file=sys.stderr)
         return dead, False
 
-    def _sets_left(self, report: dict) -> list:
-        """The sets a killed release test still held (docs/work-locks.md) given back: nobody else has their lease."""
-        try:
-            facts = store.load_venues()[report["venue"]]
-            said = live_lock.give_left(decode.root() / str(report["id"]) / live_lock.KEPT, facts["readiness_url"],
-                                       facts["readiness_address"], f"dcontroller rig server for {report['id']}")
-        except (store.StoreError, KeyError, OSError) as exc:
-            said = f"whether it left a set held was not read: {type(exc).__name__}: {exc}"
-        return [said] if said else []
+    def _give_left(self, folder: Path) -> str:
+        """The sets that the release test of FOLDER, whose runner is gone, still held (docs/work-locks.md) given back: nobody
+        else has their lease -> what to say, "" when it left none."""
+        if not (folder / live_lock.KEPT).exists() or store.lock_held(str(folder)):
+            return ""
+        said = live_lock.give_left(folder / live_lock.KEPT, f"dcontroller rig server for {folder.name}")
+        print(f"rig-test routes: {folder.name}: {said}", file=sys.stderr)
+        return said
+
+    def _sets_left(self) -> None:
+        """What a gone runner still holds is tried again every SETS_EVERY_S: dcontroller, or this machine's network, was away."""
+        now = self.now()
+        if self.sets_at is None or (now - self.sets_at).total_seconds() >= SETS_EVERY_S:
+            self.sets_at = now
+            try:
+                for kept in sorted(decode.root().glob(f"*/{live_lock.KEPT}")):
+                    self._give_left(kept.parent)
+            except OSError as exc:  # the reports are answered all the same
+                self.read_log("the sets of gone runners", repr(exc))
 
     def listing(self) -> dict:
         running, runs, listed = [], [], dict.fromkeys(store.KINDS, 0)
@@ -229,6 +241,7 @@ class Routes:
                         running.append(dict({k: report.get(k) for k in ("id", "venue", "minutes", "started")}, kind=kind))
                     if shown:
                         runs.append(view)
+            self._sets_left()
         return {"running": running, "runs": runs, **self._leases()}
 
     def _leases(self) -> dict:
