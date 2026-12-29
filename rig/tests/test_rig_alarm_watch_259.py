@@ -752,7 +752,9 @@ def test_a_dead_strih_and_a_dead_stream_pc_are_a_page_each_once(known):
     start = known.docs["snv"]["open"][0]["start"]
     pages = dict(known.pages())
     assert len(known.pages()) == 2 and set(pages) == {f"page:strih-box-snv:{start}", f"page:stream-box-snv:{start}"}
-    assert ": strih neodpovedá alebo " in pages[f"page:strih-box-snv:{start}"]
+    # The same alarm says that no input gets a picture, though the program runs: the words name that, too.
+    assert ": strih neodpovedá, " in pages[f"page:strih-box-snv:{start}"]
+    assert all("alebo doň nejde žiadny obraz" in text for text in pages.values())
 
 
 @pytest.mark.parametrize("key, words, who", [
