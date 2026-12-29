@@ -26,8 +26,12 @@ CLOCK_HERE = ('coproc there { exec "$@"; }; pid=$there_PID; from=${there[0]}; to
 PROBE = (f"st=$(systemctl is-active {UNIT} 2>/dev/null || true); "
          f"rid=$(journalctl -b -u {UNIT} -o cat --no-pager -g 'frame-probe start' 2>/dev/null "
          r"| sed -n 's/.*frame-probe start: .*run_id=\([0-9][0-9]*\).*/\1/p' | tail -n 1); "
+         # its newest word on its way to the screen: past the card's page-flip it writes into the picture that is shown
+         f"way=$(journalctl -b -u {UNIT} -o cat --no-pager -g 'presenter: .*(page-flip|falling back to fbdev)' 2>/dev/null "
+         "| tail -n 1); "
+         "case \"$way\" in *'falling back to fbdev'*) way=fbdev;; *page-flip*) way=page-flip;; *) way=;; esac; "
          f"n1=$(wc -l < {MARKERS} 2>/dev/null || echo 0); sleep 2; n2=$(wc -l < {MARKERS} 2>/dev/null || echo 0); "
-         r"""printf 'active=%s\nrun_id=%s\nmarkers=%s\nmarkers2=%s\n' "$st" "$rid" "$n1" "$n2" """)
+         r"""printf 'active=%s\nrun_id=%s\nway=%s\nmarkers=%s\nmarkers2=%s\n' "$st" "$rid" "$way" "$n1" "$n2" """)
 
 
 def _whole(text: str | None) -> int | None:
@@ -54,6 +58,9 @@ def proved(out: str, off: float | None) -> tuple:
         faults.append(f"the painter does not run ({active})")
     if run_id is None:
         faults.append("the painter does not say its run id")
+    if got.get("way") == "fbdev":  # vstack issue 189; one that says nothing is judged by its pictures
+        faults.append("the painter draws torn pictures: it found the graphics card taken when it started; "
+                      f"{UNIT} has to be started again")
     if before is None or after is None:
         faults.append("the marker log was not read")
     elif after <= before:

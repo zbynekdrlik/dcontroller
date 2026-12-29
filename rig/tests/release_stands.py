@@ -30,10 +30,15 @@ T0_NS = 1_798_300_000_000_000_000  # the machines' clock at the runner's 0
 RELEASE = {"strih_login": "rig-strih-login", "box_user": "op", "loss_devices": ["mbc-pp", "foh-pp"], "av_expected_ms": -46}
 FILE = "2026-12-27 09-00-00.mkv"
 PHONES = "".join(f"phone={k} pictures=99999 skipped=0 longest_pause_ms=80 reconnects=0\n" for k in range(1, 5))
+# what the painter says at a start about its way to the screen (cam2's journal, 28.12.2026)
+PAGE_FLIP = "2026-12-28T16:31:27Z  INFO camera_box::probe::presenter: presenter: using DRM/KMS page-flip (/dev/dri/card0)\n"
+TORN = ("2026-12-28T22:49:16Z  WARN camera_box::probe::presenter: presenter: DRM/KMS unavailable (open DRM device /dev/dri/card1: "
+        "No such file or directory (os error 2)), falling back to fbdev (/dev/fb0)\n")
 
 BOX = {
     "systemctl": '[ "$1 $2" = "is-active cam2-painter" ] || exit 9; cat "$BOX/painter"',
-    "journalctl": 'echo "2026-12-27 frame-probe start: mode=paint run_id=$(cat "$BOX/run_id") fps=60"',
+    "journalctl": 'case "$*" in *"frame-probe start"*) echo "2026-12-27 frame-probe start: mode=paint run_id=$(cat "$BOX/run_id") fps=60";; '
+                  '*presenter*) cat "$BOX/presenter";; esac',
     "date": 'if [ "$1" = +%s%N ]; then echo $(($(cat "$BOX/now_ns") + OFF_NS)); else exec /bin/date "$@"; fi',
     # the time goes on, and so does the painter while a script sleeps: two markers, and its word about the tones
     "sleep": '''ms=$(/usr/bin/awk -v s="$1" 'BEGIN {printf "%d", s * 1000}'); "$BOX/later" $((ms * 1000000))
@@ -212,6 +217,7 @@ class ReleasePorts(FakePorts):
             (self.box / path).chmod(0o755)
         (self.box / "painter").write_text("active\n")
         (self.box / "run_id").write_text("4242")
+        (self.box / "presenter").write_text(PAGE_FLIP)
         (self.box / "run" / "rig-qpsk-markers.csv").write_text(
             "# qpsk-params hz=442\nindex,frame_id,emit_ts_ns\n" + "".join(f"{i},{i * 30},{i}\n" for i in range(2000)))
         (self.box / "run" / "rig-pilot-tones.csv").write_text("event,ts_ns,samples,detail\nstart,1,0,\n")
