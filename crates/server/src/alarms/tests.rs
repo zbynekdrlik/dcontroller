@@ -49,6 +49,9 @@ struct Venue {
     judge: Judge,
     unix: i64,
     production: Option<bool>,
+    /// restreamer's `obs_streaming` as it stands in its status; it leaves
+    /// the field out while it has no connection to OBS.
+    streams: Option<&'static str>,
     locked: bool,
     /// The dsync service answers.
     answers: bool,
@@ -59,8 +62,27 @@ struct Venue {
 
 impl Venue {
     fn new(history: &Arc<Store>) -> Self {
+        Self::with(history, "")
+    }
+
+    /// Its config asks for the stream as well (#422), and its plan has one
+    /// event: Monday 12.1.1970, 15:00 to 15:10. The looks begin at 14:46:40.
+    fn planned(history: &Arc<Store>) -> Self {
+        let event = api::EventSet {
+            slot: "1970-01-12".into(),
+            events: Some(vec![api::EventTimes {
+                from: "15:00".into(),
+                to: "15:10".into(),
+                name: "Service".into(),
+            }]),
+        };
+        history.set_events(&event, UNIX, "owner").unwrap();
+        Self::with(history, ", on_air = \"/obs_streaming\"")
+    }
+
+    fn with(history: &Arc<Store>, on_air: &str) -> Self {
         let cfg: Config = toml::from_str(&format!(
-            "production = {{ service = \"{RESTREAMER}\", pointer = \"/event_live\" }}"
+            "production = {{ service = \"{RESTREAMER}\", pointer = \"/event_live\"{on_air} }}"
         ))
         .unwrap();
         let begun = Instant::now();
@@ -70,6 +92,7 @@ impl Venue {
             begun,
             unix: UNIX,
             production: None,
+            streams: None,
             locked: true,
             answers: true,
             run: "r1",
@@ -84,7 +107,9 @@ impl Venue {
             let up = Duration::from_secs((self.unix - UNIX).unsigned_abs());
             let now = self.begun + up;
             if let Some(on) = self.production {
-                let status = format!(r#"{{"app": "restreamer", "event_live": {on}}}"#);
+                let streams =
+                    (self.streams).map_or(String::new(), |s| format!(r#", "obs_streaming": {s}"#));
+                let status = format!(r#"{{"app": "restreamer", "event_live": {on}{streams}}}"#);
                 let read = crate::services::parse(RESTREAMER, &status).unwrap();
                 self.s.services.put(read, now);
             }
@@ -136,6 +161,73 @@ fn key() -> String {
 }
 
 const NONE: [String; 0] = [];
+
+/// The looks up to `clock` (local) of the plan's day.
+fn until(v: &mut Venue, clock: (i64, i64)) {
+    let at = UNIX - (14 * 3600 + 46 * 60 + 40) + clock.0 * 3600 + clock.1 * 60;
+    v.looks(at - v.unix);
+}
+
+// #422, SNV 29.12.2026 01:43: restreamer checked its keys with an event of its
+// own, OBS sent nothing, and seven alarms of a production opened.
+#[test]
+fn an_event_that_sends_nothing_is_a_production_only_while_the_plan_has_one() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::planned(&db);
+    (v.production, v.streams) = (Some(true), Some("false"));
+    v.looks(60);
+    assert_eq!(v.answer().production, Some(api::Production::Off));
+    // The preparation of the planned one, before its stream begins.
+    until(&mut v, (15, 1));
+    assert_eq!(v.answer().production, Some(api::Production::On));
+    until(&mut v, (15, 10));
+    assert_eq!(v.answer().production, Some(api::Production::On));
+    until(&mut v, (15, 12));
+    assert_eq!(v.answer().production, Some(api::Production::Off));
+    // A stream nobody planned is one, as long as it lasts.
+    v.streams = Some("true");
+    v.looks(10);
+    assert_eq!(v.answer().production, Some(api::Production::On));
+    v.streams = Some("false");
+    v.looks(70);
+    assert_eq!(v.answer().production, Some(api::Production::Off));
+}
+
+#[test]
+fn a_status_that_stops_saying_whether_it_streams_changes_nothing() {
+    let db = Arc::new(Store::memory().unwrap());
+    for (said, is) in [
+        (Some("false"), api::Production::Off),
+        (Some("true"), api::Production::On),
+        // Never said since the start: nothing is hidden.
+        (None, api::Production::On),
+    ] {
+        for gone in [None, Some("null")] {
+            let mut v = Venue::planned(&db);
+            (v.production, v.streams) = (Some(true), said);
+            v.looks(30);
+            assert_eq!(v.answer().production, Some(is), "{said:?}");
+            v.streams = gone;
+            v.looks(90);
+            assert_eq!(v.answer().production, Some(is), "{said:?}, then {gone:?}");
+        }
+    }
+}
+
+#[test]
+fn a_plan_that_does_not_read_whole_hides_no_production() {
+    for sql in [
+        "INSERT INTO event_plan (slot, events, at, user) VALUES ('sunday', '{', 1, 'x')",
+        "DROP TABLE event_plan",
+    ] {
+        let db = Arc::new(Store::memory().unwrap());
+        let mut v = Venue::planned(&db);
+        db.conn().execute(sql, []).unwrap();
+        (v.production, v.streams) = (Some(true), Some("false"));
+        v.looks(30);
+        assert_eq!(v.answer().production, Some(api::Production::On), "{sql}");
+    }
+}
 
 #[test]
 fn during_a_production_a_fault_is_a_row_with_its_start_and_its_end() {

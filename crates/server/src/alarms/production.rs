@@ -35,8 +35,7 @@ pub struct Read {
     /// A second field of that status, `true` while the stream is on the air
     /// (restreamer's `/obs_streaming`). Outside the plan's events it has to
     /// say so too (#422): the service starts an event for a check of its own
-    /// as well, and nobody sees that one. Without it, or in a status that
-    /// lacks it, `pointer` alone decides.
+    /// as well, and nobody sees that one. Without it `pointer` alone decides.
     #[serde(default)]
     pub on_air: Option<String>,
 }
@@ -62,21 +61,27 @@ impl Read {
             .map_err(|e| format!("[alarms] {e}"))
     }
 
-    /// What the service's last answer says and how old it is; `None` when
-    /// it never answered or its status has no such field. `planned`: an
-    /// event of the plan runs now.
-    pub fn answer(&self, services: &[Service], planned: bool) -> Option<(bool, Duration)> {
+    /// Its service among `services`.
+    fn of<'a>(&self, services: &'a [Service]) -> Option<&'a Service> {
         let id = crate::services::address(&self.service).ok()?;
-        let s = services.iter().find(|s| s.id.eq_ignore_ascii_case(&id))?;
+        services.iter().find(|s| s.id.eq_ignore_ascii_case(&id))
+    }
+
+    /// Whether the stream is on the air, as the service's last answer says
+    /// it; `None` when that says nothing of it.
+    pub fn streams(&self, services: &[Service]) -> Option<bool> {
+        let pointer = self.on_air.as_ref()?;
+        self.of(services)?.status.pointer(pointer)?.as_bool()
+    }
+
+    /// What the service's last answer says and how old it is; `None` when
+    /// it never answered or its status has no such field.
+    pub fn answer(&self, services: &[Service]) -> Option<(bool, Duration)> {
+        let s = self.of(services)?;
         let age = Duration::from_secs(u64::try_from(s.age_s?).ok()?);
         let says = s.status.pointer(&self.pointer)?;
         let runs = self.equals.as_ref().unwrap_or(&Value::Bool(true));
-        // What of it anybody can see, asked only outside the plan's events.
-        let on_air = (self.on_air.as_ref())
-            .filter(|_| !planned)
-            .and_then(|p| s.status.pointer(p))
-            .is_none_or(|v| readiness::same(v, &Value::Bool(true)));
-        Some((readiness::same(says, runs) && on_air, age))
+        Some((readiness::same(says, runs), age))
     }
 }
 
@@ -194,49 +199,33 @@ mod tests {
         assert!(whole.check(&ids).unwrap_err().contains("names no field"));
         let mut svc = crate::services::parse(&ids[0], r#"{"event_live": true}"#).unwrap();
         svc.age_s = Some(7);
-        assert_eq!(
-            read.answer(std::slice::from_ref(&svc), false),
-            says(true, 7)
-        );
+        assert_eq!(read.answer(std::slice::from_ref(&svc)), says(true, 7));
         // Its last answer stays its answer while it is silent.
         svc.error = Some("timed out".into());
-        assert_eq!(
-            read.answer(std::slice::from_ref(&svc), false),
-            says(true, 7)
-        );
+        assert_eq!(read.answer(std::slice::from_ref(&svc)), says(true, 7));
         // Compared with what the config says, `true` when it says none.
         let word = Read {
             equals: Some("live".into()),
             ..read.clone()
         };
-        assert_eq!(
-            word.answer(std::slice::from_ref(&svc), false),
-            says(false, 7)
-        );
+        assert_eq!(word.answer(std::slice::from_ref(&svc)), says(false, 7));
         let bare = Read {
             equals: None,
             ..read.clone()
         };
-        assert_eq!(
-            bare.answer(std::slice::from_ref(&svc), false),
-            says(true, 7)
-        );
+        assert_eq!(bare.answer(std::slice::from_ref(&svc)), says(true, 7));
         // No such field, never answered, not listed: no answer.
         let other = crate::services::parse(&ids[0], "{}").unwrap();
-        assert_eq!(read.answer(&[other], false), None);
+        assert_eq!(read.answer(&[other]), None);
         svc.age_s = None;
-        assert_eq!(read.answer(&[svc], false), None);
-        assert_eq!(read.answer(&[], false), None);
+        assert_eq!(read.answer(&[svc]), None);
+        assert_eq!(read.answer(&[]), None);
     }
 
-    // #422, SNV 29.12.2026 01:43: restreamer checked its keys with an event of
-    // its own, OBS sent nothing, and seven alarms of a production opened.
     #[test]
-    fn outside_the_plan_an_event_that_sends_nothing_is_no_production() {
-        let read: Read = toml::from_str(
-            "service = \"10.0.0.24:8910\"\npointer = \"/event_live\"\non_air = \"/obs_streaming\"",
-        )
-        .unwrap();
+    fn the_stream_is_a_second_field_that_may_say_nothing() {
+        let bare = "service = \"10.0.0.24:8910\"\npointer = \"/event_live\"";
+        let read: Read = toml::from_str(&format!("{bare}\non_air = \"/obs_streaming\"")).unwrap();
         let ids = ["10.0.0.24:8910".to_owned()];
         read.check(&ids).unwrap();
         let whole = Read {
@@ -244,27 +233,18 @@ mod tests {
             ..read.clone()
         };
         assert!(whole.check(&ids).unwrap_err().contains("names no field"));
-        let status = |live: bool, streams: Option<bool>| {
-            let streams = streams.map_or(String::new(), |s| format!(", \"obs_streaming\": {s}"));
-            let text = format!("{{\"event_live\": {live}{streams}}}");
-            let mut svc = crate::services::parse(&ids[0], &text).unwrap();
-            svc.age_s = Some(0);
-            [svc]
-        };
-        // Its check at night, and the hour before a planned service begins.
-        assert_eq!(
-            read.answer(&status(true, Some(false)), false),
-            says(false, 0)
-        );
-        assert_eq!(read.answer(&status(true, Some(false)), true), says(true, 0));
-        // A stream nobody planned is one, and so is a status that does not say.
-        assert_eq!(read.answer(&status(true, Some(true)), false), says(true, 0));
-        assert_eq!(read.answer(&status(true, None), false), says(true, 0));
-        // No event: OBS alone makes none.
-        assert_eq!(
-            read.answer(&status(false, Some(true)), true),
-            says(false, 0)
-        );
+        for (status, says) in [
+            (r#"{"obs_streaming": true}"#, Some(true)),
+            (r#"{"obs_streaming": false}"#, Some(false)),
+            (r#"{"obs_streaming": null}"#, None),
+            (r#"{"event_live": true}"#, None),
+        ] {
+            let svc = [crate::services::parse(&ids[0], status).unwrap()];
+            assert_eq!(read.streams(&svc), says, "{status}");
+            let without: Read = toml::from_str(bare).unwrap();
+            assert_eq!(without.streams(&svc), None);
+        }
+        assert_eq!(read.streams(&[]), None);
     }
 
     #[test]

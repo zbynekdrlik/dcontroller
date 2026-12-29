@@ -26,6 +26,11 @@ impl Store {
     /// The plan, by slot. An entry this build cannot read is left out and
     /// said: its day then has its weekday's events.
     pub fn event_plan(&self) -> Result<Vec<api::EventSlot>, String> {
+        self.plan_read().map(|(plan, _)| plan)
+    }
+
+    /// The plan and how many entries were left out of it.
+    fn plan_read(&self) -> Result<(Vec<api::EventSlot>, usize), String> {
         let db = self.conn();
         let mut q = db
             .prepare("SELECT slot, events FROM event_plan ORDER BY slot")
@@ -35,7 +40,8 @@ impl Store {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        Ok(rows
+        let stored = rows.len();
+        let plan: Vec<api::EventSlot> = rows
             .into_iter()
             .filter_map(|(slot, json)| match serde_json::from_str(&json) {
                 Ok(events) => Some(api::EventSlot { slot, events }),
@@ -44,7 +50,9 @@ impl Store {
                     None
                 }
             })
-            .collect())
+            .collect();
+        let left_out = stored - plan.len();
+        Ok((plan, left_out))
     }
 
     /// Sets a slot's events or takes its entry out, by `user` at `at`; dates
@@ -148,11 +156,11 @@ pub fn due(s: &Shared, unix: i64) -> bool {
     }
 }
 
-/// An event of the plan runs now. A plan that does not read is said and
-/// counts as one: nothing is hidden because of it.
+/// An event of the plan runs now. A plan that does not read, or not whole,
+/// is said and counts as one: nothing is hidden because of it.
 pub fn runs(s: &Shared, unix: i64) -> bool {
-    match s.history.event_plan() {
-        Ok(plan) => api::events_at(plan, unix, false).running.is_some(),
+    match s.history.plan_read() {
+        Ok((plan, left_out)) => left_out > 0 || api::events_at(plan, unix, false).running.is_some(),
         Err(e) => {
             warn!(error = %e, "event plan: not read");
             true

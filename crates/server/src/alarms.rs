@@ -193,6 +193,10 @@ pub struct Judge {
     /// `None` until the open alarms of the server before were read.
     track: Option<(production::Watch, Tracker)>,
     production: Option<api::Production>,
+    /// Whether the stream was on the air when its service last said it
+    /// (`on_air`, #422). A service without a connection to OBS leaves it
+    /// out, and then nothing new streams. Never said: it may be.
+    streams: Option<bool>,
     /// When the production was seen to begin, and when each line and
     /// camera was last part of another alarm: what it lost up to then is
     /// no alarm of its own. Kept for the window a loss counts in.
@@ -227,6 +231,7 @@ impl Judge {
             begun,
             track: None,
             production: None,
+            streams: None,
             began: None,
             parts: HashMap::new(),
             left_out: Vec::new(),
@@ -247,7 +252,7 @@ impl Judge {
         self.production.is_none()
             && self.track.is_some()
             && (self.cfg.production)
-                .answer(&s.services.snapshot(Instant::now()), true)
+                .answer(&s.services.snapshot(Instant::now()))
                 .is_some()
     }
 
@@ -283,8 +288,10 @@ impl Judge {
         }
         let mut video = readiness::video_now(&s.video);
         video.left_out.clone_from(&self.left_out);
-        let planned = self.cfg.production.on_air.is_some() && crate::events::runs(s, unix);
-        let answer = self.cfg.production.answer(&services, planned);
+        let read = &self.cfg.production;
+        self.streams = read.streams(&services).or(self.streams);
+        let seen = self.streams != Some(false) || crate::events::runs(s, unix);
+        let answer = (read.answer(&services)).map(|(says, age)| (says && seen, age));
         let production = watch.look(answer, up);
         if production != self.production {
             let was = self
