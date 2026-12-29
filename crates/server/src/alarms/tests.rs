@@ -278,6 +278,36 @@ fn a_stream_pc_switched_off_with_its_event_left_on_starts_no_production() {
     assert_eq!(v.answer().production, Some(api::Production::Off));
 }
 
+// The second review of 1.20.7: a trouble of OBS's own ended a production that
+// ran, and so did a restart of the server.
+#[test]
+fn a_trouble_of_obs_ends_no_production_nobody_else_can_tell() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::planned(&db);
+    v.production = Some(true);
+    v.looks(10);
+    assert_eq!(v.answer().production, Some(api::Production::On));
+    v.obs = Some(
+        r#"{"app": "obs", "state": "on", "health": "warn", "problems": ["Vstup kamery stojí"]}"#,
+    );
+    v.looks(180);
+    assert_eq!(v.answer().production, Some(api::Production::On));
+}
+
+#[test]
+fn a_production_obs_died_in_goes_on_after_a_restart_of_the_server() {
+    let db = Arc::new(Store::memory().unwrap());
+    let mut v = Venue::planned(&db);
+    (v.production, v.streams, v.locked) = (Some(true), Some("true"), false);
+    v.looks(60);
+    assert_eq!(v.open(), [key()]);
+    let mut v = Venue::planned(&db);
+    (v.production, v.obs, v.locked) = (Some(true), OFF, false);
+    v.looks(120);
+    assert_eq!(v.answer().production, Some(api::Production::On));
+    assert_eq!(v.open(), [key()]);
+}
+
 #[test]
 fn a_check_during_the_start_waits_for_what_obs_says() {
     let db = Arc::new(Store::memory().unwrap());
