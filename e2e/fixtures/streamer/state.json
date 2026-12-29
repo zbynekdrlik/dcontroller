@@ -1,0 +1,46 @@
+{
+    "api": 1,
+    "version": "0.3.0",
+    "box": "stream-sim",
+    "rev": 4,
+    "atMs": 1798551124057,
+    "program": "pre",
+    "preview": "post",
+    "transition": {
+        "active": false,
+        "kind": "cut",
+        "durationMs": 0
+    },
+    "fadeMs": 2000,
+    "sources": [
+        {
+            "id": "pre",
+            "name": "PRE",
+            "signal": "ok"
+        },
+        {
+            "id": "pro",
+            "name": "PRO",
+            "signal": "ok"
+        },
+        {
+            "id": "post",
+            "name": "POST",
+            "signal": "ok"
+        },
+        {
+            "id": "test",
+            "name": "TEST",
+            "signal": "ok"
+        }
+    ],
+    "broadcast": {
+        "on": false,
+        "state": "off"
+    },
+    "recording": {
+        "on": false,
+        "state": "off"
+    },
+    "alerts": []
+}

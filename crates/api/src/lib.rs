@@ -917,7 +917,8 @@ pub struct LeaveOut {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoNode {
     pub name: String,
-    /// `cambox`, `obs`; `vswitcher` while a strih is read from it (#329).
+    /// `cambox`, `obs`; `vswitcher` while a strih is read from it (#329),
+    /// `streamer` while a stream PC is (#434).
     pub kind: String,
     /// Seconds since its last answer; `None`: never.
     pub age_s: Option<i64>,
@@ -948,10 +949,11 @@ pub struct VideoNode {
     pub run_id: Option<String>,
 }
 
-/// The kinds of a node that cuts pictures: OBS, or vswitcher in its place
-/// on a strih (#329).
+/// The kinds of a node that cuts pictures: OBS, or in its place vswitcher
+/// on a strih (#329) and streamer on a stream PC (#434).
 pub const OBS: &str = "obs";
 pub const VSWITCHER: &str = "vswitcher";
+pub const STREAMER: &str = "streamer";
 
 impl VideoNode {
     /// Its newest asks found nothing at its address
@@ -984,7 +986,9 @@ impl VideoNode {
         if self.kind.eq_ignore_ascii_case(OBS) {
             Some("OBS")
         } else if self.kind.eq_ignore_ascii_case(VSWITCHER) {
-            Some("vswitcher")
+            Some(VSWITCHER)
+        } else if self.kind.eq_ignore_ascii_case(STREAMER) {
+            Some(STREAMER)
         } else {
             None
         }

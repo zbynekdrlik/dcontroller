@@ -1005,6 +1005,56 @@ fn a_strih_that_vswitcher_cuts_is_judged_as_an_obs_box_by_its_own_name() {
 }
 
 #[test]
+fn a_stream_pc_that_streamer_has_is_judged_by_streamers_own_words() {
+    // #434: OBS is installed beside it, off, as the way back.
+    let mut r = well();
+    let on = |port: u16, app: &str, state: &str| {
+        service(
+            &format!("{STREAM}:{port}"),
+            json!({"app": app, "health": "ok", "contract": 2, "state": state,
+                "machine": {"name": "stream-snv", "addresses": [STREAM]}}),
+        )
+    };
+    r.services.push(on(8899, "obs", "off"));
+    r.services.push(on(8893, "machine", "on"));
+    assert_eq!(
+        keys(&look(&r)),
+        ["silent:stream-snv"],
+        "as an OBS box it would be dead"
+    );
+    r.services.push(on(8785, "streamer", "on"));
+    let i = r.services.len() - 1;
+    let n = r.video.nodes.iter_mut().find(|n| n.name == "stream-snv");
+    n.unwrap().kind = "streamer".into();
+    assert_eq!(keys(&look(&r)), [] as [&str; 0]);
+    // Its trouble is said in its words, for it to act on.
+    let mut bad = r.clone();
+    bad.services[i].health = Some("bad".into());
+    bad.services[i].problems = vec!["Vysielanie nejde von, streamer sa pripája znova".into()];
+    assert_eq!(
+        wrongs(&look(&bad)),
+        [(
+            "obs:stream-snv",
+            "streamer on stream-snv: Vysielanie nejde von, streamer sa pripája znova",
+            "streamer"
+        )]
+    );
+    // It ended: the PC's other services answer on.
+    down(&mut r.services[i]);
+    node_down(&mut r, "stream-snv");
+    let l = look(&r);
+    assert!(
+        wrongs(&l).contains(&(
+            "silent:stream-snv",
+            "streamer on stream-snv does not run",
+            "streamer"
+        )),
+        "{:?}",
+        wrongs(&l)
+    );
+}
+
+#[test]
 fn a_dead_vswitcher_is_not_its_whole_pc_while_another_service_there_answers() {
     // #329: the node is read from vswitcher's own port, so it falls silent
     // with it, where OBS's follower answers on.

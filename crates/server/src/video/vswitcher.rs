@@ -44,22 +44,9 @@ pub fn on<'a>(
     held: bool,
     obs_gets: impl FnOnce() -> Option<bool>,
 ) -> Option<&'a Service> {
-    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-    if !same(&node.kind, api::OBS) {
-        return None;
-    }
-    let there = |app: &str| {
-        services.iter().find(|s| {
-            s.app.as_deref().is_some_and(|a| same(a, app))
-                && s.state.as_deref() == Some("on")
-                && s.machine
-                    .as_ref()
-                    .is_some_and(|m| same(&m.name, &node.name))
-        })
-    };
-    let s = there(APP)?;
+    let s = says_on(node, services, APP)?;
     let silent = s.error.is_some();
-    let obs_on = there(api::OBS).is_some_and(|o| o.error.is_none());
+    let obs_on = says_on(node, services, api::OBS).is_some_and(|o| o.error.is_none());
     let cuts = if silent && !held {
         false
     } else if obs_on {
@@ -68,6 +55,26 @@ pub fn on<'a>(
         true
     };
     cuts.then_some(s)
+}
+
+/// The service of `app` on the machine of `node`, a box the node list
+/// names as an OBS one, whose newest answer said `on`.
+pub(super) fn says_on<'a>(
+    node: &Listed,
+    services: &'a [Service],
+    app: &str,
+) -> Option<&'a Service> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let there = |s: &&Service| {
+        s.app.as_deref().is_some_and(|a| same(a, app))
+            && s.state.as_deref() == Some("on")
+            && s.machine
+                .as_ref()
+                .is_some_and(|m| same(&m.name, &node.name))
+    };
+    same(&node.kind, api::OBS)
+        .then(|| services.iter().find(there))
+        .flatten()
 }
 
 /// The pictures of the venue's cameras that `read` counts, by line.
@@ -126,8 +133,11 @@ fn qualities(body: &str) -> HashMap<String, (f64, Option<f64>)> {
 /// refuses the read.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-struct Camera {
+pub(super) struct Camera {
     camera: Value,
+    /// The computer that sends the strih's program, as streamer says it
+    /// (#434); a camera is named by `camera`.
+    pub(super) from: Value,
     way: Value,
     signal: Value,
     received: Value,
@@ -192,7 +202,7 @@ pub fn read(
     })
 }
 
-fn line(
+pub(super) fn line(
     camera: String,
     c: Camera,
     quality: Option<(f64, Option<f64>)>,

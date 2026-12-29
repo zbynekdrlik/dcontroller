@@ -1,0 +1,29 @@
+{
+    "sinceMs": 1798560000000,
+    "picture": {
+        "from": "strih-snv",
+        "way": "jpeg-xs",
+        "signal": "ok",
+        "received": 90000,
+        "damaged": 0,
+        "lost": 0,
+        "shown": 90000,
+        "repeated": 0,
+        "dropped": 0,
+        "offClock": 0,
+        "latencyMs": 910,
+        "resendHoldMs": 893,
+        "asked": 12,
+        "askedSlices": 30,
+        "recovered": 12,
+        "tooLate": 0
+    },
+    "sound": {
+        "signal": "ok",
+        "delayMs": 147,
+        "packets": 900000,
+        "lost": 0,
+        "gaps": 0,
+        "underruns": 0
+    }
+}

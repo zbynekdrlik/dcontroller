@@ -239,3 +239,76 @@ fn with_both_programs_on_the_strih_is_read_from_the_one_whose_cameras_come() {
     until("OBS has them again", || kind().as_deref() == Some("obs"));
     stop.store(true, Ordering::Relaxed);
 }
+
+#[test]
+fn a_stream_pc_is_read_from_the_streamer_that_is_on_there_and_from_obs_again() {
+    // #434: OBS's follower answers on beside it, its counts standing still.
+    let streams = Arc::new(AtomicBool::new(true));
+    let now = Arc::clone(&streams);
+    let serve_as = move |app: &'static str| {
+        move |path: &str, me: &str| {
+            let on = now.load(Ordering::Relaxed) == (app == "streamer");
+            let state = if on { "on" } else { "off" };
+            Some(match path {
+                "/nodes" => format!(
+                    r#"{{"schema": 1, "nodes": [
+                    {{"name": "stream-sim", "kind": "obs", "url": "http://{me}/obs"}}]}}"#
+                ),
+                "/obs" => r#"{"schema": 1, "run_id": "obs", "connections": [
+                    {"id": "jxs:stream-sim:JXS PGM src", "source": "strih-a", "sink": "stream-sim",
+                     "kind": "jxs", "direction": "in", "frames_received": 7}]}"#
+                    .to_owned(),
+                // The simulator's own status.
+                "/api/status" if app == "streamer" => {
+                    include_str!("../../../../e2e/fixtures/streamer/status.json")
+                        .replace(r#""state": "on""#, &format!(r#""state": "{state}""#))
+                }
+                "/api/v1/inputs" if app == "streamer" => {
+                    include_str!("../../../../e2e/fixtures/streamer/inputs.json").to_owned()
+                }
+                "/api/status" => format!(
+                    r#"{{"app": "obs", "run_id": "obs", "health": "ok", "problems": [],
+                    "contract": 2, "state": "{state}",
+                    "machine": {{"name": "stream-sim", "addresses": []}}}}"#
+                ),
+                _ => return None,
+            })
+        }
+    };
+    let obs = serve(serve_as.clone()("obs"));
+    let streamer = serve(serve_as("streamer"));
+    let stop = Arc::new(AtomicBool::new(false));
+    let services = Arc::new(mcontrol::services::Services::new(&[obs.clone(), streamer]));
+    mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
+    until("both are read", || {
+        let s = services.snapshot(Instant::now());
+        s.iter().all(|s| s.state.is_some())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let history = mcontrol::history::Store::open(&dir.path().join("h.db")).unwrap();
+    let latest = mcontrol::video::Latest::default();
+    mcontrol::video::start(
+        Some(format!("http://{obs}/nodes")),
+        Arc::clone(&latest),
+        services,
+        Arc::new(history),
+        Arc::clone(&stop),
+    );
+    let read = || {
+        let (_, nodes, lines) = mcontrol::video::live(&latest);
+        let n = nodes.into_iter().find(|n| n.name == "stream-sim")?;
+        let line = lines.first()?;
+        let of = (line.conn.id.clone(), line.conn.frames_received.as_u64());
+        n.run_id.map(|run| (n.kind, run, of))
+    };
+    until("it is read", || read().is_some());
+    let (kind, run, line) = read().unwrap();
+    let pgm = || "jxs:stream-sim:JXS PGM src".to_owned();
+    assert_eq!((kind.as_str(), line), ("streamer", (pgm(), Some(90_000))));
+    assert_ne!(run, "obs");
+    streams.store(false, Ordering::Relaxed);
+    until("OBS has the PC again", || {
+        read().is_some_and(|r| r == ("obs".into(), "obs".into(), (pgm(), Some(7))))
+    });
+    stop.store(true, Ordering::Relaxed);
+}

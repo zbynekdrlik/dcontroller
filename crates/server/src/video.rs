@@ -21,6 +21,7 @@ use serde::Deserialize;
 use tracing::{info, warn};
 
 mod received;
+mod streamer;
 mod vswitcher;
 pub use received::delta_received;
 
@@ -1046,38 +1047,47 @@ fn run(
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            // The strih that vswitcher cuts is read from it (#329).
-            let held = {
+            // The strih that vswitcher cuts is read from it (#329), the
+            // stream PC that streamer has from that (#434).
+            let kind_was = {
                 let st = latest.read().unwrap_or_else(|e| e.into_inner());
-                st.nodes
-                    .iter()
-                    .any(|(n, _)| n.name == l.name && n.kind == api::VSWITCHER)
+                let node = st.nodes.iter().find(|(n, _)| n.name == l.name);
+                node.map(|(n, _)| n.kind.clone())
             };
+            let held = |kind: &str| kind_was.as_deref() == Some(kind);
             // Whether OBS gets the cameras' pictures, asked only while both
             // programs say they are on: more than at the round before.
             let was = obs_pictures.remove(&l.name);
-            let cuts = vswitcher::on(l, &known, held, || {
+            let streams = streamer::on(l, &known, held(api::STREAMER));
+            let cuts = vswitcher::on(l, &known, held(api::VSWITCHER), || {
                 let r = ask(&agent, &l.url).and_then(|b| parse_node(&b)).ok()?;
                 let now = vswitcher::pictures(&r, &cameras);
                 let grew = was.as_ref().and_then(|w| now.grew(w));
                 obs_pictures.insert(l.name.clone(), now);
                 grew
             });
-            let read = match cuts {
-                Some(s) => ask(&agent, &vswitcher::url(s)).and_then(|b| {
+            let read = match (cuts, streams) {
+                (Some(s), _) => ask(&agent, &vswitcher::url(s)).and_then(|b| {
                     // Without its quality a line goes on as it is.
                     let quality = ask(&agent, &vswitcher::quality_url(s)).unwrap_or_default();
                     vswitcher::read(&b, &quality, &l.name, s, &cameras, t)
                 }),
-                None => ask(&agent, &l.url).and_then(|b| parse_node(&b)),
+                (None, Some(s)) => {
+                    ask(&agent, &streamer::url(s)).and_then(|b| streamer::read(&b, &l.name, s))
+                }
+                (None, None) => ask(&agent, &l.url).and_then(|b| parse_node(&b)),
             };
             let mut st = latest.write().unwrap_or_else(|e| e.into_inner());
             let Some(slot) = st.nodes.iter().position(|(n, _)| n.name == l.name) else {
                 continue;
             };
-            let kind = cuts.map_or(l.kind.as_str(), |_| api::VSWITCHER);
+            let kind = match (cuts, streams) {
+                (Some(_), _) => api::VSWITCHER,
+                (None, Some(_)) => api::STREAMER,
+                (None, None) => l.kind.as_str(),
+            };
             if st.nodes[slot].0.kind != kind {
-                info!(node = %l.name, was = %st.nodes[slot].0.kind, now = %kind, from = %cuts.map_or(l.url.as_str(), |s| s.id.as_str()), "video: the node is read from another program");
+                info!(node = %l.name, was = %st.nodes[slot].0.kind, now = %kind, from = %cuts.or(streams).map_or(l.url.as_str(), |s| s.id.as_str()), "video: the node is read from another program");
                 st.nodes[slot].0.kind = kind.to_owned();
                 // The other one's run is not this one's, and what it
                 // counted before is no loss of now.

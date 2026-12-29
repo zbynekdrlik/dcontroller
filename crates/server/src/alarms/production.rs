@@ -78,7 +78,10 @@ impl Read {
         self.of(services)?.status.pointer(pointer)?.as_bool()
     }
 
-    /// What OBS's own service (`app: obs`) on its service's machine says.
+    /// What the service of the program that streams on its service's
+    /// machine says: OBS's own (`app: obs`), or streamer (#434). Of the two,
+    /// installed beside each other, the one that runs has the word; an OBS
+    /// that is off is no "off" while streamer says a trouble.
     pub fn obs(&self, services: &[Service]) -> Obs {
         let Some(of) = self.of(services) else {
             return Obs::Untold;
@@ -88,15 +91,30 @@ impl Read {
             s.host.eq_ignore_ascii_case(&of.host)
                 || machine(s).is_some_and(|m| Some(m) == machine(of))
         };
-        let obs = (services.iter().filter(there)).find(|s| s.app.as_deref() == Some("obs"));
-        let heard = |s: &&Service| {
-            let age = s.age_s.and_then(|a| u64::try_from(a).ok());
-            s.error.is_none() && age.is_some_and(|a| a <= super::judge::STUCK.as_secs())
+        let streams = |s: &&Service| {
+            let app = s.app.as_deref();
+            app.is_some_and(|a| [mcontrol_api::OBS, mcontrol_api::STREAMER].contains(&a))
         };
-        match obs.filter(heard).map(|s| (s.off(), s.health.as_deref())) {
-            Some((false, Some("ok"))) => Obs::Runs,
-            Some((true, Some("ok"))) => Obs::Off,
-            _ => Obs::Untold,
+        let says = |s: &Service| {
+            let age = s.age_s.and_then(|a| u64::try_from(a).ok());
+            let heard =
+                s.error.is_none() && age.is_some_and(|a| a <= super::judge::STUCK.as_secs());
+            match s.health.as_deref().filter(|_| heard) {
+                Some("ok") if s.off() => Obs::Off,
+                Some("ok") => Obs::Runs,
+                _ => Obs::Untold,
+            }
+        };
+        let said: Vec<Obs> = (services.iter().filter(there).filter(streams))
+            .map(says)
+            .collect();
+        let any = |o: Obs| said.contains(&o);
+        if any(Obs::Runs) {
+            Obs::Runs
+        } else if any(Obs::Off) && !any(Obs::Untold) {
+            Obs::Off
+        } else {
+            Obs::Untold
         }
     }
 
@@ -111,7 +129,8 @@ impl Read {
     }
 }
 
-/// OBS on the stream's PC, as its own service says it.
+/// OBS, or streamer in its place, on the stream's PC, as its own service
+/// says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Obs {
     /// It runs and is well.
@@ -371,6 +390,41 @@ mod tests {
         let other = service("stream.lan:8896", "vcapture", "stream-snv", "on", "ok");
         assert_eq!(says(other), Obs::Untold);
         assert_eq!(read.obs(&[runs]), Obs::Untold, "without its own service");
+    }
+
+    #[test]
+    fn of_obs_and_streamer_on_one_pc_the_one_that_runs_has_the_word() {
+        // #434: OBS stays installed as the way back.
+        let read: Read =
+            toml::from_str("service = \"stream.lan:8910\"\npointer = \"/event_live\"").unwrap();
+        let on_pc = |id: &str, app: &str, (state, health): (&str, &str)| {
+            service(
+                &format!("stream.lan:{id}"),
+                app,
+                "stream-snv",
+                state,
+                health,
+            )
+        };
+        let says = |obs, streamer| {
+            read.obs(&[
+                on_pc("8910", "restreamer", ("on", "ok")),
+                on_pc("8899", "obs", obs),
+                on_pc("8785", "streamer", streamer),
+            ])
+        };
+        let (on, off, bad) = (("on", "ok"), ("off", "ok"), ("on", "bad"));
+        for (obs, streamer, is) in [
+            (off, on, Obs::Runs),
+            (on, off, Obs::Runs),
+            // Streamer tried beside OBS, whatever it says.
+            (on, bad, Obs::Runs),
+            (off, off, Obs::Off),
+            // Its broadcast is out: that is no "off", though OBS is.
+            (off, bad, Obs::Untold),
+        ] {
+            assert_eq!(says(obs, streamer), is, "{obs:?} {streamer:?}");
+        }
     }
 
     #[test]

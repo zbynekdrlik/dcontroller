@@ -249,7 +249,8 @@ impl Services {
             "PUT",
             &format!("http://{id}/api/config"),
             CONFIG_WAIT,
-            &[("If-Match", &req.etag)],
+            // Who asks: streamer and vswitcher keep it in their log.
+            &[("If-Match", &req.etag), ("x-client", "dcontroller")],
             Some(&body),
         );
         let refusal_text = match put {

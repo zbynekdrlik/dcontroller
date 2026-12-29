@@ -1,0 +1,14 @@
+{
+    "app": "streamer",
+    "version": "0.3.0",
+    "run_id": "18f5bcb7dae414d3",
+    "health": "ok",
+    "problems": [],
+    "contract": 2,
+    "machine": {
+        "name": "stream-sim",
+        "addresses": []
+    },
+    "state": "on",
+    "switchable": false
+}
