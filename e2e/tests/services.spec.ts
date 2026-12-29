@@ -88,6 +88,14 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     await expect(field("volume_db")).toHaveValue("-6");
     await expect(field("mute")).not.toBeChecked();
 
+    // While the service says a trouble, settings nobody changed go as they
+    // are too (#434): a damaged file of its own is healed by a save.
+    await panel.getByTestId("svc-save").click();
+    await expect(page.getByTestId("svc-change")).toHaveText(["no field changed, all are sent again"]);
+    await page.getByTestId("svc-confirm-save").click();
+    await expect(panel.getByTestId("svc-note")).toHaveText("saved and read back: 0 fields changed");
+    await expect(page.getByTestId("svc-confirm")).toHaveCount(0);
+
     // A value past its schema's range is refused in the form, naming it.
     await field("volume_db").fill("20");
     await field("volume_db").blur();
@@ -127,6 +135,11 @@ test("a rig service is seen, set up and logged from the Map", async ({ page }) =
     // Its source found, the service says ok: no trouble colour (#213).
     await expect(node).not.toHaveClass(/\b(warn|bad)\b/, { timeout: 30_000 });
     await expect(panel.getByTestId("map-state")).toHaveText("ok");
+
+    // With nothing wrong there is nothing to send again.
+    await panel.getByTestId("svc-save").click();
+    await expect(panel.getByTestId("svc-note")).toHaveText("nothing changed");
+    await expect(page.getByTestId("svc-confirm")).toHaveCount(0);
 
     // Another client saved meanwhile: the stale save is refused (412).
     await svc("/_test/touch", { method: "POST" });
