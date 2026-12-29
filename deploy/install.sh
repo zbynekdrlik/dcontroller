@@ -41,7 +41,11 @@ locks_free() {
     # installed one does not know. A config the new one refuses ends the
     # install further down, with nothing changed.
     at=$("$src/mcontrol" --check-config "$cfg" 2>/dev/null) || return 0
-    said=$(curl -sS -m 5 -w '\n%{http_code}' "http://$at/api/locks" 2>/dev/null) || return 0   # it does not run
+    if ! said=$(curl -sS -m 5 -w '\n%{http_code}' "http://$at/api/locks" 2>/dev/null); then
+        systemctl is-active -q mcontrol.service || return 0
+        echo "the running server gives no answer about its locks on $at, nothing changed (DC_OVER_LOCKS=1 goes on)" >&2
+        return 1
+    fi
     if [ "${said##*$'\n'}" != 200 ]; then
         echo "the running server cannot say yet who works under its locks, try again in a minute; nothing changed" >&2
         return 1
@@ -136,6 +140,15 @@ if ! bind=$("$src/mcontrol" --check-config "$cfg"); then
     echo "config $cfg refused by the new version" >&2
     trap - ERR INT TERM HUP
     [ "$created_cfg" = 1 ] && rm -f "$cfg"
+    exit 1
+fi
+# So must the installed one: the way back restores the program, not the
+# config (#422). A key only the new version knows goes in after the install;
+# DC_NO_WAY_BACK=1 goes on all the same.
+if [ "$had_old" = 1 ] && [ "${DC_NO_WAY_BACK:-}" != 1 ] \
+    && ! "$opt/mcontrol" --check-config "$cfg" >/dev/null 2>&1; then
+    echo "the installed version refuses $cfg, so after a failed install it could not come back: put new keys in after the install; nothing changed" >&2
+    trap - ERR INT TERM HUP
     exit 1
 fi
 
