@@ -52,6 +52,8 @@ KEEP_S = 7 * 86400
 MOST_LINES = 12
 WORDS = 300
 PAGE_GAP_S = 600  # airuleset lets one page of a check out in ten minutes
+AWAY_S = 600      # a box silent this long was off; started again it says "a production runs" of an alarm it left open,
+BACK_S = 180      # until it knows better
 # The judge's word -> the project dcontroller may write to: dsync is reached through dstack (airuleset's peer-links.json).
 ROUTE = {"dsync": "dstack"}
 # The meter's alarms in Changes and the dstack ticket each answers.
@@ -96,7 +98,7 @@ class Record:
     trial: bool = False      # it began in our trial or somebody's test that still runs
 
     def due(self) -> bool:
-        return not self.done and not self.trial and (self.to is None or self.end is not None)
+        return not self.done and (not self.trial if self.to is None else self.end is not None)
 
 
 @dataclass
@@ -112,6 +114,8 @@ class Venue:
     # A service runs: an event of the plan, or its production still does. A production the first look finds may be one
     serving: bool = True
     service: int | None = None                  # the last look in one
+    away: int | None = None                     # the first look its box did not answer, of those in a row
+    back: int | None = None                     # its first answer after AWAY_S of them
     # The holds whose alarms are kept back: {"run": whose, "ours": a trial of ours, "start": what began before it is not its,
     # "seen": the last look that saw it}
     quiet: list = field(default_factory=list)
@@ -142,7 +146,7 @@ def restore(raw) -> Venue:
     more = {"cursor": cursor_of(raw["cursor"]), "records": [Record(**known(Record, r)) for r in raw["records"]]}
     v = Venue(**{"serving": False, **known(Venue, raw), **more})
     fine = (_is(v.since, int) and _is(v.production, str, None) and _is(v.blind, bool) and _is(v.wrong, dict)
-            and _is(v.serving, bool) and _is(v.service, int, None)
+            and _is(v.serving, bool) and all(_is(t, int, None) for t in (v.service, v.away, v.back))
             and (v.plan == {} or (_is(v.plan["at"], int) and _is(v.plan["runs"], bool) and _is(v.plan["next"], int, None)))
             and all(_is(w["run"], str) and _is(w["ours"], bool) and _is(w["start"], int) and _is(w["seen"], int) for w in v.quiet)
             and _is(v.well, dict) and all(_is(t, int) for t in [*v.wrong.values(), *v.well.values()])
@@ -176,6 +180,9 @@ def alarms_of(doc) -> dict:
 
 def answered(name: str, v: Venue, doc: dict, now: int) -> str:
     """Take in an answer (`alarms_of`); -> its line for the journal."""
+    if v.away is not None and now - v.away >= AWAY_S:
+        v.back = now
+    v.away = None
     known = {(r.key, r.start): r for r in v.records if r.source == "box"}
     for at, a in doc["items"].items():
         r = known.get(at)
@@ -214,6 +221,7 @@ def silent(name: str, v: Venue, why: str, unreachable: bool, now: int) -> tuple:
     """The box did not answer, or not with its alarms; UNREACHABLE: as when its power is off. -> (its line for the
     journal, whether that is an error)."""
     key = f"box:{name}"
+    v.away = now if v.away is None else min(v.away, now)
     due = v.production == "on" or v.blind or not unreachable
     _own(v, key, f"{name.upper()}'s dcontroller box does not answer, nobody judges that venue: {why}", due, now)
     if due:
@@ -338,8 +346,9 @@ def _plan_known(v: Venue, now: int) -> bool:
 
 def keep(v: Venue, held: list, heard: bool, now: int) -> tuple:
     """Hold back what began in a trial of ours or a test: HELD, as `holds` has them. What is over at the first answer
-    (HEARD) after one was its own too: no look may have seen it. -> (the alarms they made, whether a trial of ours made
-    one), for the journal."""
+    (HEARD) after one was its own too: no look may have seen it. One that was told while nobody knew of the test pages no
+    more, and who was told gets its end. -> (the alarms nobody is told of, whether a trial of ours made one), for the
+    journal."""
     if v.serving:
         v.quiet, held = [w for w in v.quiet if w["ours"]], [h for h in held if h[1]]
     here = {h[:2] for h in held}
@@ -355,15 +364,15 @@ def keep(v: Venue, held: list, heard: bool, now: int) -> tuple:
         w["seen"] = now
     kept, trial = [], False
     for r in v.records:
-        if r.source != "box" or r.to is not None or r.done:
+        if r.source != "box" or r.done:
             continue
         its = [w for w in v.quiet if (w["ours"] or _plan_known(v, now)) and w["start"] <= r.start <= w["seen"] + (LOOKS_S if w["ours"] else TAIL_S)]
         if r.end is None:
             its = [w for w in its if lives(w)]
             r.trial = bool(its)
-        else:
+        elif r.to is None:
             r.done = bool(its)
-        if its:
+        if its and r.to is None:
             kept.append(r)
             trial = trial or any(w["ours"] for w in its)
     if heard:
@@ -455,7 +464,7 @@ def pages_due(v: Venue, on: list, now: int) -> list:
     """[(page, the open alarms it is about, oldest first)]: what the owner's phone is to be told of V now. One page is
     about all of its kind, and none is tried within PAGE_GAP_S of the last."""
     out = []
-    for page in on if v.production == "on" else []:
+    for page in on if v.production == "on" and (v.back is None or now - v.back >= BACK_S) else []:
         mine = [r for r in v.records if r.source == "box" and re.fullmatch(page.keys, r.key)]
         last = max((r.paged_at for r in mine if r.paged_at is not None), default=None)
         lasting = sorted((r for r in mine if r.end is None and not r.trial), key=lambda r: (r.start, r.key))

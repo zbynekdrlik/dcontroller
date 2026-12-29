@@ -144,7 +144,7 @@ class Rig:
                 w["seen"] -= seconds
                 if v.get("service") and w["start"] == v["service"] + 1:  # a time of the watch's own: after a service
                     w["start"] -= seconds
-            for at in ("service", "heard", "back"):
+            for at in ("service", "away", "back"):
                 if v.get(at):
                     v[at] -= seconds
             if v.get("plan"):
@@ -1028,7 +1028,7 @@ def test_a_state_of_another_version_is_read(idle):
     idle.look()
     state = json.loads(idle.state.read_text())
     for v in state.values():
-        for k in ("plan", "service", "serving", "quiet", "heard", "back"):
+        for k in ("plan", "service", "serving", "quiet", "away", "back"):
             v.pop(k, None)
         v["trial"], v["of a later version"] = None, 1
         for r in v["records"]:
