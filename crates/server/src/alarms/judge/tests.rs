@@ -2280,19 +2280,19 @@ fn a_lost_clock_has_its_pcs_name_and_its_address_only_when_no_service_there_says
 }
 
 /// Each app of the rig is told to a project that exists: the lip-sync
-/// measurement is camera-box's, a relay and a camera's lamps are their
+/// measurement is mediabox's, a relay and a camera's lamps are their
 /// service's (27.12.2026: ten alarms of the lip-sync came to mcontrol,
 /// "lipsync is not linked", during a service).
 #[test]
 fn an_apps_alarm_goes_to_the_project_that_owns_it() {
     for (app, owner) in [
-        ("lipsync", "camera-box"),
+        ("lipsync", "mediabox"),
         ("bkshading-relay", "shading"),
         ("cambox-tally", "tally"),
         ("dmdns", "dstack"),
         ("bkshading", "shading"),
         ("strih-tally", "tally"),
-        ("machine", "camera-box"),
+        ("machine", "mediabox"),
         ("vcapture", "vstack"),
         ("presenter", "presenter"),
     ] {

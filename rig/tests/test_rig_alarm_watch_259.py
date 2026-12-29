@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.error
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -305,11 +306,28 @@ def test_every_project_the_judge_names_is_one_a_message_can_reach():
     judge = (ROOT / "crates" / "server" / "src" / "alarms" / "judge.rs").read_text()
     named = set(re.findall(r'^const [A-Z_]+: &str = "([a-z][a-z-]+)";', judge, re.M)) | set(
         re.findall(r'=> "([a-z][a-z-]+)",', judge.split("fn project(")[1].split("\n}")[0]))
-    linked = {"airuleset", "camera-box", "dasio", "dstack", "fohmixer", "iemmixer", "intercom", "mikrotik-nlm", "obs",
+    linked = {"airuleset", "mediabox", "dasio", "dstack", "fohmixer", "iemmixer", "intercom", "mikrotik-nlm", "obs",
               "presenter", "restreamer", "shading", "songplayer", "tally", "vstack", "dcontroller"}
-    projects = named & {"obs", "vstack", "dsync", "dstack", "intercom", "tally", "shading", "camera-box", "dcontroller"}
+    projects = named & {"obs", "vstack", "dsync", "dstack", "intercom", "tally", "shading", "mediabox", "dcontroller"}
     assert {"obs", "vstack", "dsync"} <= projects
     assert {decision.ROUTE.get(p, p) for p in projects} <= linked
+
+
+def test_a_venue_that_says_a_projects_old_name_reaches_it(known):
+    """#427: camera-box is mediabox since 29.12.2026, and a server not updated yet says the old name."""
+    known.sessions("mediabox")
+    a = alarm("machine:10.0.0.60:8900", "camera-box", ago=5)
+    known.start(a)
+    known.look()
+    known.end(a)
+    known.look()
+    assert known.receivers() == ["mediabox", "mediabox"]
+
+
+def test_nothing_here_is_addressed_to_an_old_name():
+    facts = tomllib.loads((ROOT / "rig" / "facts" / "projects.toml").read_text())
+    assert not {*facts["rig"], *facts["apps"].values()} & set(common.RENAMED)
+    assert "mediabox" in facts["rig"] and common.RENAMED["camera-box"] == "mediabox"
 
 
 def test_hung_sessions_leave_the_rest_for_the_next_look(known, monkeypatch, capsys):
