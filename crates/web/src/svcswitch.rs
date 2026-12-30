@@ -144,7 +144,7 @@ pub fn Switches(machine: String, all: Memo<Graph>) -> impl IntoView {
                 }
                 let id = id.get_value();
                 c.busy.set(Some(id.clone()));
-                c.note.set(None);
+                c.note.set(Some((id.clone(), format!("switching {to}…"))));
                 spawn_local(async move {
                     let reply = send(&id, to).await;
                     c.note.set(Some((id, note_of(&reply))));

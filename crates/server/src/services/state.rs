@@ -3,7 +3,8 @@
 //! /api/services/{id}/state` {state} → the status read now (it must say
 //! its state, and not `switchable: false`) → `PUT /api/state` on the
 //! service with the bearer token of its `[[services]]` entry → the status
-//! read back (the 202's body, else asked again) → a `service` change in
+//! read back (the 202's body, else asked again, also when no answer came:
+//! the state it holds then says whether it switched) → a `service` change in
 //! Changes (who, machine, service, state before, asked, read back). One
 //! switch at a time. A refusal (400, 409 `{"error"}`) reaches the page in
 //! the service's own words as `ok: false`, never as an HTTP error the
@@ -15,9 +16,12 @@ use std::path::Path;
 
 use super::*;
 
-/// How long a switch's `PUT` waits: switching a service off may take its
-/// devices down first.
-pub const STATE_WAIT: Duration = Duration::from_secs(10);
+/// How long a switch's `PUT` waits: a service answers after the change
+/// (contract §3), and a program that starts takes its time, OBS with its
+/// broadcast up to a minute (#449). With the status read before and after
+/// it stays under the 100 s after which the tunnel in front of the page
+/// gives up.
+pub const STATE_WAIT: Duration = Duration::from_secs(90);
 /// The longest token accepted.
 pub const MAX_TOKEN_LEN: usize = 256;
 
@@ -71,13 +75,13 @@ pub fn load_token(path: &Path) -> Result<Token, String> {
     Ok(Token(token.to_owned()))
 }
 
-/// What the switch's answer says, from the state asked and the one read
-/// back.
-pub fn done_words(asked: &str, back: Option<&str>) -> (bool, String) {
+/// What the switch's answer says, from how the `PUT` went, the state asked
+/// and the one read back.
+pub fn done_words(went: &str, asked: &str, back: Option<&str>) -> (bool, String) {
     match back {
         Some(b) if b == asked => (true, format!("switched {asked}, read back {b}")),
-        Some(b) => (false, format!("sent; read back {b}, not {asked}")),
-        None => (false, "sent; its state not read back".to_owned()),
+        Some(b) => (false, format!("{went}; read back {b}, not {asked}")),
+        None => (false, format!("{went}; its state not read back")),
     }
 }
 
@@ -174,6 +178,30 @@ impl Services {
         out
     }
 
+    /// The `PUT` got no answer (`e`): it may have reached the service all the
+    /// same, so what it holds now says whether it switched.
+    fn unanswered(&self, id: &str, asked: &str, e: &str, started: Instant) -> svc::StateReply {
+        let state = match self.status_now(id) {
+            Ok(s) => {
+                let st = s.state.clone();
+                self.keep(id, started, s);
+                st
+            }
+            Err(again) => {
+                warn!(service = %id, error = %again, "service: not read again after a switch without an answer");
+                None
+            }
+        };
+        warn!(service = %id, asked = %asked, back = ?state, error = %e, "service: no answer to a switch");
+        let (ok, message) = done_words(&format!("no answer: {e}"), asked, state.as_deref());
+        svc::StateReply {
+            ok,
+            sent: ok,
+            message,
+            state,
+        }
+    }
+
     /// The switch itself, `now` being its status read just before: refused
     /// unsent when it takes none, the `PUT`, and the read-back.
     fn switch(&self, id: &str, now: &svc::Service, asked: &str) -> svc::StateReply {
@@ -216,10 +244,7 @@ impl Services {
             Some(&body),
         );
         let answer = match put {
-            Err(e) => {
-                warn!(service = %id, error = %e, "service: switch not sent");
-                return unsent(format!("not sent: {e}"));
-            }
+            Err(e) => return self.unanswered(id, asked, &e, started),
             Ok(a) => a,
         };
         if !(200..300).contains(&answer.code) {
@@ -261,7 +286,7 @@ impl Services {
                 None
             }
         };
-        let (ok, message) = done_words(asked, state.as_deref());
+        let (ok, message) = done_words("sent", asked, state.as_deref());
         if ok {
             info!(service = %id, state = %asked, "service: switched and read back");
         } else {
