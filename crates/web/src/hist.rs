@@ -615,20 +615,25 @@ pub fn video_chart_json(v: &mcontrol_api::VideoHistory, label: &str, height: u32
             late: v
                 .points
                 .iter()
-                .map(|p| p.lost + p.duplicated + p.skipped)
+                .map(|p| p.lost + p.nothing.unwrap_or(0) + p.duplicated + p.skipped)
                 .collect(),
             late_text: v
                 .points
                 .iter()
                 .map(|p| {
-                    if p.lost + p.duplicated + p.skipped == 0 {
-                        String::new()
-                    } else {
-                        format!(
-                            "damaged or lost {} · duplicated {} · skipped {}",
-                            p.lost, p.duplicated, p.skipped
-                        )
+                    let never = p.nothing.unwrap_or(0);
+                    if p.lost + never + p.duplicated + p.skipped == 0 {
+                        return String::new();
                     }
+                    let never = if never > 0 {
+                        format!(" · never arrived {never}")
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "damaged or lost {}{never} · duplicated {} · skipped {}",
+                        p.lost, p.duplicated, p.skipped
+                    )
                 })
                 .collect(),
         }],

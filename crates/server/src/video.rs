@@ -527,8 +527,10 @@ pub struct Counters {
     /// Pictures taken too late, pictures nothing of arrived.
     pub late: Option<u64>,
     pub nothing: Option<u64>,
-    /// The sender had no picture to send ([`ConnRead::dark`]).
+    /// The sender had no picture to send ([`ConnRead::dark`]), and the
+    /// newest read, unix seconds, that said so; 0: none did.
     pub dark: bool,
+    pub dark_at: i64,
     /// The frames received (#294); `None` while the node counts none.
     pub received: Option<u64>,
     /// When it was read, and when its run began (the node's `run_start`,
@@ -566,6 +568,11 @@ impl Counters {
         Counters {
             at,
             run_since: same.or(run_start).unwrap_or(at),
+            dark_at: if self.dark {
+                at
+            } else {
+                before.map_or(0, |b| b.dark_at)
+            },
             ..self
         }
     }
@@ -582,6 +589,11 @@ impl Counters {
         }
     }
 }
+
+/// How long after a camera's signal came its box may still leave out
+/// pictures without a loss, s: its input locks on in steps while the camera
+/// is being switched on (PP's cam4 on 30.12.2026: 79 s, #452).
+const SIGNAL_SETTLES_S: i64 = 120;
 
 /// How long a new run counts nothing, s: what a program loses while it
 /// starts is no loss of the program (#259; camera-box's own pager counts it
@@ -715,17 +727,22 @@ pub fn delta_jxs(before: Option<&Counters>, now: &Counters) -> (u64, Option<api:
     )
 }
 
+/// Whether the camera of a line gave its box no signal in this read or the
+/// one before, or got one only just now: the pictures its box left out then
+/// are no loss (#452).
+fn unlit(before: Option<&Counters>, now: &Counters) -> bool {
+    let just_came = now.dark_at > 0 && now.at.saturating_sub(now.dark_at) < SIGNAL_SETTLES_S;
+    now.dark || before.is_some_and(|b| b.dark) || just_came
+}
+
 /// The pictures taken too late and those nothing of arrived that `now`
 /// added since `before` (#283), each by [`summed`]; `None`: not published.
-/// Nothing of a picture arrives from a sender that has none: what was not
-/// sent while its camera gave no signal, or just before it did, is no loss
-/// (#452).
+/// What was not sent by a camera's box without a signal is none ([`unlit`]).
 pub fn delta_pictures(before: Option<&Counters>, now: &Counters) -> (Option<u64>, Option<u64>) {
     let d = |was: fn(&Counters) -> Option<u64>| {
         was(now).map(|z| before.map_or(0, |b| summed(b, now, was(b).unwrap_or(0), z)))
     };
-    let dark = now.dark || before.is_some_and(|b| b.dark);
-    let nothing = d(|c| c.nothing).map(|n| if dark { 0 } else { n });
+    let nothing = d(|c| c.nothing).map(|n| if unlit(before, now) { 0 } else { n });
     (d(|c| c.late), nothing)
 }
 
@@ -1196,6 +1213,11 @@ fn run(
                         let received = delta_received(counters.get(&c.id), &now);
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
                         let (late, nothing) = delta_pictures(counters.get(&c.id), &now);
+                        let before = counters.get(&c.id);
+                        if unlit(before, &now) && before.is_some_and(|b| b.nothing < now.nothing) {
+                            info!(conn = %c.id, left_out = ?now.nothing, before = ?before.and_then(|b| b.nothing),
+                                "video: left out by a box whose camera gave no signal or was just switched on, not counted");
+                        }
                         let missing = (lost, late.unwrap_or(0), nothing.unwrap_or(0));
                         let kept = arrivals
                             .entry(c.id.clone())
@@ -1225,8 +1247,8 @@ fn run(
                         if let Err(e) = history.add_video(&c.id, &p) {
                             warn!(conn = %c.id, error = %e, "video: read not stored");
                         }
-                        if lost + slices > 0 {
-                            warn!(conn = %c.id, lost, slices, resend = ?resend, "video: frames damaged or lost");
+                        if lost + slices + nothing.unwrap_or(0) > 0 {
+                            warn!(conn = %c.id, lost, slices, never_arrived = ?nothing, resend = ?resend, "video: frames damaged or lost");
                         }
                         // A JPEG XS link's quality (#245): what does not
                         // fit is said once per change, a change of its
