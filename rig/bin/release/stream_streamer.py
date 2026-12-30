@@ -1,5 +1,5 @@
 """dcontroller#436 -- the six commands of stream_obs.py where streamer has the stream PC (zbynekdrlik/streamer, docs/API.md,
-from 0.9.0 on).
+from NEEDS on: it ends what a tool began when TEST leaves the air).
 
 The marker is not switched: TEST, the strih's program, has it in each picture and nothing else ever has. So with TEST on the
 air it is there, and it goes when the scene is put back.
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import time
 from pathlib import Path, PurePosixPath
 
@@ -20,6 +21,7 @@ import streamer
 
 from .outcome import NotDone, Refused, ours
 
+NEEDS = (0, 11, 0)
 WRITES_S = 10.0   # until the first picture is in the file: it begins with a key picture
 LIVE_S = 20.0
 ANSWERS_S = 35.0  # for its end: streamer may be starting anew
@@ -94,8 +96,12 @@ def burn(program: streamer.Streamer, file: Path) -> str:
     now = program.state()
     if now["program"] != streamer.TEST:
         raise Refused(f"'{now['program']}' is on the air, and only TEST has the marker")
+    has = re.match(r"(\d+)\.(\d+)\.(\d+)", str(now.get("version")))
+    if not has or tuple(map(int, has.groups())) < NEEDS:
+        raise Refused(f"streamer {now.get('version')} runs, the test needs {'.'.join(map(str, NEEDS))} or newer: an older one "
+                      "goes on with the test's recording and broadcast when somebody takes TEST off the air")
     if not isinstance(now["broadcast"].get("to"), str):
-        raise Refused(f"streamer {now.get('version')} does not say where it sends (`broadcast.to`, from 0.9.0 on)")
+        raise Refused(f"streamer {now['version']} does not say where it sends (`broadcast.to`)")
     return "TEST has the marker in each picture"
 
 
