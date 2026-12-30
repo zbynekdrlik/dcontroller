@@ -119,6 +119,10 @@ pub struct ConnRead {
     pub jxs_dropped_unread: serde_json::Value,
     #[serde(default)]
     pub jxs_frames_skipped: serde_json::Value,
+    /// The sender has no picture to send: a camera that is off or is being
+    /// switched on. Only a strih's vswitcher says so (#452).
+    #[serde(skip)]
+    pub dark: bool,
     /// Pictures that came too broken to decode: damaged ones too.
     #[serde(default)]
     pub jxs_undecodable: serde_json::Value,
@@ -523,6 +527,8 @@ pub struct Counters {
     /// Pictures taken too late, pictures nothing of arrived.
     pub late: Option<u64>,
     pub nothing: Option<u64>,
+    /// The sender had no picture to send ([`ConnRead::dark`]).
+    pub dark: bool,
     /// The frames received (#294); `None` while the node counts none.
     pub received: Option<u64>,
     /// When it was read, and when its run began (the node's `run_start`,
@@ -544,6 +550,7 @@ impl Counters {
             resend: c.resend(),
             late: c.jxs_dropped_unread.as_u64(),
             nothing: c.jxs_frames_skipped.as_u64(),
+            dark: c.dark,
             received: c.frames_received.as_u64(),
             ..Counters::default()
         }
@@ -710,11 +717,16 @@ pub fn delta_jxs(before: Option<&Counters>, now: &Counters) -> (u64, Option<api:
 
 /// The pictures taken too late and those nothing of arrived that `now`
 /// added since `before` (#283), each by [`summed`]; `None`: not published.
+/// Nothing of a picture arrives from a sender that has none: what was not
+/// sent while its camera gave no signal, or just before it did, is no loss
+/// (#452).
 pub fn delta_pictures(before: Option<&Counters>, now: &Counters) -> (Option<u64>, Option<u64>) {
     let d = |was: fn(&Counters) -> Option<u64>| {
         was(now).map(|z| before.map_or(0, |b| summed(b, now, was(b).unwrap_or(0), z)))
     };
-    (d(|c| c.late), d(|c| c.nothing))
+    let dark = now.dark || before.is_some_and(|b| b.dark);
+    let nothing = d(|c| c.nothing).map(|n| if dark { 0 } else { n });
+    (d(|c| c.late), nothing)
 }
 
 /// A connection as last read, and when.

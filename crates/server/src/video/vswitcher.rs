@@ -156,6 +156,10 @@ pub(super) struct Camera {
     received: Value,
     damaged: Value,
     lost: Value,
+    /// Those of `lost` that the camera's box did not send itself, and
+    /// whether that box gets a picture from its camera (#452).
+    left_out: Value,
+    has_signal: Value,
     dropped: Value,
     /// Those of `dropped` whose slot has a newer one: the camera sends
     /// more than the program takes (zbynekdrlik/vswitcher#50).
@@ -260,7 +264,9 @@ pub(super) fn line(
         kind: kind.to_owned(),
         direction: "in".to_owned(),
         latency_ms: c.latency_ms.as_f64().filter(|_| measured),
-        frames_lost: count(&c.lost),
+        frames_lost: count(&c.lost).saturating_sub(count(&c.left_out)),
+        jxs_frames_skipped: c.left_out,
+        dark: c.has_signal == json!(false),
         slices_concealed: count(&c.damaged),
         frames_duplicated: count(&c.repeated),
         jxs_dropped_unread: late,
