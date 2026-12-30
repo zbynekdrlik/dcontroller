@@ -550,10 +550,11 @@ impl Services {
         headers: &[(&str, &str)],
         body: Option<&str>,
     ) -> Result<Answer, String> {
-        let at = ureq::Resolver::resolve(&self.names, id).ok();
-        let at = at.and_then(|found| found.first().copied());
-        match at.and_then(|at| Some((at, (self.way)(at)?))) {
-            Some((at, iface)) => lan::send(&iface, at, (method, id, path), wait, headers, body),
+        // Kept for the client's own lookup; a failed one is not made twice.
+        let at = ureq::Resolver::resolve(&self.names, id)
+            .map_err(|e| format!("{}: resolve dns name '{id}': {e}", ureq::ErrorKind::Dns))?;
+        match at.first().and_then(|&at| (self.way)(at)) {
+            Some(iface) => lan::send(&iface, &at, (method, id, path), wait, headers, body),
             None => {
                 let url = format!("http://{id}{path}");
                 send(&self.agent, method, &url, wait, headers, body)

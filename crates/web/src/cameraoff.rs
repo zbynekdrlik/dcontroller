@@ -47,9 +47,10 @@ fn rests(g: &mut Graph, s: &Service, word: &str) {
 }
 
 /// `s` is a bridge between Dante and a desk, and has no other trouble than
-/// that the desk's driver gives no clock.
+/// that the desk's driver gives no clock: one that is missing or cannot be
+/// opened is a fault of the PC.
 fn no_desk(s: &Service) -> bool {
-    let driver = |p: &String| p.contains("ASIO driver") && p.contains("does not run");
+    let driver = |p: &String| p.contains("ASIO driver") && p.contains("gives no clock");
     s.app.as_deref() == Some("dasio")
         && s.error.is_none()
         && !s.problems.is_empty()
@@ -180,6 +181,8 @@ mod tests {
         };
         assert_eq!(word(bridge(&[DRIVER]), false), (Some(State::Unknown), true));
         assert_eq!(word(bridge(&[DRIVER]), true), (Some(State::Bad), false));
+        let missing = "the ASIO driver Waves SoundGrid ASIO does not run: it is not installed";
+        assert_eq!(word(bridge(&[missing]), false), (Some(State::Bad), false));
         let more = bridge(&[DRIVER, "the input 1 is cut"]);
         assert_eq!(word(more, false), (Some(State::Bad), false));
     }

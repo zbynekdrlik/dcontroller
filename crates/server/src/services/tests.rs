@@ -327,8 +327,24 @@ fn the_form_reads_config_etag_schema_and_picker_lists() {
 
 #[test]
 fn a_save_sends_if_match_reads_back_and_logs_before_asked_after() {
+    saves(None);
+}
+
+#[test]
+fn a_save_goes_over_the_lan_as_every_other_request() {
+    // #456: with its ETag both ways, and as JSON.
+    saves(Some("lo"));
+}
+
+fn saves(over: Option<&'static str>) {
     let (addr, fake) = serve();
-    let s = Services::new(std::slice::from_ref(&addr));
+    let mut s = Services::new(std::slice::from_ref(&addr));
+    let ways = Arc::new(StdMutex::new(0));
+    let asked = Arc::clone(&ways);
+    s.way = Box::new(move |_| {
+        *asked.lock().unwrap() += 1;
+        over.map(str::to_owned)
+    });
     s.read_all();
     let (_dir, changes) = log();
     let f = s.form(&addr);
@@ -348,6 +364,8 @@ fn a_save_sends_if_match_reads_back_and_logs_before_asked_after() {
     assert_eq!(out.etag.as_deref(), Some("\"rev2\""));
     assert_eq!(out.changed.len(), 1);
     assert_eq!(fake.lock().unwrap().config["fps"], 25);
+    let sent = fake.lock().unwrap().asked.len();
+    assert_eq!(*ways.lock().unwrap(), sent, "each request on its way");
     let e = &changes.list().unwrap()[0];
     assert_eq!(
         (
