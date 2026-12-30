@@ -1946,6 +1946,40 @@ mod tests {
     }
 
     #[test]
+    fn what_a_capture_loses_while_its_camera_is_switched_on_is_no_loss() {
+        // PP's cam1, 30.12.2026 (#454): switched on at 18:57:26 CET, the card
+        // locked onto the signal in two seconds and marked its first pictures
+        // as broken; "15 pictures lost in 5 min" was an alarm.
+        let read = |black: Option<bool>, dropped: u64, corrupted: u64| {
+            let mut n = serde_json::json!({"node": "cam1", "kind": "cambox", "schema": 1,
+                "run_id": "a", "run_start": "2026-12-30T17:45:58Z",
+                "counters_since": "2026-12-30T17:45:58Z",
+                "capture_lost_pictures": dropped, "capture_corrupted": corrupted});
+            if let Some(b) = black {
+                n["black"] = b.into();
+            }
+            capture_of(&parse_node(&n.to_string()).unwrap()).unwrap()
+        };
+        let on = 1_798_653_446;
+        let start = std::time::Instant::now();
+        let mut reads = CaptureReads::default();
+        let mut lost = |c: Counters, after: u64| {
+            let at = start + std::time::Duration::from_secs(after);
+            let t = on - 10 + i64::try_from(after).unwrap();
+            reads.read("capture:cam1", c, at, t).0
+        };
+        assert_eq!(lost(read(Some(true), 0, 0), 0), 0);
+        assert_eq!(lost(read(Some(false), 10, 5), 11), 0);
+        assert_eq!(lost(read(Some(false), 12, 8), 21), 0);
+        // Once it is on, each is one; switched off again, none.
+        assert_eq!(lost(read(Some(false), 14, 8), 200), 2);
+        assert_eq!(lost(read(Some(true), 14, 11), 210), 0);
+        // A camera that does not say it counts all of them.
+        assert_eq!(lost(read(None, 14, 11), 600), 0);
+        assert_eq!(lost(read(None, 20, 11), 610), 6);
+    }
+
+    #[test]
     fn a_read_covers_the_time_since_the_last_read_of_the_same_run() {
         // Review 8 and 9 of PR #291: a read of the same run covers the time
         // since the run's last read (monotonic: a clock step moves nothing);
