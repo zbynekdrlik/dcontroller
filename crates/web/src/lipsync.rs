@@ -30,15 +30,15 @@ impl LipCtl {
 /// The tile's words and its colour; `None`: nothing is broadcast.
 pub fn words(l: &Lipsync) -> Option<(String, &'static str)> {
     let late = l.late_ms.unwrap_or(0);
-    let by = match late {
-        0 => "fits the picture".to_owned(),
-        n if n > 0 => format!("{n} ms late"),
-        n => format!("{} ms early", -n),
+    let by = if late < 0 {
+        format!("sound {} ms early", -late)
+    } else {
+        format!("sound {late} ms late")
     };
     Some(match l.state {
         LipState::Quiet => return None,
         LipState::Measuring => ("being measured".to_owned(), "idle"),
-        LipState::Fits => ("fits the picture".to_owned(), "ok"),
+        LipState::Fits => ("ok".to_owned(), "ok"),
         LipState::Maybe => (format!("{by}, measured once"), "warn"),
         LipState::Off => (by, "bad"),
     })
@@ -118,7 +118,7 @@ pub fn tile() -> Option<AnyView> {
     Some(
         view! {
             <span class=format!("tile {class}") data-testid="tile-lipsync">
-                <span class="tile-title">"Sound"</span>
+                <span class="tile-title">"Lip sync"</span>
                 <span class="tile-value">{words}</span>
             </span>
             {button}
@@ -151,14 +151,17 @@ mod tests {
             ..Lipsync::default()
         };
         assert_eq!(w(&measuring).unwrap(), "idle: being measured");
-        assert_eq!(w(&at(LipState::Fits, 0)).unwrap(), "ok: fits the picture");
-        assert_eq!(w(&at(LipState::Fits, 20)).unwrap(), "ok: fits the picture");
+        assert_eq!(w(&at(LipState::Fits, 0)).unwrap(), "ok: ok");
+        assert_eq!(w(&at(LipState::Fits, 20)).unwrap(), "ok: ok");
         assert_eq!(
             w(&at(LipState::Maybe, 80)).unwrap(),
-            "warn: 80 ms late, measured once"
+            "warn: sound 80 ms late, measured once"
         );
-        assert_eq!(w(&at(LipState::Off, 80)).unwrap(), "bad: 80 ms late");
-        assert_eq!(w(&at(LipState::Off, -40)).unwrap(), "bad: 40 ms early");
+        assert_eq!(w(&at(LipState::Off, 80)).unwrap(), "bad: sound 80 ms late");
+        assert_eq!(
+            w(&at(LipState::Off, -40)).unwrap(),
+            "bad: sound 40 ms early"
+        );
     }
 
     #[test]

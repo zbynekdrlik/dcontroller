@@ -105,18 +105,18 @@ test("a sound beside its picture is said in ms and put right by one confirmed pr
     const fix = head.getByTestId("lipsync-fix");
     const slow = { timeout: 45_000 };
     await expect(head.getByTestId("tile-on-air")).toBeVisible(slow);
-    await expect(tile).toHaveText("Soundbeing measured", slow);
+    await expect(tile).toHaveText("Lip syncbeing measured", slow);
     await expect(tile).toHaveClass(/\bidle\b/);
 
     // One clip beside the band: said, nothing offered.
     measure.status = clip(now() - 5, -80);
-    await expect(tile).toHaveText("Sound80 ms late, measured once", slow);
+    await expect(tile).toHaveText("Lip syncsound 80 ms late, measured once", slow);
     await expect(tile).toHaveClass(/\bwarn\b/);
     await expect(fix).toHaveCount(0);
     // A second one: sure, and said once in the head. The measurement's own
     // red word about it stands in the event set and not beside the tile.
     measure.status = clip(now(), -80);
-    await expect(tile).toHaveText("Sound80 ms late", slow);
+    await expect(tile).toHaveText("Lip syncsound 80 ms late", slow);
     await expect(tile).toHaveClass(/\bbad\b/);
     await expect(fix).toHaveText("Fix it…");
     expect((await get("/api/readiness")).items[0]).toMatchObject({ name: "lip-sync", state: "idle", why: "E2E: the sound is behind the picture" });
@@ -143,12 +143,12 @@ test("a sound beside its picture is said in ms and put right by one confirmed pr
     expect(obs.config).toEqual({ version: 1, inputs: { "JXS PGM src": { pin_ms: 163 } }, program_audio_offset_ms: 284 });
     expect(obs.puts).toHaveLength(1);
     // What was measured before says nothing any more.
-    await expect(tile).toHaveText("Soundbeing measured", slow);
+    await expect(tile).toHaveText("Lip syncbeing measured", slow);
     await expect(fix).toHaveCount(0);
 
     // The next clip that counts was made long enough after the change.
     measure.status = clip(now() + 300, 0);
-    await expect(tile).toHaveText("Soundfits the picture", slow);
+    await expect(tile).toHaveText("Lip syncok", slow);
     await expect(tile).toHaveClass(/\bok\b/);
     await expect(head.getByTestId("lipsync-note")).toHaveCount(0);
 
