@@ -307,6 +307,14 @@ fn hangs_on(of: &str, name: &str) -> bool {
     of.trim().eq_ignore_ascii_case(name.trim())
 }
 
+/// The first problem a part of a status says itself, when `pointer` is that
+/// part's own `health` (`/venues/pp/health` beside `/venues/pp/problems`,
+/// #457): words for an operator, where the field has only its value.
+fn own_problem<'a>(status: &'a Value, pointer: &str) -> Option<&'a str> {
+    let part = pointer.strip_suffix("/health")?;
+    status.pointer(part)?.get("problems")?.get(0)?.as_str()
+}
+
 /// A rig service: off while it does not answer or is switched off; idle
 /// while its own health is bad (or names none) or the field the event
 /// needs does not hold; else ok.
@@ -351,7 +359,9 @@ fn service(
         match s.status.pointer(p) {
             None => return (ReadyState::Idle, format!("{p} is not in its status")),
             Some(v) if !same(v, &want) => {
-                return (ReadyState::Idle, format!("{p} is {v}, wanted {want}"));
+                let words = own_problem(&s.status, p)
+                    .map_or_else(|| format!("{p} is {v}, wanted {want}"), str::to_owned);
+                return (ReadyState::Idle, words);
             }
             Some(_) => {}
         }
