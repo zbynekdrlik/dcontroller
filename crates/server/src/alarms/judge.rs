@@ -1030,6 +1030,13 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
                     .or_else(|| all().find(its))
                     .map(|(x, _)| event_key(x))?;
                 (first != key).then_some(first)
+            })
+            // What hangs on another entry that is not ok is its part (#454).
+            .or_else(|| {
+                let of = i.part_of.as_ref()?;
+                all()
+                    .find(|(_, x)| x.name == *of)
+                    .map(|(x, _)| event_key(x))
             });
         let v = of.map_or_else(|| Verdict::Wrong(entry_wrong(i, r)), Verdict::Part);
         look.insert(key, v);

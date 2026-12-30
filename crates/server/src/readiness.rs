@@ -133,7 +133,7 @@ impl Entry {
 /// characters, none twice, case aside) with exactly one read, a service
 /// one `[[services]]` names, a `pointer` (a JSON pointer to a field, `/…`)
 /// and `equals` only with a service, `equals` only with a `pointer`, a
-/// `link` with its `mbit`.
+/// `link` with its `mbit`, a `part_of` naming another entry that has none.
 pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
     let mut names: Vec<&str> = Vec::new();
     for e in entries {
@@ -201,6 +201,25 @@ pub fn check(entries: &[Entry], services: &[String]) -> Result<(), String> {
             ));
         }
     }
+    for (e, of) in entries
+        .iter()
+        .filter_map(|e| Some((e, e.part_of.as_deref()?)))
+    {
+        let name = e.name.trim();
+        let Some(on) = entries
+            .iter()
+            .find(|x| hangs_on(of, &x.name) && !hangs_on(name, &x.name))
+        else {
+            return Err(format!(
+                "event {name:?}: part_of {of:?} names no other entry"
+            ));
+        };
+        if on.part_of.is_some() {
+            return Err(format!(
+                "event {name:?}: part_of {of:?}, which hangs on one itself"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -215,7 +234,7 @@ pub fn judge(
     video: &api::VideoReport,
     links: &links::Links,
 ) -> Vec<api::ReadyItem> {
-    entries
+    let mut items: Vec<api::ReadyItem> = entries
         .iter()
         .map(|e| {
             let read = e.read();
@@ -243,7 +262,30 @@ pub fn judge(
                 part_of: None,
             }
         })
-        .collect()
+        .collect();
+    // Only one that answers and does not work: a service that is gone is
+    // nobody's part.
+    let parts: Vec<Option<String>> = entries
+        .iter()
+        .zip(&items)
+        .map(|(e, i)| {
+            let of = e
+                .part_of
+                .as_deref()
+                .filter(|_| i.state == ReadyState::Idle)?;
+            let of = items.iter().find(|x| hangs_on(of, &x.name))?;
+            (of.state != ReadyState::Ok).then(|| of.name.clone())
+        })
+        .collect();
+    for (i, of) in items.iter_mut().zip(parts) {
+        i.part_of = of;
+    }
+    items
+}
+
+/// Whether `of`, an entry's `part_of`, names the entry `name`.
+fn hangs_on(of: &str, name: &str) -> bool {
+    of.trim().eq_ignore_ascii_case(name.trim())
 }
 
 /// A rig service: off while it does not answer or is switched off; idle

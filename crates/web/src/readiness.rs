@@ -57,29 +57,30 @@ fn href(item: Option<&ReadyItem>) -> String {
 /// The strip's event tile: `None` while nothing of the event set is wrong
 /// (or the box names none). While the event is due ([`Readiness::due`]) red
 /// with each entry not ok by name, in the config's order; else grey, how
-/// many are not ready. Its hover says why.
+/// many are not ready. Its hover says why, and what hangs on them
+/// ([`ReadyItem::part_of`], #454), which the tile itself never counts.
 pub fn tile(r: &Readiness) -> Option<Tile> {
-    let not_ok: Vec<&ReadyItem> = r.not_ok().collect();
-    if not_ok.is_empty() {
+    let troubles: Vec<&ReadyItem> = r.troubles().collect();
+    if troubles.is_empty() {
         return None;
     }
     let words = if r.due {
-        not_ok
+        troubles
             .iter()
             .map(|i| format!("{} {}", i.name, word(i.state)))
             .collect::<Vec<_>>()
             .join(" · ")
     } else {
-        format!("{} not ready", not_ok.len())
+        format!("{} not ready", troubles.len())
     };
     Some(Tile {
         id: "tile-event",
         title: "Event",
         words,
         class: if r.due { "bad" } else { "idle" },
-        href: href(not_ok.first().copied()),
-        hover: not_ok
-            .iter()
+        href: href(troubles.first().copied()),
+        hover: r
+            .not_ok()
             .map(|i| format!("{} {}: {}", i.name, word(i.state), i.why))
             .collect::<Vec<_>>()
             .join("\n"),
@@ -137,12 +138,13 @@ impl Need {
 /// nothing (the strip still says it); an entry ok
 /// changes nothing. A box keeps each entry's state word (`off`, `not
 /// working`): a PC row says it while nothing of its own is wrong.
-/// Nothing while the event is not due (#345).
+/// Nothing while the event is not due (#345), nor for an entry that hangs
+/// on another one's trouble (#454).
 pub fn with_readiness(g: &mut Graph, r: &Readiness) {
     if !r.due {
         return;
     }
-    for item in r.not_ok() {
+    for item in r.troubles() {
         if item.read.kind == ReadKind::VideoLine {
             on_line(g, item);
             continue;

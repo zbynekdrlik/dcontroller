@@ -26,7 +26,7 @@ impl Readiness {
     /// The entries whose trouble is their own, in order: not ok, and no
     /// part of another one's ([`ReadyItem::part_of`]).
     pub fn troubles(&self) -> impl Iterator<Item = &ReadyItem> {
-        self.not_ok()
+        self.not_ok().filter(|i| i.part_of.is_none())
     }
 
     /// The entries that are not ok, in order.
