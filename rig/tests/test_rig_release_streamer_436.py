@@ -229,10 +229,10 @@ def test_only_what_this_test_began_is_ended(streamer, do, begin, end, output):  
 
 @pytest.mark.parametrize("begin, end, output", ENDS)
 def test_an_end_that_streamer_refuses_is_named(streamer, do, begin, end, output):  # noqa: F811
-    """A person put PRO on the air meanwhile: what runs is that person's now."""
+    """A person took the output over right after it was read."""
     stand = streamer(**ON_AIR)
     do(begin)
-    stand.state.update(program="pro", preview="test")
+    stand.during = lambda name: stand.state[output].update(by="page")
     assert do(end, "--ran", "1") == (1, {"said": f"streamer refused to end the {output}: this client is a tool", "path": None,
                                          "at": None})
 
@@ -365,15 +365,23 @@ def test_a_streamer_that_cannot_do_this_test_ends_it_before_anything_is_recorded
 
 
 def test_somebody_who_takes_test_off_the_air_ends_the_test_at_once(ports, tmp_path):
-    """streamer lets a tool end nothing then, not even its own: the report says what a person has to end."""
-    _in_the_cuts(ports, lambda: ports.stand.state.update(program="pre", preview="test"))
+    """streamer ends the test's recording and broadcast with that cut, and the person's picture stays."""
+    _in_the_cuts(ports, lambda: ports.stand.cut("pre", "test"))
     rc, report = release(ports, tmp_path, "--youtube")
     assert rc == 2 and lines(report, "cuts") == [f"{NAME}: somebody put 'pre' on the air: the test ends"]
     assert sum(what == "program" for what, _ in ports.vsw.told) == 5, "the first camera, three windows and the way back"
-    assert left(ports) == {"stream PC records": True, "stream PC streams": True} and _on(ports.stand) == ("pre", "test")
+    assert left(ports) == {} and _on(ports.stand) == ("pre", "test")
     back = lines(report, "clean-up")
-    assert f"FAIL: {NAME}: it may still record: streamer refused to end the recording: this client is a tool" in back
-    assert f"FAIL: {NAME}: it may still stream to YouTube: streamer refused to end the broadcast: this client is a tool" in back
+    assert {f"{NAME}: streamer did not record any more", f"{NAME}: streamer did not broadcast any more"} <= set(back)
+    assert not [ln for ln in back if ln.startswith("FAIL")], back
+
+
+def test_what_a_person_made_their_own_goes_on(ports, tmp_path):
+    """Asked to go on while the test records: `by` is the person then."""
+    _in_the_cuts(ports, lambda: ports.stand.state["recording"].update(by="page"))
+    rc, report = release(ports, tmp_path)
+    said = f"{NAME}: streamer records for page, not for this test: left on"
+    assert rc == 2 and lines(report, "cuts") == [said] and left(ports) == {"stream PC records": True}
 
 
 def test_a_streamer_that_does_not_answer_for_a_moment_ends_no_test(ports, tmp_path, monkeypatch):
@@ -426,7 +434,7 @@ def test_a_streamer_that_is_only_tried_beside_an_obs_is_not_asked(tmp_path, monk
 
 
 def test_the_stand_in_answers_as_streamers_simulator(streamer):  # noqa: F811
-    """Its 0.9.0, 30.12.2026: the state while it records, and after it."""
+    """Its 0.11.0, 30.12.2026: the state while it records, and after it."""
     stand = streamer(**ON_AIR)
     there = rt.streamer.Streamer(PC)
     there.command("recording", on=True)

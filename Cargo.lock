@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "buildver"
-version = "1.23.0"
+version = "1.23.1"
 
 [[package]]
 name = "bumpalo"
@@ -657,8 +657,8 @@ dependencies = [
 
 [[package]]
 name = "dlink"
-version = "1.5.1"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.5.1#1a8f6c92452fff7788a748603c826b5f7829024a"
+version = "1.6.1"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.6.1#3d240e6277590eecb5e12a0c19ca13ba805b91e8"
 dependencies = [
  "dstack",
  "dstack-audio-io",
@@ -675,8 +675,8 @@ checksum = "669a445ee724c5c69b1b06fe0b63e70a1c84bc9bb7d9696cd4f4e3ec45050408"
 
 [[package]]
 name = "dstack"
-version = "1.5.1"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.5.1#1a8f6c92452fff7788a748603c826b5f7829024a"
+version = "1.6.1"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.6.1#3d240e6277590eecb5e12a0c19ca13ba805b91e8"
 dependencies = [
  "dstack-audio-io",
  "dsync-ptp",
@@ -699,13 +699,13 @@ dependencies = [
 
 [[package]]
 name = "dstack-audio-io"
-version = "1.5.1"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.5.1#1a8f6c92452fff7788a748603c826b5f7829024a"
+version = "1.6.1"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.6.1#3d240e6277590eecb5e12a0c19ca13ba805b91e8"
 
 [[package]]
 name = "dstack-far"
-version = "1.5.1"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.5.1#1a8f6c92452fff7788a748603c826b5f7829024a"
+version = "1.6.1"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.6.1#3d240e6277590eecb5e12a0c19ca13ba805b91e8"
 dependencies = [
  "dlink",
  "dstack",
@@ -716,8 +716,8 @@ dependencies = [
 
 [[package]]
 name = "dstack-resample"
-version = "1.5.1"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.5.1#1a8f6c92452fff7788a748603c826b5f7829024a"
+version = "1.6.1"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.6.1#3d240e6277590eecb5e12a0c19ca13ba805b91e8"
 dependencies = [
  "rubato",
 ]
@@ -1777,7 +1777,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "mcontrol"
-version = "1.23.0"
+version = "1.23.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1816,7 +1816,7 @@ dependencies = [
 
 [[package]]
 name = "mcontrol-api"
-version = "1.23.0"
+version = "1.23.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "mcontrol-web"
-version = "1.23.0"
+version = "1.23.1"
 dependencies = [
  "buildver",
  "console_error_panic_hook",
@@ -1842,7 +1842,7 @@ dependencies = [
 [[package]]
 name = "mdns-sd"
 version = "0.21.6"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.5.1#1a8f6c92452fff7788a748603c826b5f7829024a"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.6.1#3d240e6277590eecb5e12a0c19ca13ba805b91e8"
 dependencies = [
  "fastrand",
  "flume",

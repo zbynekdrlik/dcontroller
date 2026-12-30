@@ -418,8 +418,8 @@ class RigRelease(rt.RigTest):
                 raise cuts.NotDone(gone)
 
     def _test_on_air(self, step: str) -> None:
-        """What a person puts on the air in TEST's place has no marker, and streamer lets a tool end its own recording and
-        broadcast only under TEST: so the test ends at once, and says what still runs."""
+        """When a person takes TEST off the air, streamer ends this test's recording and broadcast in that moment
+        (zbynekdrlik/streamer#21): the test is over."""
         try:
             on = self.ports.http_json(f"{streamer.api(self.boxes['stream'])}/state", rt.READ_TIMEOUT_S)["program"]
         except cuts.NOT_READ as exc:
