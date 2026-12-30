@@ -6,7 +6,7 @@
 
 use mcontrol_api::{Alarm, Alarms};
 
-/// The most alarms the line names; the rest are a count.
+/// The most alarms the line names, the newest; the rest are a count.
 pub const SHOWN: usize = 5;
 /// The judge looks every 5 s: this long without a look, s, it stopped.
 pub const STOPPED_S: u64 = 60;
@@ -20,15 +20,16 @@ pub struct Item {
     /// Who can act and since when, unix seconds, for the hover.
     pub project: String,
     pub since: i64,
+    /// A line's lost pictures: the Map's own line is red by the same rule,
+    /// and stops being so before the alarm is over.
+    pub lost: bool,
 }
 
 /// The line every page shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Line {
-    /// The newest [`SHOWN`].
+    /// Every open one, the newest first.
     pub items: Vec<Item>,
-    /// How many more are open.
-    pub more: usize,
     /// For how long the judge has not looked, minutes, once it stopped.
     pub stopped_min: Option<u64>,
     /// A clock's alarm is open: the clock alarm's own line would say it
@@ -39,11 +40,23 @@ pub struct Line {
     pub unread: bool,
     /// How long it has said nothing, minutes, from 10 on.
     pub unread_min: Option<u64>,
+    /// A production runs.
+    pub on_air: bool,
 }
+
+/// The newest answer's line, for the Map's own strip: there each trouble
+/// is said once (#454).
+#[derive(Clone, Copy)]
+pub struct Open(pub leptos::prelude::RwSignal<Line>);
 
 impl Line {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty() && self.stopped_min.is_none()
+    }
+
+    /// How many are open besides the [`SHOWN`] the line names.
+    pub fn more(&self) -> usize {
+        self.items.len().saturating_sub(SHOWN)
     }
 }
 
@@ -58,6 +71,7 @@ fn item(a: &Alarm) -> Item {
         href,
         project: a.project.clone(),
         since: a.start,
+        lost: a.key.starts_with("lost:"),
     }
 }
 
@@ -69,12 +83,12 @@ pub const UNREAD_SAID_S: u64 = 600;
 pub fn line(a: &Alarms) -> Line {
     let unread_min = a.unread_s.filter(|s| *s >= UNREAD_SAID_S).map(|s| s / 60);
     Line {
-        items: a.open.iter().take(SHOWN).map(item).collect(),
-        more: a.open.len().saturating_sub(SHOWN),
+        items: a.open.iter().map(item).collect(),
         stopped_min: a.judged_s.filter(|s| *s >= STOPPED_S).map(|s| s / 60),
         clock: a.open.iter().any(Alarm::of_clock),
         unread: a.production == Some(mcontrol_api::Production::Unknown) || unread_min.is_some(),
         unread_min,
+        on_air: a.production == Some(mcontrol_api::Production::On),
     }
 }
 
@@ -139,7 +153,9 @@ mod tests {
                 ("video network: not read", "#map"),
             ]
         );
-        assert_eq!((l.more, l.clock, l.stopped_min), (0, false, None));
+        assert_eq!((l.more(), l.clock, l.stopped_min), (0, false, None));
+        let lost: Vec<bool> = l.items.iter().map(|i| i.lost).collect();
+        assert_eq!(lost, [true, false, false, false]);
         assert!(!l.is_empty());
         assert!(line(&Alarms::default()).is_empty());
     }
@@ -167,7 +183,7 @@ mod tests {
             open,
             ..Alarms::default()
         });
-        assert_eq!((l.items.len(), l.more, l.clock), (SHOWN, 3, true));
+        assert_eq!((l.items.len(), l.more(), l.clock), (8, 3, true));
     }
 
     #[test]
@@ -180,12 +196,14 @@ mod tests {
         let l = line(&a);
         assert!(l.unread);
         assert!(l.is_empty(), "no alarm line for it");
+        assert!(!l.on_air);
         for p in [Production::On, Production::Off] {
             let a = Alarms {
                 production: Some(p),
                 ..a.clone()
             };
-            assert!(!line(&a).unread, "{p:?}");
+            let l = line(&a);
+            assert_eq!((l.unread, l.on_air), (false, p == Production::On), "{p:?}");
         }
         assert!(!line(&Alarms::default()).unread);
     }

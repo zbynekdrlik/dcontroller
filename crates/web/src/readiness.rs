@@ -2,10 +2,10 @@
 //! display, the shading notebook and resolume-pp were off during a rig
 //! test and nothing said so). While the venue is to be ready
 //! (`Readiness.due`: a production runs or today's event is not over, #345)
-//! `tile-event` names in red everything that is off or not doing its job,
-//! its link the first one's box on the Map (a wired link's: the Switch
-//! ports page), and each one's own box (its service, its Dante device,
-//! absent too, its video node) or video line is red with its words
+//! the strip names in red everything that is off or not doing its job, each
+//! by itself ([`due`], #454), its link its box or line on the Map (a wired
+//! link's: the Switch ports page), and that box (its service, its Dante
+//! device, absent too, its video node) or video line is red with its words
 //! ([`with_readiness`]). On any other day a machine that is off is no
 //! fault: a grey tile counts them, no box is coloured. Pure: the words come
 //! from `/api/readiness`, which the server judges.
@@ -13,6 +13,7 @@
 use mcontrol_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
 
 use crate::map::{self, Graph, Sel, State};
+use crate::mapstrip::Said;
 use crate::pages::Tile;
 
 /// The tile's words for a state that is not ok.
@@ -54,30 +55,21 @@ fn href(item: Option<&ReadyItem>) -> String {
     item.map_or_else(|| "#map".to_owned(), |i| hash(&i.read))
 }
 
-/// The strip's event tile: `None` while nothing of the event set is wrong
-/// (or the box names none). While the event is due ([`Readiness::due`]) red
-/// with each entry not ok by name, in the config's order; else grey, how
-/// many are not ready. Its hover says why, and what hangs on them
-/// ([`ReadyItem::part_of`], #454), which the tile itself never counts.
+/// The strip's event tile while the event is not due ([`Readiness::due`]):
+/// grey, how many are not ready, `None` for none (or the box names no set).
+/// Its hover says why, and what hangs on them ([`ReadyItem::part_of`], #454),
+/// which the tile itself never counts. A due event's troubles are said each
+/// by itself ([`due`]).
 pub fn tile(r: &Readiness) -> Option<Tile> {
     let troubles: Vec<&ReadyItem> = r.troubles().collect();
-    if troubles.is_empty() {
+    if r.due || troubles.is_empty() {
         return None;
     }
-    let words = if r.due {
-        troubles
-            .iter()
-            .map(|i| format!("{} {}", i.name, word(i.state)))
-            .collect::<Vec<_>>()
-            .join(" · ")
-    } else {
-        format!("{} not ready", troubles.len())
-    };
     Some(Tile {
         id: "tile-event",
         title: "Event",
-        words,
-        class: if r.due { "bad" } else { "idle" },
+        words: format!("{} not ready", troubles.len()),
+        class: "idle",
         href: href(troubles.first().copied()),
         hover: r
             .not_ok()
@@ -85,6 +77,39 @@ pub fn tile(r: &Readiness) -> Option<Tile> {
             .collect::<Vec<_>>()
             .join("\n"),
     })
+}
+
+/// The due event's troubles as the strip says them, each by itself (#454):
+/// its name, what is wrong in plain words, and in the hover what hangs on it.
+pub fn due(r: &Readiness, g: &Graph) -> Vec<Said> {
+    if !r.due {
+        return Vec::new();
+    }
+    let line = |i: &ReadyItem| format!("{} {}: {}", i.name, word(i.state), i.why);
+    r.troubles()
+        .map(|i| {
+            let parts = r.not_ok().filter(|x| x.part_of.as_deref() == Some(&i.name));
+            let hover: Vec<String> = std::iter::once(i).chain(parts).map(line).collect();
+            Said {
+                id: "map-problem",
+                bad: true,
+                name: i.name.clone(),
+                words: plain(why(i)).to_owned(),
+                hash: drawn_at(g, &i.read),
+                hover: hover.join("\n"),
+            }
+        })
+        .collect()
+}
+
+/// A service's reason without what says nothing to an operator: that its
+/// health is bad (it is red), and the measure in brackets behind it.
+pub fn plain(why: &str) -> &str {
+    let w = why.strip_prefix("health bad: ").unwrap_or(why);
+    match w.rfind(" (") {
+        Some(i) if w.ends_with(')') && i > 0 => &w[..i],
+        _ => w,
+    }
 }
 
 /// Why an entry is not ok: the judge's words, else its state's word (a
@@ -145,39 +170,50 @@ pub fn with_readiness(g: &mut Graph, r: &Readiness) {
         return;
     }
     for item in r.troubles() {
-        if item.read.kind == ReadKind::VideoLine {
-            on_line(g, item);
-            continue;
-        }
-        // A wall's entry on its line (#347), a display's on that display
-        // (#385), else on the service.
-        let named = |e: Option<&String>| {
-            let rest = item.read.pointer.as_deref().zip(e);
-            rest.and_then(|(p, e)| p.strip_prefix(e.as_str()))
-                .is_some_and(|r| r.starts_with('/'))
-        };
-        let wall = |e: &map::Edge| named(e.leg.as_ref().and_then(|l| l.entry.as_ref()));
-        if let Some(i) = g.edges.iter().position(wall) {
-            needs(&mut g.edges[i], item);
-            continue;
-        }
-        let display = g.nodes.iter().position(|n| named(n.entry.as_ref()));
-        if let Some(b) = display.or_else(|| map::chosen_box(g, Some(&sel(&item.read)))) {
-            g.nodes[b].ready.push(Need::of(item));
+        match place(g, &item.read) {
+            Some(Place::Line(i)) => needs(&mut g.edges[i], item),
+            Some(Place::Box(i)) => g.nodes[i].ready.push(Need::of(item)),
+            None => {}
         }
     }
 }
 
-/// A video line's entry on its line, when the Map draws it.
-fn on_line(g: &mut Graph, item: &ReadyItem) {
-    let Some(e) = g
-        .edges
-        .iter_mut()
-        .find(|e| matches!(&e.sel, Sel::Video { id } if *id == item.read.target))
-    else {
-        return;
+/// Where the Map draws what an entry reads.
+enum Place {
+    Line(usize),
+    Box(usize),
+}
+
+/// A video line's own line; a wall's entry on its line (#347), a display's
+/// on that display (#385), else its service's, device's or node's box.
+fn place(g: &Graph, read: &ReadyRead) -> Option<Place> {
+    if read.kind == ReadKind::VideoLine {
+        let own = |e: &map::Edge| matches!(&e.sel, Sel::Video { id } if *id == read.target);
+        return g.edges.iter().position(own).map(Place::Line);
+    }
+    let named = |e: Option<&String>| {
+        let rest = read.pointer.as_deref().zip(e);
+        rest.and_then(|(p, e)| p.strip_prefix(e.as_str()))
+            .is_some_and(|r| r.starts_with('/'))
     };
-    needs(e, item);
+    let wall = |e: &map::Edge| named(e.leg.as_ref().and_then(|l| l.entry.as_ref()));
+    if let Some(i) = g.edges.iter().position(wall) {
+        return Some(Place::Line(i));
+    }
+    let display = g.nodes.iter().position(|n| named(n.entry.as_ref()));
+    display
+        .or_else(|| map::chosen_box(g, Some(&sel(read))))
+        .map(Place::Box)
+}
+
+/// The link of an entry: to the line or box the Map draws it on, else its
+/// read's ([`hash`]).
+fn drawn_at(g: &Graph, read: &ReadyRead) -> String {
+    let at = place(g, read).and_then(|p| match p {
+        Place::Line(i) => Some(g.edges[i].sel.clone()),
+        Place::Box(i) => map::node_sel(g, i),
+    });
+    at.map_or_else(|| hash(read), |s| s.hash())
 }
 
 /// Line `e` is what the event's entry `item` names, and it is not ok.

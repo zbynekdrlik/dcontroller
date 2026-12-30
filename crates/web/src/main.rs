@@ -327,6 +327,7 @@ fn App() -> impl IntoView {
     // The venue's open alarms (#259), on every page. A read that fails
     // ends none: the last line stays.
     let open_alarms = RwSignal::new(alarms::Line::default());
+    provide_context(alarms::Open(open_alarms));
     let load_alarms = move || {
         spawn_local(async move {
             match pages::get_json::<mcontrol_api::Alarms>("/api/alarms").await {
@@ -606,14 +607,15 @@ fn App() -> impl IntoView {
             {move || md_line(mdns::floor_alarm).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="floor-alarm">{line}</p>
             })}
-            {move || open_alarms.with(|l| (!l.is_empty()).then(|| l.clone())).map(|l| view! {
+            // On the Map its strip says them, each once (#454).
+            {move || open_alarms.with(|l| (!l.is_empty() && !on_map()).then(|| l.clone())).map(|l| view! {
                 <p class="alarm" role="alert" data-testid="alarms">
-                    {l.items.into_iter().enumerate().map(|(n, i)| view! {
+                    {l.items.iter().take(alarms::SHOWN).cloned().enumerate().map(|(n, i)| view! {
                         {if n > 0 { " · " } else { "" }}
                         <a href=i.href data-testid="alarm-open"
                             title=format!("{} · {}", i.project, pages::time_text(i.since))>{i.words}</a>
                     }).collect_view()}
-                    {(l.more > 0).then(|| view! { <span data-testid="alarms-more">{format!(" · +{}", l.more)}</span> })}
+                    {(l.more() > 0).then(|| view! { <span data-testid="alarms-more">{format!(" · +{}", l.more())}</span> })}
                     {l.stopped_min.map(|m| view! { <span data-testid="alarms-stopped">{format!(" Alarms not judged for {m} min")}</span> })}
                 </p>
             })}

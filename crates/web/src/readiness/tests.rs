@@ -23,10 +23,23 @@ fn set(items: Vec<ReadyItem>) -> Readiness {
     Readiness { items, due: true }
 }
 
+/// The same on any other day.
+fn week(items: Vec<ReadyItem>) -> Readiness {
+    Readiness { items, due: false }
+}
+
+/// What the strip says of `r` on a Map that draws none of it: name, words,
+/// link.
+fn told(r: &Readiness) -> Vec<(String, String, String)> {
+    let all = due(r, &Graph::default());
+    assert!(all.iter().all(|x| x.bad));
+    all.into_iter().map(|x| (x.name, x.words, x.hash)).collect()
+}
+
 #[test]
 fn no_event_set_and_all_ready_is_no_tile() {
     assert!(tile(&Readiness::default()).is_none());
-    let t = tile(&set(vec![
+    let r = week(vec![
         item("cam4", ReadyState::Ok, "answers", ReadKind::Video, "cam4"),
         item(
             "desk",
@@ -35,12 +48,13 @@ fn no_event_set_and_all_ready_is_no_tile() {
             ReadKind::Device,
             "desk",
         ),
-    ]));
-    assert_eq!(t, None);
+    ]);
+    assert_eq!(tile(&r), None);
+    assert_eq!(told(&set(r.items)), []);
 }
 
 #[test]
-fn the_due_events_tile_names_what_is_off_red_linking_the_first_with_why_in_its_hover() {
+fn the_due_events_troubles_are_each_said_by_itself_in_words_with_its_place() {
     let r = set(vec![
         item(
             "resolume-pp",
@@ -71,21 +85,59 @@ fn the_due_events_tile_names_what_is_off_red_linking_the_first_with_why_in_its_h
             "ndi:strih-pp:CG-obs",
         ),
     ]);
-    let t = tile(&r).unwrap();
-    assert_eq!((t.id, t.class, t.title), ("tile-event", "bad", "Event"));
+    let said = told(&r);
+    let said: Vec<(&str, &str, &str)> = said
+        .iter()
+        .map(|(n, w, h)| (n.as_str(), w.as_str(), h.as_str()))
+        .collect();
     assert_eq!(
-        t.words,
-        "stage display off · shading notebook not working · resolume-pp graphics not working"
+        said,
+        [
+            (
+                "stage display",
+                "no answer: connection refused",
+                "#map/service/10.77.8.50%3A8792"
+            ),
+            // A status's path says nothing to an operator: in the hover.
+            (
+                "shading notebook",
+                "not working",
+                "#map/service/strih-pp%3A8770"
+            ),
+            (
+                "resolume-pp graphics",
+                "no frames received in the newest read",
+                "#map/video/ndi%3Astrih-pp%3ACG-obs"
+            ),
+        ]
     );
     assert_eq!(
-        t.hover,
-        "stage display off: no answer: connection refused\n\
-         shading notebook not working: /panels/grading-pp/live is false, wanted true\n\
-         resolume-pp graphics not working: no frames received in the newest read"
+        due(&r, &Graph::default())[1].hover,
+        "shading notebook not working: /panels/grading-pp/live is false, wanted true"
     );
-    assert_eq!(t.href, "#map/service/10.77.8.50%3A8792");
-    let idle = set(r.items[2..].to_vec());
-    assert_eq!(tile(&idle).unwrap().href, "#map/service/strih-pp%3A8770");
+    // While it is due no tile counts them, on any other day none is said.
+    assert_eq!(tile(&r), None);
+    assert_eq!(told(&week(r.items)), []);
+}
+
+#[test]
+fn a_services_reason_is_said_without_what_is_no_words() {
+    for (why, words) in [
+        (
+            "health bad: the picture is black (luma p99 0)",
+            "the picture is black",
+        ),
+        (
+            "no answer: connection refused",
+            "no answer: connection refused",
+        ),
+        ("(x)", "(x)"),
+        ("health bad: (x)", "(x)"),
+        ("2 of 3 (all) sources off", "2 of 3 (all) sources off"),
+        ("", ""),
+    ] {
+        assert_eq!(plain(why), words);
+    }
 }
 
 #[test]
@@ -124,9 +176,9 @@ fn reads_that_keep_failing_are_an_amber_tile_never_a_ready_event() {
     let failed = || Err::<Readiness, String>("server answered 500".into());
     // A good answer, then one failed read (a server restart): the
     // good answer's tile stays.
-    let now = Now::default().after(Ok(set(vec![off.clone()])));
+    let now = Now::default().after(Ok(week(vec![off.clone()])));
     let one = now.after(failed());
-    assert_eq!(one.tile().unwrap().words, "stage display off");
+    assert_eq!(one.tile().unwrap().words, "1 not ready");
     // Two in a row: amber, with the error.
     let two = one.after(failed());
     let t = two.tile().unwrap();
@@ -135,11 +187,15 @@ fn reads_that_keep_failing_are_an_amber_tile_never_a_ready_event() {
         ("tile-event", "warn", "not read: server answered 500")
     );
     // Read again: its words again, the misses gone.
-    let back = two.after(Ok(set(vec![off])));
+    let back = two.after(Ok(week(vec![off.clone()])));
     assert_eq!(
         (back.misses, back.tile().unwrap().words.as_str()),
-        (0, "stage display off")
+        (0, "1 not ready")
     );
+    // The same while the event is due, whose troubles need no tile.
+    let live = Now::default().after(Ok(set(vec![off]))).after(failed());
+    assert_eq!(live.tile(), None);
+    assert_eq!(live.after(failed()).tile().unwrap().class, "warn");
     // Never read at all: amber after the same two.
     assert!(Now::default().after(failed()).tile().is_none());
     assert_eq!(
@@ -166,9 +222,11 @@ fn reads_that_keep_failing_are_an_amber_tile_never_a_ready_event() {
 #[test]
 fn the_tile_links_the_first_one_as_its_box_on_the_map() {
     let first = |kind: ReadKind, target: &str| {
-        tile(&set(vec![item("x", ReadyState::Off, "off", kind, target)]))
-            .unwrap()
-            .href
+        let r = set(vec![item("x", ReadyState::Off, "off", kind, target)]);
+        let said = told(&r)[0].2.clone();
+        // The grey tile of any other day links the same.
+        assert_eq!(tile(&week(r.items)).unwrap().href, said);
+        said
     };
     assert_eq!(first(ReadKind::Device, "stage-pp"), "#map/device/stage-pp");
     assert_eq!(first(ReadKind::Video, "cam4"), "#map/device/cam4");
@@ -539,7 +597,7 @@ fn an_entry_lands_on_the_box_its_tiles_link_chooses() {
             .map(|n| n.name.as_str())
             .collect();
         assert_eq!(marked, [at], "{kind:?} {target}");
-        let hash = tile(&r(kind, target)).unwrap().href;
+        let hash = due(&r(kind, target), &g)[0].hash.clone();
         assert_eq!(
             map::chosen_box(&g, Sel::from_hash(&hash).as_ref()).map(|b| g.nodes[b].name.as_str()),
             Some(at),
@@ -994,17 +1052,24 @@ fn what_hangs_on_an_entry_that_is_not_ok_is_named_nowhere_but_in_the_hover() {
         "strih-pp:8770",
     );
     control.part_of = Some("cam4".into());
-    let t = tile(&set(vec![camera("cam4"), control.clone()])).unwrap();
-    assert_eq!(t.words, "cam4 not working");
-    assert!(
-        t.hover
-            .contains("cam4 shading control not working: /cameras")
+    let r = set(vec![camera("cam4"), control.clone()]);
+    let said = due(&r, &Graph::default());
+    assert_eq!(told(&r).len(), 1);
+    assert_eq!(
+        (said[0].name.as_str(), said[0].words.as_str()),
+        ("cam4", "the picture is black")
     );
-    let week = Readiness {
-        due: false,
-        ..set(vec![camera("cam4"), control.clone()])
-    };
-    assert_eq!(tile(&week).unwrap().words, "1 not ready");
+    let control_says = "cam4 shading control not working: /cameras/cam4/control is";
+    assert!(
+        said[0].hover.starts_with(&format!(
+            "cam4 not working: health bad: the picture is black\n{control_says}"
+        )),
+        "{}",
+        said[0].hover
+    );
+    let t = tile(&week(r.items)).unwrap();
+    assert_eq!(t.words, "1 not ready");
+    assert!(t.hover.contains(control_says));
     // On its service's box: only a control whose camera gives a picture.
     control.read.target = "10.0.7.21:9000".into();
     let named = |c: &ReadyItem| {
