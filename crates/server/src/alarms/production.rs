@@ -78,6 +78,15 @@ impl Read {
         self.of(services)?.status.pointer(pointer)?.as_bool()
     }
 
+    /// Whether the service says now that the stream is on the air: a word it
+    /// can no longer give is none (#454). `None`: the config names nothing
+    /// that says it.
+    pub fn on_air(&self, services: &[Service]) -> Option<bool> {
+        self.on_air.as_ref()?;
+        let of = self.of(services).filter(|s| heard(s));
+        Some(of.is_some() && self.streams(services) == Some(true))
+    }
+
     /// What the service of the program that streams on its service's
     /// machine says: OBS's own (`app: obs`), or streamer (#434). Of the two,
     /// installed beside each other, the one that runs has the word.
@@ -94,20 +103,16 @@ impl Read {
             let mut there = services.iter().filter(there);
             there.find(|s| s.app.as_deref() == Some(app))
         };
-        let heard = |s: &&Service| {
-            let age = s.age_s.and_then(|a| u64::try_from(a).ok());
-            s.error.is_none() && age.is_some_and(|a| a <= super::judge::STUCK.as_secs())
-        };
         let obs = of(mcontrol_api::OBS).map(|s| match s.health.as_deref() {
-            Some("ok") if heard(&s) && s.off() => Obs::Off,
-            Some("ok") if heard(&s) => Obs::Runs,
+            Some("ok") if heard(s) && s.off() => Obs::Off,
+            Some("ok") if heard(s) => Obs::Runs,
             _ => Obs::Untold,
         });
         // Its `state` is its own word, whatever its trouble. One that fell
         // silent while on may have crashed in a service; one that did so
         // long ago, or before mcontrol started, has no word.
         let streamer = of(mcontrol_api::STREAMER).and_then(|s| {
-            if heard(&s) {
+            if heard(s) {
                 return Some(if s.off() { Obs::Off } else { Obs::Runs });
             }
             let lately = s.age_s.is_some_and(|a| a <= SERVICE_S);
@@ -146,6 +151,12 @@ pub enum Obs {
     /// it says a trouble, which is one of an OBS that runs or that somebody
     /// closed by hand.
     Untold,
+}
+
+/// `s` answers, and its last answer is one of now.
+fn heard(s: &Service) -> bool {
+    let age = s.age_s.and_then(|a| u64::try_from(a).ok());
+    s.error.is_none() && age.is_some_and(|a| a <= super::judge::STUCK.as_secs())
 }
 
 /// Whether the stream is on the air, over the looks so far (#422). Its
@@ -283,6 +294,31 @@ mod tests {
     /// A read `age` old.
     fn says(v: bool, age: u64) -> Option<(bool, Duration)> {
         Some((v, s(age)))
+    }
+
+    #[test]
+    fn on_the_air_is_what_the_stream_service_says_now() {
+        let bare = "service = \"10.0.0.24:8910\"\npointer = \"/event_live\"\nequals = true";
+        let read: Read = toml::from_str(&format!("{bare}\non_air = \"/obs_streaming\"")).unwrap();
+        let service = |says: Option<bool>, error: Option<&str>, age: Option<i64>| Service {
+            id: "10.0.0.24:8910".into(),
+            status: serde_json::json!({"obs_streaming": says}),
+            error: error.map(Into::into),
+            age_s: age,
+            ..Service::default()
+        };
+        let on = |says, error, age| read.on_air(&[service(says, error, age)]);
+        assert_eq!(on(Some(true), None, Some(2)), Some(true));
+        assert_eq!(on(Some(false), None, Some(2)), Some(false));
+        // No connection to OBS, no answer, an old one, none at all.
+        assert_eq!(on(None, None, Some(2)), Some(false));
+        assert_eq!(on(Some(true), Some("refused"), Some(20)), Some(false));
+        assert_eq!(on(Some(true), None, Some(600)), Some(false));
+        assert_eq!(on(Some(true), None, None), Some(false));
+        assert_eq!(read.on_air(&[]), Some(false));
+        // The config names nothing that says it.
+        let read: Read = toml::from_str(bare).unwrap();
+        assert_eq!(read.on_air(&[service(Some(true), None, Some(2))]), None);
     }
 
     #[test]

@@ -342,8 +342,7 @@ impl Judge {
         }
         let restarts = self.restarts(&video, production, unix);
         let starting = self.starting(unix);
-        let read = &self.cfg.production;
-        let on_air = (read.on_air.as_ref()).map(|_| read.streams(&services) == Some(true));
+        let on_air = self.cfg.production.on_air(&services);
         let listed = dante::listed(&s.dante, now);
         let names: Vec<String> = listed
             .devices
