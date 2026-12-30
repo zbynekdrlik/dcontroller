@@ -274,6 +274,44 @@ fn a_service_is_ok_while_it_answers_healthy_and_on_off_when_silent_or_switched_o
     );
 }
 
+/// The alarms of the late sound at SNV (27.12.2026) and Poprad (30.12.2026)
+/// read `/venues/pp/health is "bad", wanted "ok"`: nobody knew what to do
+/// with that, and the service had said it in words beside the field.
+#[test]
+fn a_part_whose_own_health_is_bad_says_its_own_problem() {
+    const LIP: &str = "10.77.9.12:9898";
+    let late = "PP: the sound is 80 ms behind the picture";
+    let status = |problems: Value| {
+        json!({"app": "lipsync", "venues": {
+            "pp": {"health": "bad", "problems": problems, "offset_ms": -80},
+            "snv": {"health": "ok", "problems": []},
+        }})
+    };
+    let why = |problems: Value| {
+        let s = [answering(
+            LIP,
+            Some("bad"),
+            &["another venue"],
+            status(problems),
+        )];
+        let item = one(
+            Entry {
+                pointer: Some("/venues/pp/health".into()),
+                equals: Some(json!("ok")),
+                ..on_service(LIP, "lip-sync")
+            },
+            &s,
+        );
+        assert_eq!(item.state, ReadyState::Idle);
+        item.why
+    };
+    assert_eq!(why(json!([late, "a second one"])), late);
+    // It says none: the field and its value, as of any other field.
+    let bare = r#"/venues/pp/health is "bad", wanted "ok""#;
+    assert_eq!(why(json!([])), bare);
+    assert_eq!(why(Value::Null), bare);
+}
+
 #[test]
 fn a_services_field_the_event_needs_must_hold_true_by_default_or_its_equals() {
     let status = json!({"panels": {"grading-pp": {"live": false}}, "layout": "api-ambient",
