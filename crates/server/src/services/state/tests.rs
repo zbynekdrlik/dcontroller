@@ -20,6 +20,9 @@ struct Fake {
     /// After its next refusal its status answers 500 (it is read again).
     fail_after: bool,
     broken: bool,
+    /// The next `PUT` gets no answer: its connection is closed, with the
+    /// state changed (`true`) or not.
+    lost: Option<bool>,
     /// Each `PUT /api/state`: its Authorization header and body.
     puts: Vec<(String, String)>,
 }
@@ -78,6 +81,13 @@ fn serve(state: &str) -> (String, Arc<StdMutex<Fake>>) {
                 ("PUT", "/api/state") => {
                     f.puts.push((auth.clone(), body.clone()));
                     let asked: Value = serde_json::from_str(&body).unwrap();
+                    if let Some(changed) = f.lost.take() {
+                        if changed {
+                            f.state = asked["state"].as_str().unwrap().to_owned();
+                        }
+                        f.broken = f.fail_after;
+                        continue;
+                    }
                     if auth != format!("Bearer {}", token()) {
                         (401, r#"{"error":"no valid token"}"#.to_owned())
                     } else if let Some(why) = f.busy.take() {
@@ -222,6 +232,59 @@ fn a_refusal_is_the_services_own_words_and_is_logged() {
         (e.name_before.as_deref(), e.name_after.as_deref()),
         (Some("on"), None)
     );
+}
+
+#[test]
+fn a_switch_whose_answer_does_not_come_says_what_the_service_holds_then() {
+    // OBS's start with its broadcast (#449): the answer comes after it.
+    let (id, fake) = serve("off");
+    let dir = tempfile::tempdir().unwrap();
+    let changes = crate::change::Changes::new(dir.path().join("c.jsonl"));
+    let services = Services::new(std::slice::from_ref(&id));
+    let switch = |lost: bool, fail_after: bool| {
+        {
+            let mut f = fake.lock().unwrap();
+            (f.lost, f.fail_after, f.broken) = (Some(lost), fail_after, false);
+        }
+        services.set_state(&id, &ask("on"), "op", &changes)
+    };
+    let out = switch(false, false);
+    assert!(!out.ok && !out.sent, "{out:?}");
+    assert!(out.message.starts_with("no answer: "), "{}", out.message);
+    assert!(
+        out.message.ends_with("; read back off, not on"),
+        "{}",
+        out.message
+    );
+    assert_eq!(out.state.as_deref(), Some("off"));
+    let out = switch(false, true);
+    assert!(!out.ok && out.state.is_none(), "{out:?}");
+    assert!(
+        out.message.ends_with("; its state not read back"),
+        "{}",
+        out.message
+    );
+    let out = switch(true, false);
+    assert_eq!(
+        out,
+        svc::StateReply {
+            ok: true,
+            sent: true,
+            message: "switched on, read back on".into(),
+            state: Some("on".into()),
+        }
+    );
+    let e: api::ChangeEntry = serde_json::from_str(logged(&dir).lines().last().unwrap()).unwrap();
+    assert!(e.ok && e.name_after.as_deref() == Some("on"));
+}
+
+#[test]
+fn a_switch_waits_for_a_program_that_starts_and_answers_before_the_tunnel_gives_up() {
+    // mediabox's OBS answers when it broadcasts, up to a minute (#449); the
+    // tunnel in front of the page ends a request after 100 s.
+    let whole = STATE_WAIT + 2 * WAIT;
+    assert!(STATE_WAIT >= Duration::from_secs(75), "{STATE_WAIT:?}");
+    assert!(whole <= Duration::from_secs(95), "{whole:?}");
 }
 
 #[test]

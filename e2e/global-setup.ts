@@ -432,6 +432,7 @@ function startService(at: string): Promise<Server> {
   let v2 = false;
   let state = "on";
   let busy: string | null = null;
+  let slow = 0;
   // Every config PUT refused with 409 and these words (#252: OBS streams),
   // and no answer at all (its PC is off), both until told otherwise.
   let refuse: string | null = null;
@@ -492,8 +493,12 @@ function startService(at: string): Promise<Server> {
             busy = null;
           } else if (asked !== "on" && asked !== "off") send(400, { error: `state ${asked} is not on or off` });
           else {
-            state = asked;
-            send(202, status());
+            const late = slow;
+            slow = 0;
+            setTimeout(() => {
+              state = asked;
+              send(202, status());
+            }, late);
           }
         } else if (req.method === "POST" && req.url?.startsWith("/_test/v2")) {
           v2 = new URL(req.url, "http://x").searchParams.get("on") === "1";
@@ -501,6 +506,9 @@ function startService(at: string): Promise<Server> {
         } else if (req.method === "POST" && req.url?.startsWith("/_test/busy")) {
           busy = new URL(req.url, "http://x").searchParams.get("error");
           send(200, { busy });
+        } else if (req.method === "POST" && req.url?.startsWith("/_test/slow")) {
+          slow = Number(new URL(req.url, "http://x").searchParams.get("ms"));
+          send(200, { slow });
         } else if (req.method === "POST" && req.url?.startsWith("/_test/refuse")) {
           refuse = new URL(req.url, "http://x").searchParams.get("error");
           send(200, { refuse });
@@ -520,6 +528,7 @@ function startService(at: string): Promise<Server> {
           v2 = false;
           state = "on";
           busy = null;
+          slow = 0;
           refuse = null;
           silent = false;
           send(200, { rev });

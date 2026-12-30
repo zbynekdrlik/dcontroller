@@ -230,7 +230,8 @@ export const FAR = {
 // test device's address among its addresses) and its state, and `PUT
 // /api/state` switches it with the bearer token in `tokenFile` (the box
 // config's `token_file`; a low-entropy test value, never a real one);
-// `POST /_test/busy?error=<words>` makes the next switch a 409 with them.
+// `POST /_test/busy?error=<words>` makes the next switch a 409 with them,
+// `POST /_test/slow?ms=<n>` one that takes so long.
 // `POST /_test/status` gives it a whole status to say instead (#259: a
 // machine service with its list). `/_test/reset` puts it back to an older
 // service, on.

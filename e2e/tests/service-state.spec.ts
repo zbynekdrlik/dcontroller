@@ -133,9 +133,13 @@ test("a service that names its machine stands in it; it is switched off and on i
     await expect(sw.getByTestId("svc-switch-note")).toHaveText("refused by the service: HTTP 409: e2e: another change runs");
     await expect(sw).toHaveAttribute("data-state", "off");
 
-    // Switched on again.
+    // Switched on again: a program that takes 12 s to start (#449). The
+    // page says that it switches, and nothing can be switched meanwhile.
+    expect((await fake("/_test/slow?ms=12000")).ok()).toBe(true);
     await sw.getByTestId("svc-switch").click();
-    await expect(sw.getByTestId("svc-switch-note")).toHaveText("switched on, read back on");
+    await expect(sw.getByTestId("svc-switch-note")).toHaveText("switching on…");
+    await expect(sw.getByTestId("svc-switch")).toBeDisabled();
+    await expect(sw.getByTestId("svc-switch-note")).toHaveText("switched on, read back on", { timeout: 20_000 });
     await expect(sw).toHaveAttribute("data-state", "on", { timeout: 30_000 });
     await expect(row(SERVICE.at)).not.toHaveClass(/\boff\b/, { timeout: 30_000 });
 
