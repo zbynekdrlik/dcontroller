@@ -71,10 +71,6 @@ pub struct Said {
     pub hover: String,
 }
 
-/// The kinds of alarm the Map says of its own box by the same rule, in its
-/// own words: a second entry for one would say it twice.
-const ON_ITS_BOX: [&str; 4] = ["silent", "losing", "obs", "mdns-hub"];
-
 /// Everything that is wrong, each trouble once, the red ones first (#454,
 /// owner 30.12.2026: the head of the page said one trouble in three places):
 /// the event set's entries, the rig's own troubles, the boxes and lines in
@@ -136,14 +132,11 @@ pub fn said(
         }
         // What the Map judges by the same rule over the same time and does
         // not call red is over: its alarm waits for the end.
-        let over = window && ["lost", "capture"].iter().any(|k| a.of(k).is_some());
-        let drawn = || {
-            g.edges.iter().any(|e| e.sel.hash() == hash)
-                || (0..g.nodes.len()).any(|i| map::node_sel(g, i).is_some_and(|s| s.hash() == hash))
-        };
+        let same_rule = a.of("lost").is_some() || a.of("capture").is_some();
+        let over = window && same_rule && measured_good(g, &hash);
         all.push(Said {
             id: "alarm-open",
-            bad: !(over && drawn()),
+            bad: !over,
             name: String::new(),
             words: a.words.clone(),
             hash,
@@ -155,8 +148,10 @@ pub fn said(
 }
 
 /// Whether the red entry `x` says the open alarm `a`, whose place on the Map
-/// is `hash`: the event's entry of its name, the Map's own line or box
-/// ([`ON_ITS_BOX`]), the clock's tile that names it.
+/// is `hash`, so that a second one would say it twice: the event's entry of
+/// its name, the Map's own line or box in its own words for that kind of
+/// trouble, the clock's tile that names it. What no rule here knows is an
+/// entry of its own: said twice is better than not said.
 fn told(x: &Said, a: &crate::alarms::Item, hash: &str) -> bool {
     if !x.bad {
         return false;
@@ -164,19 +159,45 @@ fn told(x: &Said, a: &crate::alarms::Item, hash: &str) -> bool {
     if let Some(name) = a.of("event") {
         return x.id == crate::readiness::EVENT && x.name.trim() == name;
     }
+    let is = |kind: &str| a.of(kind).is_some();
     match x.id {
-        "map-problem" => {
-            let its = a.of("lost").is_some()
-                || a.of("capture").is_some() && x.words.contains("capture")
-                || ON_ITS_BOX.iter().any(|k| a.of(k).is_some());
-            x.hash == hash && its
+        // A device's own loss stands on its box or on a line to it.
+        "map-problem" if is("losing") => {
+            let on = |n: &str| a.of("losing").is_some_and(|d| d.eq_ignore_ascii_case(n));
+            let its = match map::Sel::from_hash(&x.hash) {
+                Some(map::Sel::Device { name }) => on(&name),
+                Some(map::Sel::Link { to, .. }) => on(&to),
+                _ => false,
+            };
+            its && x.words.contains("dropouts")
+        }
+        "map-problem" if x.hash == hash => {
+            is("lost")
+                || is("capture") && x.words.contains("capture")
+                || (is("silent") || is("mdns-hub")) && x.words.contains("not answering")
+                // OBS's own words, whole.
+                || is("obs") && a.words.contains(&x.words)
         }
         "tile-clock" => {
-            let whose = a.words.split_once(" clock").map(|(w, _)| w);
-            a.href == "#clock" && whose.is_some_and(|w| x.words.contains(w))
+            let whose = a.words.split_once(" clock:").map(|(w, _)| w);
+            let words = x.words.replace(" · ", ", ").replace(": ", ", ");
+            a.key != "clocks" && whose.is_some_and(|w| words.split(", ").any(|n| n == w))
         }
         _ => false,
     }
+}
+
+/// Whether the Map measures the line or camera at `hash` and does not call
+/// what it lost red.
+fn measured_good(g: &map::Graph, hash: &str) -> bool {
+    let fine = |s: map::State| matches!(s, map::State::Ok | map::State::Warn);
+    let line = g.edges.iter().find(|e| e.sel.hash() == hash);
+    let camera = || {
+        let its = |i: &usize| map::node_sel(g, *i).is_some_and(|s| s.hash() == hash);
+        let i = (0..g.nodes.len()).find(its)?;
+        g.nodes[i].capture.as_ref().map(|c| c.1)
+    };
+    line.map(|e| e.state).or_else(camera).is_some_and(fine)
 }
 
 /// What the strip lists of `all` ([`said`], the red ones first), and how many
@@ -279,6 +300,7 @@ mod tests {
     use crate::map::testkit::{machine_rig, rig};
     use crate::map::{Graph, Layer, State, only};
     use crate::pages::Tile;
+    use crate::readiness::drawn_at;
     use mcontrol_api::{ReadKind, ReadyRead, VideoReport};
 
     #[test]
@@ -483,9 +505,16 @@ mod tests {
                 .map(|x| x.words.clone())
                 .collect()
         };
-        // The Map calls neither the line nor the camera red: over. The line
-        // it does not draw and what has no place are red.
-        let all = strip(Vec::new(), &[], &open);
+        // The Map measures the line and the camera and calls neither red:
+        // over. The line it does not draw and what has no place are red.
+        let mut g = rig();
+        let line = |e: &&mut crate::map::Edge| e.sel.hash() == V2;
+        g.edges.iter_mut().find(line).unwrap().state = State::Ok;
+        let cam = |n: &&mut crate::map::Node| n.name == "cam1";
+        let capture = Some(("capture 5 lost".to_owned(), State::Warn));
+        g.nodes.iter_mut().find(cam).unwrap().capture = capture;
+        let strip = |g: &Graph, window| said(Vec::new(), Vec::new(), &[], &open, (g, window), &at);
+        let all = strip(&g, true);
         assert_eq!(
             red(&all),
             [
@@ -497,24 +526,62 @@ mod tests {
             ]
         );
         assert_eq!(all.len(), 7);
-        // The Map's time is not the judge's: its colour proves nothing.
-        let all = said(Vec::new(), Vec::new(), &[], &open, (&rig(), false), &at);
-        assert_eq!(red(&all).len(), 7);
-        // Its box red for another reason does not say the capture's loss;
-        // with it, it does, and that the camera does not answer too.
-        let on = |words| {
+        // The Map's time is not the judge's, or it measures neither now: its
+        // colour proves nothing.
+        assert_eq!(red(&strip(&g, false)).len(), 7);
+        let line = |e: &&mut crate::map::Edge| e.sel.hash() == V2;
+        g.edges.iter_mut().find(line).unwrap().state = State::Unknown;
+        let cam = |n: &&mut crate::map::Node| n.name == "cam1";
+        g.nodes.iter_mut().find(cam).unwrap().capture = None;
+        assert_eq!(red(&strip(&g, true)).len(), 7);
+        // Its box says what it says: that it does not answer, or its
+        // capture's loss, never the one for the other.
+        let beside = |words| {
             let p = problem(State::Bad, "cam1", words, CAM1);
-            let all = said(
-                Vec::new(),
-                Vec::new(),
-                &[(Layer::Video, vec![p])],
-                &open,
-                (&rig(), false),
-                &at,
-            );
-            red(&all).iter().filter(|w| w.contains("cam1")).count()
+            let found = [(Layer::Video, vec![p])];
+            let all = said(Vec::new(), Vec::new(), &found, &open, (&rig(), true), &at);
+            let its = |w: &String| w.starts_with("cam1");
+            red(&all).into_iter().filter(its).collect::<Vec<_>>()
         };
-        assert_eq!((on("not answering"), on("capture 24 lost")), (1, 0));
+        let (silent, lost) = ("cam1: no answer", "cam1 capture: 24 pictures lost");
+        assert_eq!(beside("not answering"), [lost]);
+        assert_eq!(beside("capture 24 lost · no tally light"), [silent]);
+        assert_eq!(beside("Kamera 2: obraz vypadol"), [lost, silent]);
+    }
+
+    #[test]
+    fn a_devices_dropouts_are_said_by_its_box_or_the_line_that_brings_them() {
+        let open = alarms(vec![alarm(
+            "losing:desk",
+            "desk loses what comes from player: 9k dropouts in 5 min",
+            None,
+        )]);
+        let red = |hash: &str, words: &str| {
+            let p = problem(State::Bad, "x", words, hash);
+            strip(Vec::new(), &[(Layer::Audio, vec![p])], &open).len()
+        };
+        let says = "8.9k dropouts in 5 min";
+        assert_eq!(red("#map/link/player/desk", says), 1);
+        assert_eq!(red("#map/device/desk", says), 1);
+        assert_eq!(red("#map/link/desk/player", says), 2);
+        assert_eq!(red("#map/device/desk", "9 late"), 2);
+    }
+
+    #[test]
+    fn obs_trouble_is_said_by_its_box_only_in_its_own_words() {
+        let video = Some((ReadKind::Video, "strih"));
+        let open = alarms(vec![alarm(
+            "obs:strih",
+            "OBS on strih: Kamera 2: obraz vypadol (12 s)",
+            video,
+        )]);
+        let red = |words: &str| {
+            let at = drawn_at(&rig(), open.items[0].read.as_ref().unwrap());
+            let p = problem(State::Bad, "strih obs", words, &at);
+            strip(Vec::new(), &[(Layer::Video, vec![p])], &open).len()
+        };
+        assert_eq!(red("Kamera 2: obraz vypadol (12 s)"), 1);
+        assert_eq!(red("Kamera 3: obraz vypadol"), 2);
     }
 
     #[test]
@@ -541,12 +608,21 @@ mod tests {
         let both = "not synchronized: dsg, amp";
         assert_eq!(strip(vec![clock(both)]), [both]);
         // One it leaves out is said beside it.
-        let one = "not synchronized: dsg";
+        let one = "not synchronized: dsg, amp-2";
         assert_eq!(
             strip(vec![clock(one)]),
             [one, "amp clock: follower not locked"]
         );
         assert_eq!(strip(Vec::new()).len(), 2);
+        // Many at once are one alarm no name stands for.
+        let all = alarms(vec![alarm(
+            "clocks",
+            "3 clocks lost their lock: a, b, c",
+            None,
+        )]);
+        let t = vec![clock("dsync not locked: cam3")];
+        let all = said(Vec::new(), t, &[], &all, (&rig(), true), &at);
+        assert_eq!(all.len(), 2);
     }
 
     #[test]

@@ -44,9 +44,9 @@ pub struct Alarms {
     /// `None`: not known yet (right after a start), or the box's config
     /// has no `[alarms]` and judges nothing.
     pub production: Option<Production>,
-    /// Whether the stream is on the air, as far as the judge knows
-    /// (`on_air` of the config); an event's preparation is a production
-    /// too, and not on the air.
+    /// Whether the stream's service says now that it is on the air; `None`:
+    /// the config names nothing that says it (`on_air`). An event's
+    /// preparation is a production too, and not on the air.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_air: Option<bool>,
     /// Seconds since the judge last looked (every 5 s) or started; `None`

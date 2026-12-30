@@ -49,8 +49,8 @@ pub struct Line {
     pub unread: bool,
     /// How long it has said nothing, minutes, from 10 on.
     pub unread_min: Option<u64>,
-    /// A production runs, and its stream is on the air as far as the box
-    /// knows: an event's preparation is none.
+    /// A production runs and its stream is on the air, where the box's
+    /// config says who tells it: an event's preparation is none.
     pub on_air: bool,
 }
 
