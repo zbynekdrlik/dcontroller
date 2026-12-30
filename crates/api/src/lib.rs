@@ -28,6 +28,8 @@ mod alarms;
 pub use alarms::*;
 mod addresses;
 pub use addresses::*;
+mod lipsync;
+pub use lipsync::*;
 pub mod machines;
 pub mod rigtest;
 pub mod service;

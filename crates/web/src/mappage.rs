@@ -53,6 +53,9 @@ pub struct MapCtl {
     /// The venue's event set judged (#294), as `/api/readiness` last gave
     /// it, with the failed reads since: the strip's event tile.
     pub ready: RwSignal<crate::readiness::Now>,
+    /// Whether the broadcast's sound fits its picture (#457), as
+    /// `/api/lipsync` last gave it; kept while a read fails.
+    pub lipsync: RwSignal<mcontrol_api::Lipsync>,
     /// The names and the pages of the rig's addresses (#345), as
     /// `/api/addresses` last gave them; kept while a read fails.
     pub addresses: RwSignal<mcontrol_api::Addresses>,
@@ -203,9 +206,10 @@ pub async fn fetch_links(m: MapCtl) {
     let v = pages::get_json::<mcontrol_api::VideoReport>("/api/video").await;
     let s = read_services().await;
     let e = pages::get_json::<mcontrol_api::Readiness>("/api/readiness").await;
+    let lip = pages::get_json::<mcontrol_api::Lipsync>("/api/lipsync").await;
     let a = pages::get_json::<mcontrol_api::Addresses>("/api/addresses").await;
     let lost = pages::get_json::<mcontrol_api::losses::Losses>("/api/losses").await;
-    // All seven set in one go, each only when it changed: the schema is
+    // All of them set in one go, each only when it changed: the schema is
     // drawn again once, not once per answer (its boxes are replaced on
     // every draw).
     if m.links.with_untracked(|old| old.as_ref() != Some(&r)) {
@@ -225,6 +229,11 @@ pub async fn fetch_links(m: MapCtl) {
     let ready = m.ready.with_untracked(|old| old.after(e));
     if m.ready.with_untracked(|old| *old != ready) {
         m.ready.set(ready);
+    }
+    if let Ok(l) = lip
+        && m.lipsync.with_untracked(|old| *old != l)
+    {
+        m.lipsync.set(l);
     }
     if let Ok(a) = a
         && m.addresses.with_untracked(|old| *old != a)
@@ -395,6 +404,15 @@ pub fn MapPage() -> impl IntoView {
                 m.services.with(|s| {
                     if let (Some(Ok(v)), Some(Ok(s))) = (v, s) {
                         crate::lamps::with_lamps(&mut g, &crate::lamps::troubles(v, s));
+                    }
+                });
+            });
+            // A camera that is off while no event is near (#454).
+            let due = m.ready.with(|r| r.shown().is_none_or(|r| r.due));
+            m.video.with(|v| {
+                m.services.with(|s| {
+                    if let (Some(Ok(v)), Some(Ok(s))) = (v, s) {
+                        crate::cameraoff::at_rest(&mut g, v, s, due);
                     }
                 });
             });

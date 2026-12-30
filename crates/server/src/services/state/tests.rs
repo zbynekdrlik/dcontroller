@@ -253,6 +253,40 @@ fn a_refusal_is_the_services_own_words_and_is_logged() {
 }
 
 #[test]
+fn a_service_on_the_dante_network_is_read_and_switched_over_the_lan() {
+    // #456: the way is taken for every request, the token goes with it.
+    let (id, fake) = serve("on");
+    let dir = tempfile::tempdir().unwrap();
+    let file = token_file(&dir, 0o600);
+    let changes = crate::change::Changes::new(dir.path().join("c.jsonl"));
+    let mut services = Services::new(std::slice::from_ref(&id)).with_tokens(&[(id.clone(), file)]);
+    let asked = Arc::new(StdMutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    services.way = Box::new(move |at| {
+        seen.lock().unwrap().push(at.to_string());
+        Some("lo".into())
+    });
+    assert_eq!(
+        services.status_now(&id).unwrap().state.as_deref(),
+        Some("on")
+    );
+    let out = services.set_state(&id, &ask("off"), "op@example.com", &changes);
+    assert!(out.ok, "{out:?}");
+    assert_eq!(
+        fake.lock().unwrap().puts[0].0,
+        format!("Bearer {}", token())
+    );
+    assert!(asked.lock().unwrap().iter().all(|at| *at == id));
+    // The interface it names is the one used.
+    services.way = Box::new(|_| Some("no-such-lan".into()));
+    let e = services.status_now(&id).unwrap_err();
+    assert!(e.contains("(os error 19)"), "{e}");
+    let out = services.set_state(&id, &ask("on"), "op@example.com", &changes);
+    assert!(!out.sent, "{out:?}");
+    assert_eq!(fake.lock().unwrap().puts.len(), 1);
+}
+
+#[test]
 fn a_switch_whose_answer_does_not_come_says_what_the_service_holds_then() {
     // OBS's start with its broadcast (#449): the answer comes after it.
     let (id, fake) = serve("off");

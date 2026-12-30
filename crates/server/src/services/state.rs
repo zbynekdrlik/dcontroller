@@ -315,14 +315,7 @@ impl Services {
             .collect();
         let body = serde_json::json!({ "state": asked }).to_string();
         info!(service = %id, from = ?now.state, asked = %asked, token = bearer.is_some(), "service: switching");
-        let put = send(
-            &self.agent,
-            "PUT",
-            &format!("http://{id}/api/state"),
-            STATE_WAIT,
-            &headers,
-            Some(&body),
-        );
+        let put = self.ask("PUT", id, "/api/state", STATE_WAIT, &headers, Some(&body));
         let answer = match put {
             Err(e) if never_went(&e) => {
                 warn!(service = %id, error = %e, "service: switch not sent");

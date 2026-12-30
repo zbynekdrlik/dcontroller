@@ -73,6 +73,7 @@ pub fn serve() -> (String, Arc<Mutex<Fake>>) {
                 parts.next().unwrap_or("").to_owned(),
             );
             let (mut len, mut if_match, mut agent) = (0usize, None::<String>, String::new());
+            let mut json = false;
             loop {
                 let mut h = String::new();
                 r.read_line(&mut h).unwrap();
@@ -85,6 +86,7 @@ pub fn serve() -> (String, Arc<Mutex<Fake>>) {
                     "content-length" => len = v.trim().parse().unwrap(),
                     "if-match" => if_match = Some(v.trim().to_owned()),
                     "user-agent" => agent = v.trim().to_owned(),
+                    "content-type" => json = v.trim() == "application/json",
                     _ => {}
                 }
             }
@@ -111,6 +113,8 @@ pub fn serve() -> (String, Arc<Mutex<Fake>>) {
                     None,
                     r#"{"ndi": [{"name": "CAM 1"}], "errors": ["no ALSA"]}"#,
                 ),
+                // As axum's services do.
+                ("PUT", _) if !json => reply(&mut c, 415, None, r#"{"error": "no JSON"}"#),
                 ("PUT", "/api/config") => {
                     std::thread::sleep(f.slow);
                     let new: Value = serde_json::from_slice(&body).unwrap();

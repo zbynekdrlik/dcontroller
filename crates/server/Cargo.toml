@@ -54,6 +54,9 @@ axum-server = { version = "0.8", default-features = false, features = ["tls-rust
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+# A rig service on the Dante network, asked over the LAN (#456); in the tree
+# through axum.
+hyper = { version = "1", features = ["client", "http1"] }
 http-body-util = "0.1"
 bytes = "1"
 # The self-signed certificate's validity (rcgen's time type); a video

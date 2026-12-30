@@ -87,22 +87,50 @@ impl Read {
         Some(of.is_some() && self.streams(services) == Some(true))
     }
 
+    /// Whether its service answered since the start.
+    pub fn asked(&self, services: &[Service]) -> bool {
+        self.of(services).is_some_and(|s| s.age_s.is_some())
+    }
+
+    /// The services of the programs that can stream, on its service's
+    /// machine: OBS and streamer, installed beside each other.
+    fn streamers<'a>(&self, services: &'a [Service]) -> Vec<&'a Service> {
+        let Some(of) = self.of(services) else {
+            return Vec::new();
+        };
+        let machine = |s: &Service| s.machine.as_ref().map(|m| m.name.to_ascii_lowercase());
+        (services.iter())
+            .filter(|s| {
+                matches!(
+                    s.app.as_deref(),
+                    Some(mcontrol_api::OBS | mcontrol_api::STREAMER)
+                )
+            })
+            .filter(|s| {
+                s.host.eq_ignore_ascii_case(&of.host)
+                    || machine(s).is_some_and(|m| Some(m) == machine(of))
+            })
+            .collect()
+    }
+
+    /// The one of them that runs now; `None` while neither says so, both do,
+    /// or one that was on a moment ago does not answer.
+    pub fn program<'a>(&self, services: &'a [Service]) -> Option<&'a Service> {
+        let lately = |s: &Service| {
+            let age = s.age_s.and_then(|a| u64::try_from(a).ok());
+            age.is_some_and(|a| a <= SILENT_AFTER_YES.as_secs())
+        };
+        let on = |s: &&Service| !s.off() && (heard(s) || lately(s));
+        let mut on = self.streamers(services).into_iter().filter(on);
+        (on.next().filter(|s| heard(s))).filter(|_| on.next().is_none())
+    }
+
     /// What the service of the program that streams on its service's
     /// machine says: OBS's own (`app: obs`), or streamer (#434). Of the two,
     /// installed beside each other, the one that runs has the word.
     pub fn obs(&self, services: &[Service]) -> Obs {
-        let Some(of) = self.of(services) else {
-            return Obs::Untold;
-        };
-        let machine = |s: &Service| s.machine.as_ref().map(|m| m.name.to_ascii_lowercase());
-        let there = |s: &&Service| {
-            s.host.eq_ignore_ascii_case(&of.host)
-                || machine(s).is_some_and(|m| Some(m) == machine(of))
-        };
-        let of = |app: &str| {
-            let mut there = services.iter().filter(there);
-            there.find(|s| s.app.as_deref() == Some(app))
-        };
+        let there = self.streamers(services);
+        let of = |app: &str| (there.iter()).find(|s| s.app.as_deref() == Some(app));
         let obs = of(mcontrol_api::OBS).map(|s| match s.health.as_deref() {
             Some("ok") if heard(s) && s.off() => Obs::Off,
             Some("ok") if heard(s) => Obs::Runs,
@@ -431,6 +459,38 @@ mod tests {
         let other = service("stream.lan:8896", "vcapture", "stream-snv", "on", "ok");
         assert_eq!(says(other), Obs::Untold);
         assert_eq!(read.obs(&[runs]), Obs::Untold, "without its own service");
+    }
+
+    #[test]
+    fn the_program_that_broadcasts_is_named_only_when_it_is_the_only_one() {
+        let read: Read =
+            toml::from_str("service = \"stream.lan:8910\"\npointer = \"/event_live\"").unwrap();
+        let own = service("stream.lan:8910", "restreamer", "stream-snv", "on", "ok");
+        let on_pc = |app: &str, state: &str| service(app, app, "stream-snv", state, "ok");
+        let named = |obs: &Service, streamer: &Service| {
+            let all = [own.clone(), obs.clone(), streamer.clone()];
+            read.program(&all).map(|s| s.id.clone())
+        };
+        let (obs, streamer) = (on_pc("obs", "on"), on_pc("streamer", "on"));
+        let off = |app: &str| on_pc(app, "off");
+        assert_eq!(named(&obs, &off("streamer")).as_deref(), Some("obs"));
+        assert_eq!(named(&off("obs"), &streamer).as_deref(), Some("streamer"));
+        assert_eq!(named(&off("obs"), &off("streamer")), None);
+        assert_eq!(named(&obs, &streamer), None, "both are on");
+        // One that was on fell silent `age` ago: it may broadcast still.
+        let silent = |s: &Service, age: i64| {
+            let mut s = s.clone();
+            (s.error, s.age_s) = (Some("timed out".into()), Some(age));
+            s
+        };
+        assert_eq!(named(&silent(&obs, 30), &streamer), None);
+        assert_eq!(named(&obs, &silent(&streamer, 30)), None);
+        assert_eq!(named(&silent(&obs, 30), &off("streamer")), None);
+        let long = silent(&obs, 601);
+        assert_eq!(named(&long, &streamer).as_deref(), Some("streamer"));
+        // It was off when it fell silent.
+        let gone = silent(&off("obs"), 30);
+        assert_eq!(named(&gone, &streamer).as_deref(), Some("streamer"));
     }
 
     #[test]

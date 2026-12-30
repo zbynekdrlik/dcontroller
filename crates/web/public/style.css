@@ -96,6 +96,8 @@ h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .tile.bad::before { background: var(--bad); }
 a.tile:hover, a.tile:focus-visible { border-color: var(--accent); }
 .tile-title { font-weight: 650; }
+/* The button of the tile before it (#457): as high as it, close to it. */
+.tiles > .act { margin: 0; }
 .tile-value { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .tile.bad .tile-value { color: var(--bad); }
 .tile.warn .tile-value { color: var(--warn); }

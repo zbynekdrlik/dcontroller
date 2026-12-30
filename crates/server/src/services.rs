@@ -391,12 +391,18 @@ pub fn user_agent() -> String {
     format!("mcontrol/{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// The interface to ask a service at an address from.
+type Way = Box<dyn Fn(std::net::SocketAddr) -> Option<String> + Send + Sync>;
+
 /// The services, their newest reads, and the locks that run each one's
 /// saves one at a time.
 pub struct Services {
     slots: RwLock<Vec<Slot>>,
     agent: ureq::Agent,
     names: Names,
+    /// The interface to ask a service at an address from; `None`: as the
+    /// kernel sends it ([`lan::way`]).
+    way: Way,
     saving: Mutex<std::collections::BTreeMap<String, Arc<Mutex<()>>>>,
     /// Tally sets, one at a time (#246): their own lock, never a config
     /// save's.
@@ -454,6 +460,7 @@ impl Services {
                 .user_agent(&user_agent())
                 .build(),
             names,
+            way: Box::new(|_| None),
             saving: Mutex::default(),
             tallying: Mutex::new(()),
             seen: None,
@@ -466,6 +473,13 @@ impl Services {
             machines_at: Mutex::new(None),
             switching: Mutex::new(None),
         }
+    }
+
+    /// With the config's Dante interface `leg`: a service in its network is
+    /// asked over the LAN.
+    pub fn with_dante_on(mut self, leg: Option<String>) -> Self {
+        self.way = Box::new(move |at| lan::way_now(at, leg.as_deref()));
+        self
     }
 
     /// Keeps on disk, beside the history DB, what has to outlive a restart:
@@ -526,15 +540,30 @@ impl Services {
             .collect()
     }
 
+    /// One request to the service `id`, on the way it is reached.
+    fn ask(
+        &self,
+        method: &str,
+        id: &str,
+        path: &str,
+        wait: Duration,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> Result<Answer, String> {
+        // Kept for the client's own lookup; a failed one is not made twice.
+        let at = ureq::Resolver::resolve(&self.names, id)
+            .map_err(|e| format!("{}: resolve dns name '{id}': {e}", ureq::ErrorKind::Dns))?;
+        match at.first().and_then(|&at| (self.way)(at)) {
+            Some(iface) => lan::send(&iface, &at, (method, id, path), wait, headers, body),
+            None => {
+                let url = format!("http://{id}{path}");
+                send(&self.agent, method, &url, wait, headers, body)
+            }
+        }
+    }
+
     fn get(&self, id: &str, path: &str, wait: Duration) -> Result<Answer, String> {
-        let r = send(
-            &self.agent,
-            "GET",
-            &format!("http://{id}{path}"),
-            wait,
-            &[],
-            None,
-        );
+        let r = self.ask("GET", id, path, wait, &[], None);
         if r.is_err() {
             // Looked up again on the next ask.
             self.names.forget(id);
@@ -776,6 +805,7 @@ pub mod config;
 pub mod drivers;
 pub mod found;
 mod kept;
+pub mod lan;
 mod seen;
 pub mod state;
 pub mod tally;

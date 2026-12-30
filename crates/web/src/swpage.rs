@@ -506,7 +506,7 @@ fn PortDetail(switch: String, port: String) -> impl IntoView {
 }
 
 /// The day and clock of `unix` in Slovak time: ("8.12.", "09:00").
-fn day_clock(unix: i64) -> (String, String) {
+pub(crate) fn day_clock(unix: i64) -> (String, String) {
     let d = js_sys::Date::new(&JsValue::from_f64(unix as f64 * 1000.0));
     let opts = |pairs: &[(&str, &str)]| {
         let o = js_sys::Object::new();

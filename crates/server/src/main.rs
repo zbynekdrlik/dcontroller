@@ -143,7 +143,8 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         )
         .kept_beside(&cfg.history_db)
         // The bearer token each one's switch sends (#260), by its file.
-        .with_tokens(&mcontrol::services::token_files(&cfg.services)),
+        .with_tokens(&mcontrol::services::token_files(&cfg.services))
+        .with_dante_on(cfg.dante_interface.clone()),
     );
     mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
     // The receivers of the last scene switched to get their rows when they
@@ -266,10 +267,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
             cfg.alarms.clone(),
             cfg.video_nodes_url.as_deref(),
         )),
+        lipsync: Arc::new(mcontrol::lipsync::Lipsync::new(cfg.lipsync.clone())),
         locks: Arc::new(cfg.lock.clone()),
     };
     // The venue's alarms (#259 step 5): judged from the readers above.
     mcontrol::alarms::start(shared.clone(), Arc::clone(&stop));
+    // Whether the broadcast's sound fits its picture (#457).
+    mcontrol::lipsync::start(shared.clone(), Arc::clone(&stop));
     // The boxes' names and pages (#345).
     mcontrol::addresses::start(shared.clone(), Arc::clone(&stop));
     let router = mcontrol::address::one_address(app(&cfg.web_dir, shared), cfg.tls.as_ref());

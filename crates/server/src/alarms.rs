@@ -130,6 +130,11 @@ impl Alarms {
             .production
     }
 
+    /// The read that says a production runs, as the config names it.
+    pub(crate) fn production_read(&self) -> Option<&production::Read> {
+        self.config.as_ref().map(|c| &c.production)
+    }
+
     /// A production is to be read here and was not looked at since the
     /// start: nobody can say yet that none runs (#406).
     pub fn not_looked(&self) -> bool {

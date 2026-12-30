@@ -21,6 +21,11 @@ pub(crate) enum Settings {
     Unread(String),
 }
 
+/// Who asks, in a service's log (`x-client`).
+const CLIENT: &str = "dcontroller";
+/// Who asks in [`Services::save_live`].
+const LIVE_CLIENT: &str = "dcontroller-page";
+
 impl Services {
     /// `GET /api/services/{id}/config`: the config with its ETag, the
     /// schema and the picker lists, read from the service now.
@@ -111,6 +116,17 @@ impl Services {
         }
     }
 
+    /// `id`'s config alone as it is now, with its ETag: for a reader that
+    /// asks again and again and says a failure itself (#457).
+    pub(crate) fn config_now(&self, id: &str) -> Result<(Value, Option<String>), String> {
+        json_of("config", self.get(id, "/api/config", CONFIG_WAIT))
+    }
+
+    /// `id`'s schema as it is now, as [`Self::config_now`].
+    pub(crate) fn schema_now(&self, id: &str) -> Result<Value, String> {
+        json_of("schema", self.get(id, "/api/schema", CONFIG_WAIT)).map(|s| s.0)
+    }
+
     /// Whether `id` serving no settings (`none`) is news for the log: true
     /// the first time it serves none; a read that finds settings (or an
     /// error) forgets it, so a later absence is said again.
@@ -134,7 +150,21 @@ impl Services {
         user: &str,
         changes: &crate::change::Changes,
     ) -> svc::ServiceSaved {
-        self.save_by(id, req, user, changes, None)
+        self.save_as(id, req, user, changes, None, CLIENT)
+    }
+
+    /// [`Services::save`] of the one field that a program takes while it
+    /// broadcasts (`x-live`, the contract's §1): a person pressed it on the
+    /// page, and it goes under the name streamer takes for a person's. No
+    /// other save may have that name: under it streamer takes everything.
+    pub(crate) fn save_live(
+        &self,
+        id: &str,
+        req: &svc::ServiceSave,
+        user: &str,
+        changes: &crate::change::Changes,
+    ) -> svc::ServiceSaved {
+        self.save_as(id, req, user, changes, None, LIVE_CLIENT)
     }
 
     /// [`Services::save`], given up unsent when a save of `id` still runs at
@@ -146,6 +176,18 @@ impl Services {
         user: &str,
         changes: &crate::change::Changes,
         by: Option<Instant>,
+    ) -> svc::ServiceSaved {
+        self.save_as(id, req, user, changes, by, CLIENT)
+    }
+
+    fn save_as(
+        &self,
+        id: &str,
+        req: &svc::ServiceSave,
+        user: &str,
+        changes: &crate::change::Changes,
+        by: Option<Instant>,
+        client: &str,
     ) -> svc::ServiceSaved {
         let Some(id) = self.known(id) else {
             return svc::ServiceSaved {
@@ -167,7 +209,7 @@ impl Services {
             .find(|s| s.id == id)
             .map(|s| s.name())
             .unwrap_or_default();
-        let (out, before) = self.send_save(&id, req);
+        let (out, before) = self.send_save(&id, req, client);
         let asked = before
             .as_ref()
             .map(|b| svc::diff(b, &req.config))
@@ -228,7 +270,12 @@ impl Services {
 
     /// The save itself: the config before (read now, for the log), the
     /// `PUT`, and the read-back.
-    fn send_save(&self, id: &str, req: &svc::ServiceSave) -> (svc::ServiceSaved, Option<Value>) {
+    fn send_save(
+        &self,
+        id: &str,
+        req: &svc::ServiceSave,
+        client: &str,
+    ) -> (svc::ServiceSaved, Option<Value>) {
         let refused = |message: String| svc::ServiceSaved {
             message,
             ..svc::ServiceSaved::default()
@@ -244,19 +291,20 @@ impl Services {
             Err(e) => return (refused(format!("not sent: {e}")), None),
         };
         let body = req.config.to_string();
-        let put = send(
-            &self.agent,
+        let put = self.ask(
             "PUT",
-            &format!("http://{id}/api/config"),
+            id,
+            "/api/config",
             CONFIG_WAIT,
             // Who asks: streamer and vswitcher keep it in their log.
-            &[("If-Match", &req.etag), ("x-client", "dcontroller")],
+            &[("If-Match", &req.etag), ("x-client", client)],
             Some(&body),
         );
         let refusal_text = match put {
             Err(e) => {
-                warn!(service = %id, error = %e, "service: save not sent");
-                return (refused(format!("not sent: {e}")), Some(before));
+                warn!(service = %id, error = %e, "service: no answer to a save");
+                // It may have been taken all the same.
+                return (refused(format!("no answer to the save: {e}")), Some(before));
             }
             Ok(a) if (200..300).contains(&a.code) => None,
             Ok(a) => Some(refusal(&a)),

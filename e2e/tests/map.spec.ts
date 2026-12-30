@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { DSYNC, FAR, NAMES, allProblems, clickBox, nav, pointAt, problem, root, run } from "../env";
+import { DSYNC, FAR, NAMES, allProblems, clickBox, nav, noLosses, pointAt, problem, root, run } from "../env";
 import { spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -1006,6 +1006,7 @@ test("a connection with its peak close to the latency and no late packet is gree
     await route.fulfill({ response: res, json: body });
   });
 
+  await noLosses(page);
   await page.goto("/#map");
   const line = page.getByTestId("map").locator(`[data-testid="map-edge"][data-from="${DEVICE}"][data-to="${DEVICE}"]`);
   await expect(line).toHaveAttribute("data-state", "ok", { timeout: 40_000 });
@@ -1064,6 +1065,7 @@ test("late packets the box's config accepts for their sender colour nothing and 
 
   const line = page.getByTestId("map").locator(`[data-testid="map-edge"][data-from="${DEVICE}"][data-to="${DEVICE}"]`);
   const strip = page.locator("a.tile", { hasText: "71 late" });
+  await noLosses(page);
   await page.goto("/#map");
   await expect(line).toHaveAttribute("data-state", "bad", { timeout: 40_000 });
   await expect(strip).toHaveCount(1);
