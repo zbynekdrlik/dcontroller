@@ -57,11 +57,12 @@ A lease the server cannot look at (the parent missing or closed to its account, 
 
 ## The lease watch (#259)
 
-`watch/rig_lease_watch.py`, run every minute by `rig-lease-watch.timer` on dev1, GETs the lease server's `/rig-lease.json` and tells two things, each to one session that can act (`watch/rig_lease_watch_decision.py`, pure; the way and the receivers are airuleset#1498's):
+`watch/rig_lease_watch.py`, run every minute by `rig-lease-watch.timer` on dev1, GETs the lease server's `/rig-lease.json` and tells three things, each to one session that can act (`watch/rig_lease_watch_decision.py`, pure; the way and the receivers are airuleset#1498's):
 
 | What | Asked in this order |
 |---|---|
 | a hold past its declared time: every entry of `holders` (the whole rig's holder and each scoped one) with its own `overdue`; for a holder that declared no hold (its end rolls with every beat) that its beats stopped. A hold is its repo, run and `acquired_at` | the holder's project (its repo's name), `dcontroller`, after 30 minutes the owner |
+| a hold nobody gave (#447): longer than its project may hold the rig without asking, and no booking of it for these parts and that long. HTTP refuses such a one, the shared client (`lib/rig-lease.sh`) asks nobody. dcontroller's own tests are not judged | `dcontroller`; never the owner |
 | a new ask (a refused acquire or extend waiting for a booking): its repo, run, kind and length. An ask answered by a booking or an hour old is forgotten, so the run's next one is new | `dcontroller` (it allots the rig); never the owner |
 
 - **A session**: `python3 -I ~/devel/airuleset/peer_channel.py send --project dcontroller --to <project>`, the text on stdin, at most 30 s. Exit 0 = a live session took it; anything else (no session, no link, a hung one) = the next receiver, and so is one that was asked 3 times in 10 minutes already (below). The text is the ask, in English: who holds what, since when, how long over, why, what the receiver should do, where to look.

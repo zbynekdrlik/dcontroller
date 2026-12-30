@@ -80,7 +80,7 @@ class Rig:
     def answers(self, word):
         (self.air / "word").write_text(word)
 
-    def hold(self, repo, run_id, until, resources="", reason="", declared="1800"):
+    def hold(self, repo, run_id, until, resources="", reason="", declared="900"):
         env = dict(os.environ, RIG_LEASE_DIR=self.lease, RIG_LEASE_RESOURCES=resources, RIG_LEASE_HOLDER_REASON=reason,
                    RIG_LEASE_HOLDER_DECLARED_HOLD_SECS=declared)
         r = subprocess.run(["bash", "-c", '. "$0"; rig_lease_acquire "$@"', str(LIB), repo, run_id, "", "e2e", until],

@@ -8,14 +8,18 @@ answer, the state and the time go in; the new reports, the journal's lines and t
     every beat: it gave no end, and is past that time only because its beats stopped. The top-level keys repeat one of these
     holders and a `resources` entry names the covering one without an `overdue`, so neither is asked. Only an
     answer without `holders` (the server could not read its resource table) is told by its top-level keys.
+  - A hold nobody gave (#447): longer than its project may hold the rig without asking, with no booking of it for these parts
+    and that long. The HTTP routes refuse such a one; the shared client (lib/rig-lease.sh), which mediabox's scripts use,
+    asks nobody. dcontroller's own holds, its tests, are not judged. One found given stays so, because the booking may
+    expire before the hold ends; an extend is judged anew.
   - A new ask: a refused acquire or extend (rig_lease_booking.record_ask). A run that keeps asking moves its
     ask's `at`, so an ask is its repo, run, kind and length.
 
 A hold is its repo, run and `acquired_at` (an extend keeps that), so once a session took its report it is never
 reported again, also when it was extended and is past its time again. What is no longer listed is forgotten.
 
-Who is told (airuleset#1498): of a hold its own project, then dcontroller, the lease's manager, then the owner; of an
-ask dcontroller alone, which allots the rig (owner 30.12.2026, #445), never the owner.
+Who is told (airuleset#1498): of a late hold its own project, then dcontroller, the lease's manager, then the owner; of an
+ask and of a hold nobody gave dcontroller alone, which allots the rig (owner 30.12.2026, #445), never the owner.
 """
 from __future__ import annotations
 
@@ -25,9 +29,11 @@ from dataclasses import dataclass
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ on sys.path)
+import rig_lease_booking as rlb  # noqa: E402
 import rig_lease_state as rls  # noqa: E402
 
 MANAGER = common.US
+SLACK_S = 60   # a hold this little longer than given is no other one
 OWNER_AFTER_S = 1800
 
 
@@ -63,6 +69,15 @@ def decide(doc, taken) -> Decision:
 
     for hold in _holds(doc):
         judge(hold.get("overdue") is True, _word(hold), _hold(hold))
+        length = _long(hold)
+        if length is None or not isinstance(doc.get("bookings"), list):
+            continue
+        booked = max((b["max_hold_s"] for b in _dicts(doc["bookings"]) if _for(b, hold)), default=None)
+        report = _not_given(hold, length, booked, _dicts(doc["bookings"]))
+        if report.id in taken or (booked or 0) + SLACK_S >= length:
+            kept.add(report.id)
+        else:
+            reports.append(report)
     for ask in _dicts(doc.get("asks")):
         judge(True, "an ask", _ask(ask))
     if not reports and not lines:
@@ -127,6 +142,44 @@ def _hold(h: dict) -> Report:
                          "job off these machines.", **{k: v for k, v in asks.items() if k != project}}
     return Report(f"hold:{run}:{since}", f"hold {run} of {parts or 'the whole rig'} since {since} until {until}",
                   _messages(facts, h, asks, "holders"), owner)
+
+
+def _consent(project: str) -> int:
+    return next((s for repo, s in rlb.CEILINGS_S.items() if common.project_of({"repo": repo}) == project), rlb.DEFAULT_CEILING_S)
+
+
+def _long(h: dict) -> int | None:
+    """The length of a hold that somebody has to have given: longer than its project's standing consent. None = no such one."""
+    project, since, until = common.project_of(h), rls.parse_ts(h.get("acquired_at")), rls.parse_ts(h.get("expected_release_at"))
+    if project in ("", common.US) or since is None or until is None:
+        return None
+    declared = h.get("declared_hold_s")
+    length = declared if isinstance(declared, int) and declared > 0 else int((until - since).total_seconds())
+    return length if length > _consent(project) + SLACK_S else None
+
+
+def _for(b: dict, h: dict) -> bool:
+    """Booking B is for hold H, however long: its project, all its parts, its run."""
+    run = h.get("run_id")
+    return (common.project_of(b) == common.project_of(h) and rlb.valid_hold(b.get("max_hold_s")) and b.get("run_id") in (None, "", run)
+            and b.get("used_by") in (None, "", run) and rlb.covers(b, h.get("resources")))
+
+
+def _not_given(h: dict, length: int, booked: int | None, bookings: list) -> Report:
+    run, since, until, project = _run(h), h.get("acquired_at"), h.get("expected_release_at"), common.project_of(h)
+    parts = h.get("resources") if isinstance(h.get("resources"), list) else None
+    what = ", ".join(map(str, parts)) if parts else "the whole rig"
+    repo = next((b.get("repo") for b in bookings if common.project_of(b) == project), None)
+    repo = repo or (h["repo"] if "/" in str(h.get("repo")) else f"OWNER/{project}")
+    has = "it has no booking for that" if booked is None else f"the longest it has for that is {_minutes(booked)}"
+    facts = (f"Rig lease not given: {project} (run {h.get('run_id') or '?'}) holds {what} from {_local(since)} to {_local(until)} "
+             f"({_minutes(length)}, local time). Without a booking it may hold it for {_minutes(_consent(project))}; {has}.")
+    asks = {MANAGER: "You allot the rig: have it given back in time, or grant the rest (rig_lease_booking.py grant --repo "
+                     f"{repo} --run-id {h.get('run_id') or '?'} --resources {','.join(map(str, parts)) if parts else 'all'} --max-hold-s "
+                     f"{length} on dev1)."}
+    declared = f":{length}" if h.get("declared_hold_s") else ""   # without one its end moves with every beat
+    return Report(f"long:{run}:{since}{declared}", f"hold {run} of {what} for {_minutes(length)}, not given",
+                  _messages(facts, h, asks, "holders"), None)
 
 
 def _ask(a: dict) -> Report:

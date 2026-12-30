@@ -169,7 +169,7 @@ def _parts(booking: dict) -> set:
     return {str(p) for p in parts} if isinstance(parts, list) else set()
 
 
-def _covers(booking: dict, atoms) -> bool:
+def covers(booking: dict, atoms) -> bool:
     """ATOMS (None = the whole rig, all there are) lie inside what BOOKING is for."""
     if atoms is None:
         try:
@@ -184,7 +184,7 @@ def _serves(b: dict, repo: str, run_id: str, hold_s: int, now: datetime, atoms) 
     """B serves this hold, now or from its `from` on."""
     return (b.get("repo") == repo and _live(b, now) and valid_hold(b.get("max_hold_s"))
             and b["max_hold_s"] >= hold_s and b.get("run_id") in (None, "", run_id)
-            and b.get("used_by") in (None, "", run_id) and _covers(b, atoms))
+            and b.get("used_by") in (None, "", run_id) and covers(b, atoms))
 
 
 def _pick(bookings: list, repo: str, run_id: str, hold_s: int, now: datetime, atoms):
@@ -260,6 +260,12 @@ def record_ask(lease_dir: str, *, repo: str, run_id: str, job: str, kind: str, m
         _save(lease_dir, _prune(data, now))
 
 
+def same_project(a, b) -> bool:
+    """Two repos of one project, with or without the account: mediabox's scripts write `mediabox` (#447). For what is shown
+    and told; a hold is admitted for its whole repo alone."""
+    return str(a or "").rsplit("/", 1)[-1].lower() == str(b or "").rsplit("/", 1)[-1].lower()
+
+
 def _held(lease_dir: str, now: datetime) -> list:
     """The living holders, as the lease lists them."""
     return [h for h in rls.lease_view(lease_dir, now)["holders"] if not h["stale"]]
@@ -325,7 +331,7 @@ def grant(lease_dir: str, *, repo: str, max_hold_s: int, reason: str, atoms: lis
         data["asks"] = [a for a in data["asks"]
                         if not (a.get("repo") == repo and (run_id is None or a.get("run_id") == run_id)
                                 and isinstance(a.get("max_hold_s"), int) and a["max_hold_s"] <= max_hold_s
-                                and _covers(booking, a.get("resources")))]
+                                and covers(booking, a.get("resources")))]
         _save(lease_dir, data)
     return booking
 
@@ -358,7 +364,7 @@ def plan(lease_dir: str, atoms, holders: list, now: datetime | None = None) -> l
         begins = _begins(b)
         until = begins + timedelta(seconds=b["max_hold_s"])
         # who takes the lease through lib/rig-lease.sh binds no booking
-        there = any(h["repo"] == b.get("repo") and b.get("run_id") in (None, "", h["run_id"])
+        there = any(same_project(h["repo"], b.get("repo")) and b.get("run_id") in (None, "", h["run_id"])
                     and (h["resources"] is None or parts & set(h["resources"])) for h in holders)
         if until <= now or (begins <= now and there):
             continue
