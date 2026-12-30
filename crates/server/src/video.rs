@@ -342,6 +342,10 @@ pub struct NodeRead {
     /// `capture_lost` is then the emit grid's repeats, no picture lost.
     #[serde(default)]
     pub capture_lost_pictures: Option<u64>,
+    /// The camera's picture is black (vcapture 2.x): it is off, or gives no
+    /// signal. Kept as sent: a value of another type never refuses the read.
+    #[serde(default)]
+    pub black: serde_json::Value,
     #[serde(default, deserialize_with = "text")]
     pub counters_since: String,
     #[serde(default)]
@@ -484,6 +488,7 @@ pub fn capture_of(n: &NodeRead) -> Option<Counters> {
         run_id: n.run_id.clone(),
         since: n.counters_since.clone(),
         lost: all.iter().map(|c| c.unwrap_or(0)).sum(),
+        dark: n.black == serde_json::json!(true),
         ..Counters::default()
     })
 }
@@ -527,8 +532,9 @@ pub struct Counters {
     /// Pictures taken too late, pictures nothing of arrived.
     pub late: Option<u64>,
     pub nothing: Option<u64>,
-    /// The sender had no picture to send ([`ConnRead::dark`]), and the
-    /// newest read, unix seconds, that said so; 0: none did.
+    /// The sender had no picture to send ([`ConnRead::dark`]), or the
+    /// camera's own is black ([`NodeRead::black`]), and the newest read, unix
+    /// seconds, that said so; 0: none did.
     pub dark: bool,
     pub dark_at: i64,
     /// The frames received (#294); `None` while the node counts none.
@@ -729,7 +735,8 @@ pub fn delta_jxs(before: Option<&Counters>, now: &Counters) -> (u64, Option<api:
 
 /// Whether the camera of a line gave its box no signal in this read or the
 /// one before, or got one only just now: the pictures its box left out then
-/// are no loss (#452).
+/// are no loss (#452), nor are those its capture lost while it locked onto
+/// the signal (#454).
 fn unlit(before: Option<&Counters>, now: &Counters) -> bool {
     let just_came = now.dark_at > 0 && now.at.saturating_sub(now.dark_at) < SIGNAL_SETTLES_S;
     now.dark || before.is_some_and(|b| b.dark) || just_came
@@ -868,14 +875,23 @@ impl CaptureReads {
     /// same run (the camera ran on, its counters carry the gap); for a new
     /// run since its start (`counters_since`), at most since the last read,
     /// and since the last read when its start does not read; a first read
-    /// one read's interval (it counts no loss). Whole seconds, rounded.
+    /// one read's interval (it counts no loss). Whole seconds, rounded. A
+    /// camera that is off or was just switched on loses nothing ([`unlit`]).
     pub fn read(&mut self, id: &str, now: Counters, at: std::time::Instant, t: i64) -> (u64, u64) {
         let every = READ_EVERY.as_secs();
         let before = self.last.get(id);
         // A camera's counters start with its run (#292).
         let start = unix_of(&now.since);
         let now = now.in_run(before.map(|b| &b.0), start, t);
-        let (lost, _, _) = delta(before.map(|b| &b.0), &now);
+        let (mut lost, _, _) = delta(before.map(|b| &b.0), &now);
+        if lost > 0 && unlit(before.map(|b| &b.0), &now) {
+            info!(
+                id,
+                lost,
+                "video: lost at the capture of a camera that is off or was just switched on, not counted"
+            );
+            lost = 0;
+        }
         let covered = before.map_or(every, |(b, was)| {
             // Rounded, never cut: a 10.9 s round is 11 s, not 10.
             let since_last = at.saturating_duration_since(*was).as_secs_f64().round() as u64;
