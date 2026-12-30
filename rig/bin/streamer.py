@@ -35,6 +35,16 @@ def called(app: str | None) -> str:
     return f"the stream PC's {APP if app == APP else 'OBS'}"
 
 
+def is_on(output: dict) -> bool:
+    """An output of its state counts as on while it is wanted, since an outage of the broadcast is no end, and while its
+    state is any but `off`."""
+    return output.get("on") is not False or output.get("state") != "off"
+
+
+def api(host: str) -> str:
+    return f"http://{_at(host)}/api/v1"
+
+
 def _at(host: str) -> str:
     """Where it is asked. The environment is the tests' own: they never reach a real box."""
     return os.environ.get("RIG_STREAMER_AT") or f"{host}:{PORT}"
@@ -61,7 +71,7 @@ class Streamer:
     """What rig_links_check's `Obs` is for an OBS: its two outputs and their switch; besides, the picture on the air."""
 
     def __init__(self, host: str):
-        self.api = f"http://{_at(host)}/api/v1"
+        self.api = api(host)
 
     def state(self) -> dict:
         state = rig_http.get_json(f"{self.api}/state", ANSWER_S)
@@ -74,11 +84,8 @@ class Streamer:
         return rig_http.post_json(f"{self.api}/{name}", args, ANSWER_S, CLIENT)
 
     def load(self) -> dict:
-        """An output counts as on while it is wanted, since an outage of the broadcast is no end, and while its state is
-        any but `off`."""
         state = self.state()
-        return {key: state[of].get("on") is not False or state[of].get("state") != "off"
-                for key, of in (("streaming", "broadcast"), ("recording", "recording"))}
+        return {key: is_on(state[of]) for key, of in (("streaming", "broadcast"), ("recording", "recording"))}
 
     def runs(self) -> dict:
         """Whether pictures go out now, and into the file."""
@@ -101,7 +108,7 @@ def side(get, host: str, status: dict) -> dict:
     """What rig_links_check reads of a stream PC: the program's link, the sound and streamer's version. The counts begin
     at `sinceMs`: the engine that counts can start again under the same `run_id` (zbynekdrlik/streamer#13). What streamer
     does not say has no link: not read, never a clean one."""
-    inputs = get(f"http://{_at(host)}/api/v1/inputs")
+    inputs = get(f"{api(host)}/inputs")
     counted = isinstance(inputs, dict) and isinstance(inputs.get("sinceMs"), int)
     since = {"counters_since": inputs["sinceMs"] if counted else None, "direction": "in"}
     picture, sound = (inputs.get(k) if counted else None for k in ("picture", "sound"))

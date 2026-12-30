@@ -123,7 +123,6 @@ OBS_CAMERAS = HERE / "obs_cameras.py"
 OBS_INPUTS = HERE / "obs_inputs.py"
 OBS_OUTPUTS = HERE / "obs_outputs.py"
 OBS_SCENE = HERE / "obs_scene.py"
-OBS_NAME = "the stream PC's OBS"
 RESTREAMER = "restreamer on the stream PC"
 EVENT_IS_LIVE = f"{RESTREAMER} has an event live: the test's stream would go out: "
 RESTREAMER_PORT = 8910    # its rig-service status (contract v2), on every stream PC

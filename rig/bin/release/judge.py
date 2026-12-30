@@ -229,15 +229,17 @@ def _device(seen: list, start: float, end: float) -> tuple:
 
 
 # -- what was tested ----------------------------------------------------------------------------------------------------
-WANTED = {"camera": ("vcapture", "dsync"), "strih": ("dsync",), "stream": ("obs", "dsync")}
+WANTED = {"camera": ("vcapture", "dsync"), "strih": ("dsync",), "stream": ("dsync",)}
 
 
-def versions(snap: dict, cameras: list, cuts: str) -> tuple:
+def versions(snap: dict, cameras: list, cuts: str, sends: str) -> tuple:
     """Every service's version as the machines say it (rig_links_check.snapshot), for the caller to compare: a release
-    test may run what no pin names yet. CUTS: the program that cuts on the strih. One that did not read is a fault."""
+    test may run what no pin names yet. CUTS: the program that cuts on the strih, SENDS: the stream PC's. One that did not read is
+    a fault."""
     said = Said()
     machines = [(cam, snap["cams"].get(cam), WANTED["camera"]) for cam in cameras]
-    machines += [("strih", snap["strih"], (cuts, *WANTED["strih"])), ("stream", snap["stream"], WANTED["stream"])]
+    machines += [("strih", snap["strih"], (cuts, *WANTED["strih"])),
+                 ("stream", snap["stream"], (sends, *WANTED["stream"]))]
     for name, side, wanted in machines:
         got = {k: v for k, v in ((side or {}).get("versions") or {}).items() if k and v}
         missing = [w for w in wanted if w not in got]
