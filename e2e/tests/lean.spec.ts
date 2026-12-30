@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage, type Locator, type Page } from "@playwright/test";
-import { SERVICE, asPerson, nav, problem, noLosses } from "../env";
+import { SERVICE, allProblems, asPerson, nav, noLosses, problem } from "../env";
 
 // The lean UI (#221, mockup v2 approved 9.12.2026): the every-day pages on
 // top of the menu, the rest under a closed "Advanced"; the Map's strip shows
@@ -116,6 +116,7 @@ test("the strip says what is wrong in whole words, each a link to it, and nothin
   test.setTimeout(180_000);
   const msgs = watchConsole(page);
   await noLosses(page);
+  await allProblems(page);
   await page.goto("/#map");
   const strip = page.getByTestId("map-tiles-top");
   // Nothing fine is said (#345): no entry of the strip is a good one, and a

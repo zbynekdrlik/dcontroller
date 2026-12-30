@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { EVENT, SERVICE, SWITCHES, VIDEO } from "../env";
+import { EVENT, SERVICE, SWITCHES, VIDEO, problem } from "../env";
 
 // The venue's event set (#294, owner 18.12.2026: the stage display, the
 // shading notebook and resolume-pp were off during a rig test and nothing
@@ -8,10 +8,11 @@ import { EVENT, SERVICE, SWITCHES, VIDEO } from "../env";
 // OBS stand-in, its JPEG XS input from the camera, a Dante device nobody
 // runs, and two wired links: the camera's port and the test device's. The
 // strip's event tile counts what is not ready in grey until the event is due
-// (#345), then names the missing one, red; the double switched off (contract
-// v2, its own API with the box's token, as another client would) is named
-// beside it, and its row in its PC's frame is red with its words where it
-// stands; back on, it leaves the tile.
+// (#345), then the strip names the missing one, red, in words (#454: each
+// one by itself); the double switched off (contract v2, its own API with the
+// box's token, as another client would) is named before it, and its row in
+// its PC's frame is red with its words where it stands; back on, it leaves
+// the strip.
 // Each entry not ok is its own box's or line's trouble too: the real
 // answer passed on with three entries not ok in the judge's own words, the
 // test device's box, the OBS node's box and the camera line are red with
@@ -25,7 +26,7 @@ type Item = { name: string; state: string; why: string; read: { kind: string; ta
 const videoEdge = (conn: string) =>
   `#map/video/${encodeURIComponent(conn).replace(/[!'()*]/g, (x) => "%" + x.charCodeAt(0).toString(16).toUpperCase())}`;
 
-test("the event tile names what is off and why, red; a service switched off joins it and leaves when back on", async ({ page }) => {
+test("the strip names what the due event misses and why, red; a service switched off joins it and leaves when back on", async ({ page }) => {
   test.setTimeout(240_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
@@ -80,9 +81,21 @@ test("the event tile names what is off and why, red; a service switched off join
     }
     await route.fulfill({ response, json });
   });
+  // The event's entries in the strip, in its order: name and words.
+  const names = Object.values(EVENT) as string[];
+  const said = async () => {
+    const all = await page.getByTestId("map-tiles-top").getByTestId("map-problem").evaluateAll((l) =>
+      l.map((t) => [".tile-title", ".tile-value"].map((c) => (t.querySelector(c) as HTMLElement | null)?.innerText ?? "")),
+    );
+    return all.filter(([name]) => names.includes(name)).map((x) => x.join(": "));
+  };
+  const gone = `${EVENT.missing}: not on the Dante network`;
   await page.goto("/#map");
-  await expect(tile).toHaveClass(/\bbad\b/, { timeout: 30_000 });
-  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.missing} off`);
+  await expect.poll(said, { timeout: 30_000 }).toEqual([gone]);
+  await expect(problem(page, EVENT.missing)).toHaveClass(/\bbad\b/);
+  await expect(problem(page, EVENT.missing)).toHaveAttribute("href", `#map/device/${EVENT.missingDevice}`);
+  // No tile counts them while each is said.
+  await expect(tile).toHaveCount(0);
 
   // Each entry not ok on its own box or line (#294), in the judge's own
   // words: the real answer passed on with the test device off (the
@@ -104,7 +117,7 @@ test("the event tile names what is off and why, red; a service switched off join
   const words = (name: string) => `${name}: ${forged[name][1]}`;
   forge = true;
   await page.goto("/#map");
-  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.device} off · ${EVENT.obs} off · ${EVENT.line} not working · ${EVENT.missing} off`, { timeout: 30_000 });
+  await expect.poll(said, { timeout: 30_000 }).toEqual([words(EVENT.device), words(EVENT.obs), words(EVENT.line), gone]);
   await expect(deviceBox).toHaveClass(/\bbad\b/, { timeout: 30_000 });
   await expect(deviceBox.getByTestId("map-node-ready")).toHaveText(words(EVENT.device));
   await expect(deviceBox.locator(":scope > title")).toContainText(words(EVENT.device));
@@ -123,15 +136,15 @@ test("the event tile names what is off and why, red; a service switched off join
   // named once. The hover still lists what hangs on it; its box has none.
   hangs[EVENT.device] = EVENT.obs;
   await page.goto("/#map");
-  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.obs} off · ${EVENT.line} not working · ${EVENT.missing} off`, { timeout: 30_000 });
-  await expect.poll(() => tile.getAttribute("title")).toContain(`${EVENT.device} off: ${forged[EVENT.device][1]}`);
+  await expect.poll(said, { timeout: 30_000 }).toEqual([words(EVENT.obs), words(EVENT.line), gone]);
+  await expect(problem(page, EVENT.obs)).toHaveAttribute("title", new RegExp(`${EVENT.device} off: ${forged[EVENT.device][1]}`));
   await expect(deviceBox).toBeVisible();
   await expect(deviceBox.getByTestId("map-node-ready")).toHaveCount(0);
   delete hangs[EVENT.device];
   forge = false;
   // The real states again: no box keeps an entry.
   await page.goto("/#map");
-  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.missing} off`, { timeout: 30_000 });
+  await expect.poll(said, { timeout: 30_000 }).toEqual([gone]);
   await expect(deviceBox).toBeVisible();
   await expect(deviceBox.getByTestId("map-node-ready")).toHaveCount(0);
 
@@ -146,12 +159,11 @@ test("the event tile names what is off and why, red; a service switched off join
     await expect.poll(states, { timeout: 30_000 }).toMatchObject({ [EVENT.display]: "off" });
     await page.goto("/#map");
     // The page reads the event set with the Map's other reads (10 s).
-    await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.display} off · ${EVENT.missing} off`, { timeout: 30_000 });
-    await expect(tile).toHaveAttribute("title", `${EVENT.display} off: switched off\n${EVENT.missing} off: not on the Dante network`);
-    // The first one in the config's order is the one it links: the
-    // service's box.
-    await expect(tile).toHaveAttribute("href", `#map/service/${SERVICE.at.replace(":", "%3A")}`);
-    await expect(tile).toHaveClass(/\bbad\b/);
+    await expect.poll(said, { timeout: 30_000 }).toEqual([`${EVENT.display}: switched off`, gone]);
+    // Its hover says it whole, its link is the service's box.
+    await expect(problem(page, EVENT.display)).toHaveAttribute("title", new RegExp(`^${EVENT.display} off: switched off`));
+    await expect(problem(page, EVENT.display)).toHaveAttribute("href", `#map/service/${SERVICE.at.replace(":", "%3A")}`);
+    await expect(problem(page, EVENT.display)).toHaveClass(/\bbad\b/);
     // Where it stands (#294): its row in its PC's frame (v2 names the
     // machine) says "off" in red, its dot still hollow (it is off), the
     // entry's words first under it and in its hover; the frame is red.
@@ -177,7 +189,7 @@ test("the event tile names what is off and why, red; a service switched off join
       .toBeNull();
   }
   // Back on: only the missing one again.
-  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.missing} off`, { timeout: 30_000 });
+  await expect.poll(said, { timeout: 30_000 }).toEqual([gone]);
   expect(msgs).toEqual([]);
 });
 

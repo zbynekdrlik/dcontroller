@@ -1,9 +1,10 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { DSYNC, EVENT, INTERCOM, VIDEO, nav } from "../env";
+import { DSYNC, EVENT, INTERCOM, VIDEO, nav, problem } from "../env";
 
 // The venue's alarms (#259 step 5): the box judges by itself what its
 // readers see while a production runs, and every page shows the open ones
-// in one line. The stand-ins lose pictures in every spec (the OBS input,
+// in one line; the Map says each trouble once in its strip and has no such
+// line (#454). The stand-ins lose pictures in every spec (the OBS input,
 // the camera's capture, OBS's Dante audio), so with no production they are
 // the Map's colours and no alarm; the hub's double says when one runs.
 // The judge, the tracker and the restart are unit-tested with given times
@@ -20,7 +21,7 @@ const CAPTURE = `capture:${VIDEO.cam}`;
 const CAPTURED = `${VIDEO.cam} capture: `;
 const LINE = `event:${EVENT.line}`;
 const CLOCK = `clock-service:${DSYNC.up}`;
-const PAGES = ["routing", "meters", "switches", "scenes", "events", "clock", "network", "changes", "rig-test", "map-tables", "map"];
+const PAGES = ["routing", "meters", "switches", "scenes", "events", "clock", "network", "changes", "rig-test", "map-tables"];
 
 const tell = (url: string, method = "POST") => fetch(`http://${url}`, { method }).then((r) => r.json());
 
@@ -56,11 +57,14 @@ test("what goes wrong during a production is an alarm on every page until it end
   await read;
   const line = page.getByTestId("alarms");
   await expect(page.getByTestId("map")).toBeVisible();
-  await expect(line).toHaveCount(0);
   // The event set is no alarm while no event is near (#345).
   const event = page.getByTestId("map-tiles-top").getByTestId("tile-event");
+  const onAir = page.getByTestId("map-tiles-top").getByTestId("tile-on-air");
   await expect(event).toHaveClass(/\bidle\b/, { timeout: 30_000 });
   await expect(event.locator(".tile-value")).toHaveText("1 not ready");
+  await expect(onAir).toHaveCount(0);
+  await nav(page, "network");
+  await expect(line).toHaveCount(0);
 
   try {
     // It starts, and a clock loses its lock.
@@ -82,9 +86,16 @@ test("what goes wrong during a production is an alarm on every page until it end
     await expect(line.getByTestId("alarm-open").filter({ hasNotText: / loses what (it receives|comes from) / })).toHaveCount(4);
     // Nothing in the plan of events, but a production stops the work.
     expect(await plan()).toEqual([true, null]);
-    // A production makes it due: red, by name.
-    await expect(event).toHaveClass(/\bbad\b/, { timeout: 15_000 });
-    await expect(event.locator(".tile-value")).toHaveText(`${EVENT.missing} off`);
+    // A production makes the event due: on the Map each trouble once, by its
+    // name and red, no line under the strip.
+    await nav(page, "map");
+    await expect(onAir).toHaveText("On air", { timeout: 15_000 });
+    await expect(problem(page, EVENT.missing).locator(".tile-value")).toHaveText("not on the Dante network", { timeout: 15_000 });
+    await expect(problem(page, EVENT.missing)).toHaveClass(/\bbad\b/);
+    await expect(event).toHaveCount(0);
+    await expect(line).toHaveCount(0);
+    const at = await page.getByTestId("map-tiles-top").locator("a.tile").evaluateAll((l) => l.map((t) => t.getAttribute("href")!).filter((h) => h.startsWith("#map/")));
+    expect(new Set(at).size, at.join(" ")).toBe(at.length);
     await tell(`${DSYNC.up}/lock?locked=1`, "GET");
     await tell(`${VIDEO.nodes}/_test/still?on=1`, "GET");
     for (const slug of PAGES) {
@@ -96,6 +107,7 @@ test("what goes wrong during a production is an alarm on every page until it end
     await line.getByTestId("alarm-open").filter({ hasText: CAPTURED }).click();
     await expect(page).toHaveURL(new RegExp(`#map/device/${VIDEO.cam}$`));
     await expect(page.getByTestId("map-title")).toContainText(VIDEO.cam);
+    await nav(page, "network");
 
     // Its frames stand still: the event's entry is the one alarm of the
     // line, what it lost a part of it.

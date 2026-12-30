@@ -176,12 +176,24 @@ export function newEntries<T>(before: T[], now: T[]): T[] {
   });
 }
 
-// What the Map's strip says is wrong with one box or line of the view shown
-// (#345): `name` as the list names it, a PC's service with its PC's name
-// before it, a line as "from → to". The list shows the worst six, so a spec
-// that needs one further down opens it (`map-problems-more`) first.
+// What the Map's strip says is wrong with one box, one line or one entry of
+// the event set (#345, #454): `name` as the strip names it, a PC's service
+// with its PC's name before it, a line as "from → to". The strip lists six
+// red ones and holds back the rest and all amber ones: a spec that needs one
+// of those opens it first (`allProblems`).
 export const problem = (page: import("@playwright/test").Page, name: string) =>
   page.getByTestId("map-tiles-top").getByTestId("map-problem").filter({ has: page.locator(".tile-title").getByText(name, { exact: true }) });
+
+/// Keeps the strip's whole list open, by its own button, from the next page
+/// load on: the suite's clock is red (its second dsync node has nothing
+/// behind it), so the amber ones wait behind the button.
+export const allProblems = (page: import("@playwright/test").Page) =>
+  page.addInitScript(() => {
+    setInterval(() => {
+      const more = document.querySelector<HTMLElement>('[data-testid="map-problems-more"]');
+      if (more && more.innerText !== "fewer") more.click();
+    }, 250);
+  });
 
 /// The suite's test device sends to itself on the runner's own CPU: on a busy
 /// one it starves and really loses packets (#395), so its box is red for a

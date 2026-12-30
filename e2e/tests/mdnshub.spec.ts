@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { INTERCOM, SERVICE, problem, routed, noLosses } from "../env";
+import { INTERCOM, SERVICE, allProblems, nav, noLosses, problem, routed } from "../env";
 
 // A PC's mDNS hub (#307, dstack's `dmdns`, dstack#612). The rig service's
 // double is the PC's machine service and lists the hub, which answers with
@@ -65,6 +65,7 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
     await says([own]);
     await page.setViewportSize({ width: 1600, height: 1000 });
     await noLosses(page);
+    await allProblems(page);
     await page.goto("/#map");
     await expect(device).toBeVisible({ timeout: 60_000 });
     await expect(device.locator("title").first()).not.toContainText("mDNS not through");
@@ -88,7 +89,8 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
     await page.getByTestId("map-layer-audio").click();
 
     // It dies during a production: its row says it, the device's no longer
-    // asks for a restart; one alarm, and the page's line says it.
+    // asks for a restart; one alarm, which the strip says at the hub's row
+    // and every other page in its line.
     await live(1);
     await new Promise((done) => hub!.close(done));
     hub = null;
@@ -100,6 +102,9 @@ test("a device past its PC's mDNS hub is amber, a hub that dies is its PC's row 
     const open = async () => ((await (await page.request.get("/api/alarms")).json()).open as Alarm[]).filter((a) => a.key === KEY).map((a) => [a.words, a.project]);
     const words = `mDNS hub on ${SERVICE.machine} does not answer`;
     await expect.poll(open, { timeout: 120_000, intervals: [2_000] }).toEqual([[words, "dstack"]]);
+    await expect(page.getByTestId("map-tiles-top").locator(`a.tile.bad[href="#map/service/${encodeURIComponent(HUB)}"]`)).toHaveCount(1, { timeout: 15_000 });
+    await expect(page.getByTestId("alarms")).toHaveCount(0);
+    await nav(page, "network");
     await expect(page.getByTestId("alarms")).toContainText(words, { timeout: 15_000 });
   } finally {
     await live(0);

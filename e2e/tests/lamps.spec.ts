@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { NOSETTINGS, VIDEO, clickBox, problem } from "../env";
+import { NOSETTINGS, VIDEO, allProblems, clickBox, problem } from "../env";
 
 // A camera's tally light on the Map (#265, tally#1): a camera with a cambox
 // in the node list (the stand-in `cam-e2e`) whose light is not on that
@@ -66,6 +66,7 @@ test("a cambox camera's tally light not on its USB warns on its box, its leg and
       await route.fulfill({ response, json });
     });
 
+    await allProblems(page);
     await page.goto("/#map");
     const map = page.getByTestId("map");
     await page.getByTestId("map-layer-video").click();
@@ -172,6 +173,7 @@ test("a camera whose tally light may run on WiFi warns only with no light", asyn
       json.tally_wifi = [...json.tally_wifi, VIDEO.cam];
       await route.fulfill({ response, json });
     });
+    await allProblems(page);
     await page.goto("/#map");
     const map = page.getByTestId("map");
     await page.getByTestId("map-layer-video").click();

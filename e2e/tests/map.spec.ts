@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { DSYNC, FAR, NAMES, clickBox, nav, pointAt, problem, root, run } from "../env";
+import { DSYNC, FAR, NAMES, allProblems, clickBox, nav, pointAt, problem, root, run } from "../env";
 import { spawn } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -20,6 +20,7 @@ test("the map is the start page: every device a box, every connection a line, a 
   });
   page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
 
+  await allProblems(page);
   await page.goto("/");
   await expect(page.getByTestId("tab-map")).toHaveClass(/\bon\b/);
   await expect(page.locator(".page-head h1")).toHaveText("Map");
