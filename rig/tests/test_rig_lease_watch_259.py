@@ -726,7 +726,7 @@ def test_a_hold_longer_than_its_booking_is_told_to_dcontroller_once():
     ({}, [], 15),
     ({"expected_release_at": "2027-01-09T00:00:00Z", "declared_hold_s": 900}, [], 15),   # what it says of itself gives it nothing
     ({"expected_release_at": None}, [], 15),
-    ({"expected_release_at": "9999-12-31T23:59:59Z"}, [], 15),
+    ({"expected_release_at": "9999-12-31T23:59:59Z", "declared_hold_s": 900}, [], 15),   # no local time to show
     ({}, [dict(BOOKED, resources=["stream-pp"])], 15),
     ({"resources": None}, [BOOKED], 15),                          # the whole rig
     ({}, [dict(BOOKED, run_id="heat")], 45),
