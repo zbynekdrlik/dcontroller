@@ -499,6 +499,35 @@ mod tests {
         assert_eq!(added(&on[1], &at(5, 3, dark)), (2, Some(0)));
     }
 
+    #[test]
+    fn what_a_box_leaves_out_just_after_its_camera_came_is_no_loss_either() {
+        // PP's cam4, 30.12.2026 (#452): the signal was there for good from
+        // 17:46:28 CET, its box left out pictures until 17:47:47.
+        let reads = [
+            (0, 8, false),
+            (10, 10, true),
+            (20, 15, true),
+            (80, 18, true),
+            (90, 18, true),
+            (200, 21, true),
+        ];
+        let mut before: Option<Counters> = None;
+        let mut counted = Vec::new();
+        for (s, left_out, signal) in reads {
+            let body = json!([{"camera": "cam4", "way": "jpeg-xs", "signal": "ok",
+                "received": 9, "damaged": 0, "lost": left_out, "leftOut": left_out,
+                "hasSignal": signal}])
+            .to_string();
+            let r = read(&body, "", "strih-b", &vswitcher("on"), &["cam4"], 0).unwrap();
+            let now = Counters::of(&r.run_id, &r.connections[0]);
+            let now = now.in_run(before.as_ref(), Some(1), 10_000 + s);
+            counted.push(delta_pictures(before.as_ref(), &now).1);
+            before = Some(now);
+        }
+        let none = Some(0);
+        assert_eq!(counted, [none, none, none, none, none, Some(3)]);
+    }
+
     /// The answer of vswitcher's docs/API.md.
     const CAMERAS: &str = r#"[
         {"camera": "cam2", "way": "jpeg-xs", "address": "0.0.0.0:7002", "signal": "ok",

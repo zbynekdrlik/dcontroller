@@ -767,6 +767,37 @@ mod tests {
     }
 
     #[test]
+    fn a_video_connections_chart_has_a_bar_for_pictures_that_never_arrived() {
+        use mcontrol_api::{VideoHistory, VideoPoint};
+        let v = VideoHistory {
+            points: vec![
+                VideoPoint {
+                    t: 10,
+                    nothing: Some(0),
+                    ..VideoPoint::default()
+                },
+                VideoPoint {
+                    t: 20,
+                    lost: 1,
+                    nothing: Some(3),
+                    ..VideoPoint::default()
+                },
+            ],
+            ..VideoHistory::default()
+        };
+        let j: serde_json::Value =
+            serde_json::from_str(&video_chart_json(&v, "cam4 → strih", 220)).unwrap();
+        assert_eq!(j["sources"][0]["late"], serde_json::json!([0, 4]));
+        assert_eq!(
+            j["sources"][0]["lateText"],
+            serde_json::json!([
+                "",
+                "damaged or lost 1 · never arrived 3 · duplicated 0 · skipped 0"
+            ])
+        );
+    }
+
+    #[test]
     fn a_video_connections_chart_has_its_resend_in_a_band_of_its_own() {
         use mcontrol_api::{VideoHistory, VideoPoint, VideoResend};
         let p = |t, resend| VideoPoint {
