@@ -339,6 +339,7 @@ fn a_second_switch_is_refused_at_once_while_one_runs_and_the_first_one_shows_rig
         f.slow = Some(Duration::from_secs(2));
         f.ill = Some("the broadcast comes back".into());
     }
+    services.read_all();
     std::thread::scope(|t| {
         let first = t.spawn(|| services.set_state(&id, &ask("on"), "op", &changes));
         let by = Instant::now() + Duration::from_secs(5);
@@ -356,10 +357,17 @@ fn a_second_switch_is_refused_at_once_while_one_runs_and_the_first_one_shows_rig
             second.message,
             "not sent: capture is being switched on, for 0 s"
         );
-        // What the reader does every 2 s, begun after the switch's PUT.
-        while !first.is_finished() {
-            services.read_all();
+        // What the reader does every 2 s: once more after the PUT went out,
+        // before its answer.
+        while fake.lock().unwrap().puts.is_empty() {
+            assert!(Instant::now() < by, "nothing was sent");
+            std::thread::yield_now();
         }
+        services.read_all();
+        assert_eq!(
+            services.snapshot(Instant::now())[0].state.as_deref(),
+            Some("off")
+        );
         let first = first.join().unwrap();
         assert!(first.ok, "{first:?}");
         assert_eq!(

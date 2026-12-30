@@ -54,8 +54,8 @@ pub const HANDSHAKE: Duration = Duration::from_secs(10);
 /// The bound of a request head.
 pub const HEADER_READ: Duration = Duration::from_secs(15);
 /// A connection that moves no byte either way for this long is closed (a
-/// page polls every few seconds; the longest request, a scene switch or a
-/// re-route, answers within ~20 s).
+/// page polls every few seconds; the longest request, a service's switch,
+/// answers within ~95 s: `services::state::STATE_WAIT`).
 pub const IDLE: Duration = Duration::from_secs(120);
 
 /// A connection's bounds.

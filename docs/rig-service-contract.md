@@ -69,7 +69,7 @@ Whatever dcontroller reads at one of `machine.addresses` joins that machine: a D
 
   Its API stays reachable and reports `off`. Off survives a restart and a reboot.
 - `PUT /api/state` with `{"state": "on"|"off"}` answers:
-  - 202 and the status read back after the change; dcontroller waits up to 90 s for it, then it reads the status itself;
+  - 202 and the status read back after the change; dcontroller waits up to 85 s for it, then it reads the status itself;
   - 400 `{"error": "<text>"}` when the service refuses, for example when switching it off would cut the machine off the network;
   - 409 `{"error": "<text>"}` while another change runs. Nothing queues.
 - `switchable: false` in the status tells dcontroller that this service never takes `PUT /api/state`. dcontroller then offers no switch.

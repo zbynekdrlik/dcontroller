@@ -21,7 +21,7 @@ use super::*;
 /// broadcast up to a minute (#449). With the status read before and after
 /// it stays under the 100 s after which the tunnel in front of the page
 /// gives up.
-pub const STATE_WAIT: Duration = Duration::from_secs(90);
+pub const STATE_WAIT: Duration = Duration::from_secs(85);
 /// The longest token accepted.
 pub const MAX_TOKEN_LEN: usize = 256;
 
@@ -85,7 +85,66 @@ pub fn done_words(went: &str, asked: &str, back: Option<&str>) -> (bool, String)
     }
 }
 
+/// A switch that runs: what is being switched, and since when.
+#[derive(Debug)]
+pub(super) struct Running {
+    /// The service and the state asked.
+    what: (String, String),
+    since: Instant,
+}
+
+/// Ends the switch that runs, however it ends.
+struct Turn<'a>(&'a Services);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.switching.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Whether `e` ([`crate::noanswer::words`]) says that nobody took the
+/// connection, so nothing went out.
+fn never_went(e: &str) -> bool {
+    [ureq::ErrorKind::ConnectionFailed, ureq::ErrorKind::Dns]
+        .iter()
+        .any(|k| e.starts_with(&k.to_string()))
+}
+
 impl Services {
+    /// The one switch that may run now: a second one is told what runs, and
+    /// never sent later than its page thinks (#449: pressed again after a
+    /// reload, or on another phone).
+    fn turn(&self, id: &str, asked: &str) -> Result<Turn<'_>, String> {
+        let name = self
+            .slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s.service.id == id)
+            .and_then(|s| s.service.app.clone())
+            .unwrap_or_else(|| id.to_owned());
+        let mut running = self.switching.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = &*running {
+            return Err(format!(
+                "{} is being switched {}, for {} s",
+                r.what.0,
+                r.what.1,
+                r.since.elapsed().as_secs()
+            ));
+        }
+        *running = Some(Running {
+            what: (name, asked.to_owned()),
+            since: Instant::now(),
+        });
+        Ok(Turn(self))
+    }
+
+    /// Whether a switch runs.
+    #[cfg(test)]
+    pub(crate) fn switches(&self) -> bool {
+        self.switching.lock().unwrap().is_some()
+    }
+
     /// The machine `s` runs on, as its status says, else as the machine
     /// service that lists it says; empty when neither says.
     pub(super) fn machine_of(&self, s: &svc::Service) -> String {
@@ -136,12 +195,18 @@ impl Services {
                 ..svc::StateReply::default()
             };
         }
-        let _one = self.switching.lock().unwrap_or_else(|e| e.into_inner());
+        let turn = self.turn(&id, asked);
         let started = Instant::now();
-        let (out, before, app, machine) = match self.status_now(&id) {
+        let read = match &turn {
+            Ok(_) => self
+                .status_now(&id)
+                .map_err(|e| format!("its status not read: {e}")),
+            Err(runs) => Err(runs.clone()),
+        };
+        let (out, before, app, machine) = match read {
             Err(e) => (
                 svc::StateReply {
-                    message: format!("not sent: its status not read: {e}"),
+                    message: format!("not sent: {e}"),
                     ..svc::StateReply::default()
                 },
                 None,
@@ -180,7 +245,8 @@ impl Services {
 
     /// The `PUT` got no answer (`e`): it may have reached the service all the
     /// same, so what it holds now says whether it switched.
-    fn unanswered(&self, id: &str, asked: &str, e: &str, started: Instant) -> svc::StateReply {
+    fn unanswered(&self, id: &str, asked: &str, e: &str) -> svc::StateReply {
+        let started = Instant::now();
         let state = match self.status_now(id) {
             Ok(s) => {
                 let st = s.state.clone();
@@ -193,7 +259,11 @@ impl Services {
             }
         };
         warn!(service = %id, asked = %asked, back = ?state, error = %e, "service: no answer to a switch");
-        let (ok, message) = done_words(&format!("no answer: {e}"), asked, state.as_deref());
+        let went = format!("no answer: {e}");
+        let (ok, mut message) = done_words(&went, asked, state.as_deref());
+        if ok {
+            message = format!("{message}; {went}");
+        }
         svc::StateReply {
             ok,
             sent: ok,
@@ -233,7 +303,6 @@ impl Services {
             .into_iter()
             .collect();
         let body = serde_json::json!({ "state": asked }).to_string();
-        let started = Instant::now();
         info!(service = %id, from = ?now.state, asked = %asked, token = bearer.is_some(), "service: switching");
         let put = send(
             &self.agent,
@@ -244,9 +313,16 @@ impl Services {
             Some(&body),
         );
         let answer = match put {
-            Err(e) => return self.unanswered(id, asked, &e, started),
+            Err(e) if never_went(&e) => {
+                warn!(service = %id, error = %e, "service: switch not sent");
+                return unsent(format!("not sent: {e}"));
+            }
+            Err(e) => return self.unanswered(id, asked, &e),
             Ok(a) => a,
         };
+        // What is read from here on is newer than what the reader read while
+        // the switch ran.
+        let started = Instant::now();
         if !(200..300).contains(&answer.code) {
             let why = refusal(&answer);
             warn!(service = %id, asked = %asked, why = %why, "service: switch refused");
@@ -275,9 +351,16 @@ impl Services {
             .ok()
             .filter(|s| s.state.is_some())
             .map_or_else(|| self.status_now(id), Ok);
+        let mut trouble = None;
         let state = match back {
             Ok(s) => {
                 let st = s.state.clone();
+                // On, and not there yet (#449: OBS runs, its broadcast comes).
+                trouble = s
+                    .problems
+                    .first()
+                    .filter(|_| s.health.as_deref() != Some("ok"))
+                    .cloned();
                 self.keep(id, started, s);
                 st
             }
@@ -286,7 +369,10 @@ impl Services {
                 None
             }
         };
-        let (ok, message) = done_words("sent", asked, state.as_deref());
+        let (ok, mut message) = done_words("sent", asked, state.as_deref());
+        if let Some(t) = trouble {
+            message = format!("{message}: {t}");
+        }
         if ok {
             info!(service = %id, state = %asked, "service: switched and read back");
         } else {

@@ -95,7 +95,7 @@ pub fn question(to: &str, name: &str, machine: &str) -> String {
 pub fn note_of(reply: &Result<StateReply, String>) -> String {
     match reply {
         Ok(r) => r.message.clone(),
-        Err(e) => format!("not sent: {e}"),
+        Err(e) => format!("its answer did not come: {e}"),
     }
 }
 
