@@ -1,10 +1,11 @@
-//! The venue's open alarms in one line on every page (#259 step 5), where
+//! The venue's open alarms in one line on every page but the Map, whose
+//! strip says them (`mapstrip.rs`, #454) (#259 step 5), where
 //! the clock alarm stands: what the box judged during a production
 //! (`GET /api/alarms`), each alarm by its newest words, a link to its
 //! place. Outside a production only a clock's is one, after ten minutes;
 //! until then the clock alarm shows as before. Pure: the line from the answer.
 
-use mcontrol_api::{Alarm, Alarms};
+use mcontrol_api::{Alarm, Alarms, ReadyRead};
 
 /// The most alarms the line names, the newest; the rest are a count.
 pub const SHOWN: usize = 5;
@@ -20,9 +21,17 @@ pub struct Item {
     /// Who can act and since when, unix seconds, for the hover.
     pub project: String,
     pub since: i64,
-    /// A line's lost pictures: the Map's own line is red by the same rule,
-    /// and stops being so before the alarm is over.
-    pub lost: bool,
+    /// What it is about ([`Alarm::key`]), and the read that judged it: the
+    /// Map's strip says a trouble once.
+    pub key: String,
+    pub read: Option<ReadyRead>,
+}
+
+impl Item {
+    /// What the key names, of an alarm of this `kind`.
+    pub fn of(&self, kind: &str) -> Option<&str> {
+        self.key.strip_prefix(kind)?.strip_prefix(':')
+    }
 }
 
 /// The line every page shows.
@@ -40,7 +49,8 @@ pub struct Line {
     pub unread: bool,
     /// How long it has said nothing, minutes, from 10 on.
     pub unread_min: Option<u64>,
-    /// A production runs.
+    /// A production runs, and its stream is on the air as far as the box
+    /// knows: an event's preparation is none.
     pub on_air: bool,
 }
 
@@ -71,7 +81,8 @@ fn item(a: &Alarm) -> Item {
         href,
         project: a.project.clone(),
         since: a.start,
-        lost: a.key.starts_with("lost:"),
+        key: a.key.clone(),
+        read: a.read.clone(),
     }
 }
 
@@ -88,7 +99,7 @@ pub fn line(a: &Alarms) -> Line {
         clock: a.open.iter().any(Alarm::of_clock),
         unread: a.production == Some(mcontrol_api::Production::Unknown) || unread_min.is_some(),
         unread_min,
-        on_air: a.production == Some(mcontrol_api::Production::On),
+        on_air: a.production == Some(mcontrol_api::Production::On) && a.on_air != Some(false),
     }
 }
 
@@ -154,8 +165,9 @@ mod tests {
             ]
         );
         assert_eq!((l.more(), l.clock, l.stopped_min), (0, false, None));
-        let lost: Vec<bool> = l.items.iter().map(|i| i.lost).collect();
-        assert_eq!(lost, [true, false, false, false]);
+        let of = |k| l.items.iter().filter_map(|i| i.of(k)).collect::<Vec<_>>();
+        assert_eq!((of("lost"), of("event")), (vec!["jxs:b:in"], vec!["TV"]));
+        assert_eq!(of("eve"), Vec::<&str>::new());
         assert!(!l.is_empty());
         assert!(line(&Alarms::default()).is_empty());
     }
@@ -204,6 +216,15 @@ mod tests {
             };
             let l = line(&a);
             assert_eq!((l.unread, l.on_air), (false, p == Production::On), "{p:?}");
+        }
+        // The preparation of an event is a production before its stream.
+        for (says, is) in [(Some(false), false), (Some(true), true), (None, true)] {
+            let a = Alarms {
+                production: Some(Production::On),
+                on_air: says,
+                ..Alarms::default()
+            };
+            assert_eq!(line(&a).on_air, is, "{says:?}");
         }
         assert!(!line(&Alarms::default()).unread);
     }

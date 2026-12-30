@@ -182,7 +182,7 @@ export function newEntries<T>(before: T[], now: T[]): T[] {
 // red ones and holds back the rest and all amber ones: a spec that needs one
 // of those opens it first (`allProblems`).
 export const problem = (page: import("@playwright/test").Page, name: string) =>
-  page.getByTestId("map-tiles-top").getByTestId("map-problem").filter({ has: page.locator(".tile-title").getByText(name, { exact: true }) });
+  page.getByTestId("map-tiles-top").getByTestId(/^(map-problem|event-trouble)$/).filter({ has: page.locator(".tile-title").getByText(name, { exact: true }) });
 
 /// Keeps the strip's whole list open, by its own button, from the next page
 /// load on: the suite's clock is red (its second dsync node has nothing

@@ -15,8 +15,8 @@ use crate::pages::Tile;
 /// The troubles the strip lists before "N more".
 const FIRST: usize = 6;
 
-/// Each view's troubles (#345), from the whole rig: what the strip lists
-/// for the view shown and each view's button counts.
+/// Each view's troubles (#345), from the whole rig: what the strip lists,
+/// and each view's button counts.
 pub fn by_view(
     all: &map::Graph,
     video: Option<&mcontrol_api::VideoReport>,
@@ -71,84 +71,112 @@ pub struct Said {
     pub hover: String,
 }
 
-impl Said {
-    /// `same` place's trouble told by another reader: the worse one's words
-    /// are said, the other's are in the hover.
-    fn join(&mut self, same: Said) {
-        if self.hover.contains(&same.hover) {
-            return;
-        }
-        let hover = format!("{}\n{}", self.hover, same.hover);
-        if same.bad && !self.bad {
-            *self = same;
-        }
-        self.hover = hover;
-    }
-}
+/// The kinds of alarm the Map says of its own box by the same rule, in its
+/// own words: a second entry for one would say it twice.
+const ON_ITS_BOX: [&str; 4] = ["silent", "losing", "obs", "mdns-hub"];
 
-/// Everything that is wrong, each place once, the red ones first (#454,
+/// Everything that is wrong, each trouble once, the red ones first (#454,
 /// owner 30.12.2026: the head of the page said one trouble in three places):
-/// the event set's entries, the rig's own troubles, every view's boxes and
-/// lines in trouble (the head does not change with the view), and the open
-/// alarms. `drawn`: whether the Map draws the line of a link; `when`: an
-/// alarm's start as text.
+/// the event set's entries, the rig's own troubles, the boxes and lines in
+/// trouble of every view of `g` (the whole rig; the head does not change with
+/// the view), and the open alarms none of these says ([`told`]). Two troubles
+/// of one place are two entries. `window`: the Map's time is the judge's own;
+/// `when`: an alarm's start as text.
 pub fn said(
     event: Vec<Said>,
     rig: Vec<Tile>,
     found: &[(map::Layer, Vec<Problem>)],
     alarms: &crate::alarms::Line,
-    drawn: &dyn Fn(&str) -> bool,
+    (g, window): (&map::Graph, bool),
     when: &dyn Fn(i64) -> String,
 ) -> Vec<Said> {
-    let rig = rig.into_iter().map(|t| Said {
+    let mut all = event;
+    all.extend(rig.into_iter().map(|t| Said {
         id: t.id,
         bad: t.class == "bad",
         name: t.title.to_owned(),
         hover: t.words.clone(),
         words: t.words,
         hash: t.href,
-    });
-    let boxes = found.iter().flat_map(|(_, p)| p).map(|p| Said {
-        id: "map-problem",
-        bad: p.state == map::State::Bad,
-        name: p.name.clone(),
-        words: crate::readiness::plain(&p.words).to_owned(),
-        hash: p.hash.clone(),
-        hover: p.words.clone(),
-    });
-    let stopped = alarms.stopped_min.map(|m| Said {
-        id: "alarms-stopped",
-        bad: true,
-        name: "Alarms".to_owned(),
-        words: format!("not judged for {m} min"),
-        hash: "#map".to_owned(),
-        hover: String::new(),
-    });
-    // A line's own state says its losses, and says first that they are over.
-    let open = alarms.items.iter().filter(|a| !(a.lost && drawn(&a.href)));
-    let open = open.map(|a| Said {
-        id: "alarm-open",
-        bad: true,
-        name: String::new(),
-        words: a.words.clone(),
-        hash: a.href.clone(),
-        hover: format!("{} · {} · {}", a.words, a.project, when(a.since)),
-    });
-    let mut all: Vec<Said> = Vec::new();
-    let every = event.into_iter().chain(rig).chain(boxes);
-    for x in every.chain(stopped).chain(open) {
-        // A box or a line is one place; a page is one only for the clocks,
-        // which the rig's own tile names all.
-        let here = |y: &&mut Said| {
-            y.hash == x.hash && (x.hash.starts_with("#map/") || y.id == "tile-clock")
-        };
-        match all.iter_mut().find(here) {
-            Some(y) => y.join(x),
-            None => all.push(x),
+    }));
+    for p in found.iter().flat_map(|(_, p)| p) {
+        let words = crate::readiness::plain(&p.words);
+        // The same words of the same place: another view's, or the event's
+        // entry on its line.
+        let same = |x: &Said| x.hash == p.hash && x.words == words;
+        if p.hash != "#map" && all.iter().any(same) {
+            continue;
         }
+        all.push(Said {
+            id: "map-problem",
+            bad: p.state == map::State::Bad,
+            name: p.name.clone(),
+            words: words.to_owned(),
+            hash: p.hash.clone(),
+            hover: p.words.clone(),
+        });
+    }
+    if let Some(m) = alarms.stopped_min {
+        all.push(Said {
+            id: "alarms-stopped",
+            bad: true,
+            name: "Alarms".to_owned(),
+            words: format!("not judged for {m} min"),
+            hash: "#map".to_owned(),
+            hover: String::new(),
+        });
+    }
+    for a in &alarms.items {
+        let hash =
+            (a.read.as_ref()).map_or_else(|| a.href.clone(), |r| crate::readiness::drawn_at(g, r));
+        let hover = format!("{} · {} · {}", a.words, a.project, when(a.since));
+        if let Some(x) = all.iter_mut().find(|x| told(x, a, &hash)) {
+            x.hover = format!("{}\n{hover}", x.hover);
+            continue;
+        }
+        // What the Map judges by the same rule over the same time and does
+        // not call red is over: its alarm waits for the end.
+        let over = window && ["lost", "capture"].iter().any(|k| a.of(k).is_some());
+        let drawn = || {
+            g.edges.iter().any(|e| e.sel.hash() == hash)
+                || (0..g.nodes.len()).any(|i| map::node_sel(g, i).is_some_and(|s| s.hash() == hash))
+        };
+        all.push(Said {
+            id: "alarm-open",
+            bad: !(over && drawn()),
+            name: String::new(),
+            words: a.words.clone(),
+            hash,
+            hover,
+        });
     }
     all.sort_by_key(|x| !x.bad);
     all
+}
+
+/// Whether the red entry `x` says the open alarm `a`, whose place on the Map
+/// is `hash`: the event's entry of its name, the Map's own line or box
+/// ([`ON_ITS_BOX`]), the clock's tile that names it.
+fn told(x: &Said, a: &crate::alarms::Item, hash: &str) -> bool {
+    if !x.bad {
+        return false;
+    }
+    if let Some(name) = a.of("event") {
+        return x.id == crate::readiness::EVENT && x.name.trim() == name;
+    }
+    match x.id {
+        "map-problem" => {
+            let its = a.of("lost").is_some()
+                || a.of("capture").is_some() && x.words.contains("capture")
+                || ON_ITS_BOX.iter().any(|k| a.of(k).is_some());
+            x.hash == hash && its
+        }
+        "tile-clock" => {
+            let whose = a.words.split_once(" clock").map(|(w, _)| w);
+            a.href == "#clock" && whose.is_some_and(|w| x.words.contains(w))
+        }
+        _ => false,
+    }
 }
 
 /// What the strip lists of `all` ([`said`], the red ones first), and how many
@@ -203,10 +231,12 @@ pub fn strip(
                 hover: String::new(),
             })
     }));
-    let drawn = |hash: &str| all.with(|g| g.edges.iter().any(|e| e.sel.hash() == hash));
-    let wrong = found.with(|f| said(event, rig, f, &alarms, &drawn, &pages::time_text));
-    let good = wrong
-        .is_empty()
+    // The judge's losses count over 5 minutes.
+    let window = m.span.get() == map::Span::M5;
+    let wrong =
+        found.with(|f| all.with(|g| said(event, rig, f, &alarms, (g, window), &pages::time_text)));
+    let unread = count.as_ref().is_some_and(|t| t.class != "idle");
+    let good = (wrong.is_empty() && !unread)
         .then(|| graph.with(calm))
         .flatten()
         .map(|(words, class)| view! { <span class=format!("tile {class}") data-testid="tile-good">{words}</span> });
@@ -249,7 +279,7 @@ mod tests {
     use crate::map::testkit::{machine_rig, rig};
     use crate::map::{Graph, Layer, State, only};
     use crate::pages::Tile;
-    use mcontrol_api::VideoReport;
+    use mcontrol_api::{ReadKind, ReadyRead, VideoReport};
 
     #[test]
     fn each_view_counts_its_own_troubles_and_the_video_network_not_seen() {
@@ -304,13 +334,19 @@ mod tests {
         }
     }
 
-    fn alarm(words: &str, href: &str) -> Item {
+    fn alarm(key: &str, words: &str, read: Option<(ReadKind, &str)>) -> Item {
+        let read = read.map(|(kind, target)| ReadyRead {
+            kind,
+            target: target.into(),
+            pointer: None,
+        });
         Item {
             words: words.into(),
-            href: href.into(),
+            href: read.as_ref().map_or("#map".into(), crate::readiness::hash),
             project: "vstack".into(),
             since: 1_000,
-            lost: words.contains("never arrived"),
+            key: key.into(),
+            read,
         }
     }
 
@@ -323,7 +359,7 @@ mod tests {
 
     fn event(name: &str, words: &str, hash: &str) -> Said {
         Said {
-            id: "map-problem",
+            id: crate::readiness::EVENT,
             bad: true,
             name: name.into(),
             words: words.into(),
@@ -332,19 +368,13 @@ mod tests {
         }
     }
 
-    fn clock() -> Tile {
-        Tile {
-            id: "tile-clock",
-            title: "Clock",
-            words: "dsg, amp not locked".into(),
-            class: "bad",
-            href: "#clock".into(),
-            hover: String::new(),
-        }
-    }
-
     fn at(unix: i64) -> String {
         format!("at {unix}")
+    }
+
+    /// The strip of the rig fixture ([`rig`]) on the 5 minutes.
+    fn strip(event: Vec<Said>, found: &[(Layer, Vec<Problem>)], open: &Line) -> Vec<Said> {
+        said(event, Vec::new(), found, open, (&rig(), true), &at)
     }
 
     /// Name and words of each, in order.
@@ -354,97 +384,169 @@ mod tests {
             .collect()
     }
 
+    const CAM1: &str = "#map/device/cam1";
+    const V2: &str = "#map/video/v2";
+
     #[test]
     fn a_trouble_three_readers_tell_is_said_once_the_red_ones_first() {
         // PP, 30.12.2026, 18:48 (#454): cam1 off stood in the event's tile,
         // in the red line of the alarms and in the list of the view's boxes.
-        let cam = "#map/service/cam1%3A8896";
-        let tally = "#map/service/cam1%3A8780";
-        let line = "#map/video/jxs%3Astrih-pp%3Acam7";
-        let lost = || problem(State::Bad, "cam7 → strih-pp", "102 never arrived", line);
-        let video = vec![
-            lost(),
-            problem(State::Warn, "cam1", "no tally light", tally),
-            problem(State::Warn, "cam1 vcapture", "capture 5 lost (1 h)", cam),
-        ];
+        let lost = || problem(State::Bad, "cam2 → strih", "102 never arrived", V2);
+        let video = vec![lost(), problem(State::Warn, "cam1", "no tally light", CAM1)];
         // The same line in another view.
         let found = [(Layer::Video, video), (Layer::Intercom, vec![lost()])];
         let open = alarms(vec![
-            alarm("cam7 → strih-pp: never arrived 102 · late 0", line),
-            alarm("cam1 not working: health bad: the picture is black", cam),
+            alarm(
+                "lost:v2",
+                "cam2 → strih: never arrived 102",
+                Some((ReadKind::VideoLine, "v2")),
+            ),
+            alarm(
+                "event:cam1",
+                "cam1 not working: health bad: the picture is black",
+                Some((ReadKind::Service, "cam1:8896")),
+            ),
         ]);
-        let drawn = |hash: &str| hash == line;
-        let of = vec![event("cam1", "the picture is black", cam)];
-        let all = said(of, Vec::new(), &found, &open, &drawn, &at);
+        let of = vec![event("cam1", "the picture is black", CAM1)];
+        let all = strip(of, &found, &open);
         assert_eq!(
             texts(&all),
             [
                 ("cam1", "the picture is black"),
-                ("cam7 → strih-pp", "102 never arrived"),
+                ("cam2 → strih", "102 never arrived"),
                 ("cam1", "no tally light"),
             ]
         );
-        // What else its box says is in its hover.
-        let hover = &all[0].hover;
-        assert!(hover.contains("\ncapture 5 lost (1 h)"), "{hover}");
+        // Who can act and since when is in the hover.
+        assert!(all[0].hover.ends_with(" · vstack · at 1000"), "{all:?}");
+        assert!(all[1].hover.ends_with(" · vstack · at 1000"), "{all:?}");
         // Amber waits behind the button while something is red.
         let (first, rest) = listed(&all);
         assert_eq!((first.len(), rest), (2, 1));
     }
 
     #[test]
-    fn an_open_alarm_the_map_does_not_say_is_said_in_the_strip() {
-        let line = "#map/video/jxs%3Ab%3Acam4";
-        let amp = problem(State::Warn, "amp", "late 3", "#map/device/amp");
-        let found = [(Layer::Audio, vec![amp])];
-        let open = Line {
-            stopped_min: Some(3),
-            ..alarms(vec![
-                alarm("video network: not read", "#map"),
-                alarm("Dante list: empty", "#map"),
-                alarm("cam4 → b: never arrived 9", line),
-                alarm("amp: receives nothing", "#map/device/amp"),
-            ])
-        };
-        let all = said(Vec::new(), Vec::new(), &found, &open, &|_| false, &at);
+    fn two_troubles_of_one_place_are_two_entries() {
+        // Both cameras give a picture and nobody can shade them: one service
+        // answers for both (the review of #454).
+        let strih = "#map/service/strih%3A8770";
+        let of = vec![
+            event("cam1 shading control", "not working", strih),
+            event("cam4 shading control", "not working", strih),
+        ];
+        let found = [(
+            Layer::Video,
+            vec![problem(State::Bad, "strih bkshading", "2.4 GHz off", strih)],
+        )];
+        let open = alarms(vec![
+            alarm(
+                "event:cam4 shading control",
+                "cam4 shading control not working: /cameras/cam4/control is \"x\"",
+                Some((ReadKind::Service, "strih:8770")),
+            ),
+            // OBS came back by itself: no box says it.
+            alarm("restart:strih", "OBS on strih started again at 18:02", None),
+        ]);
         assert_eq!(
-            texts(&all),
+            texts(&strip(of, &found, &open)),
             [
-                // Red by its alarm, amber by its box: the worse is said.
-                ("", "amp: receives nothing"),
-                ("Alarms", "not judged for 3 min"),
-                ("", "video network: not read"),
-                ("", "Dante list: empty"),
-                ("", "cam4 → b: never arrived 9"),
+                ("cam1 shading control", "not working"),
+                ("cam4 shading control", "not working"),
+                ("strih bkshading", "2.4 GHz off"),
+                ("", "OBS on strih started again at 18:02"),
             ]
         );
-        assert!(all.iter().all(|x| x.bad));
-        assert!(all[0].hover.contains("late 3"));
-        // The line is on the Map and good again: its losses are over.
-        let all = said(Vec::new(), Vec::new(), &[], &open, &|h| h == line, &at);
-        assert!(!texts(&all).iter().any(|t| t.1.contains("cam4")));
     }
 
     #[test]
-    fn the_clocks_alarms_are_the_clock_tiles_and_two_ports_are_two() {
-        let none = |_: &str| false;
-        let open = alarms(vec![
-            alarm("dsg clock: not locked", "#clock"),
-            alarm("amp clock: not locked", "#clock"),
+    fn an_alarm_the_map_does_not_say_is_said_and_one_that_is_over_is_amber() {
+        let v2 = Some((ReadKind::VideoLine, "v2"));
+        let cam1 = Some((ReadKind::Video, "cam1"));
+        let open = Line {
+            stopped_min: Some(3),
+            ..alarms(vec![
+                alarm("reader:video", "video network: not read", None),
+                alarm("list", "Dante list: empty", None),
+                alarm("lost:v2", "cam2 → strih: never arrived 0", v2),
+                alarm(
+                    "lost:x",
+                    "cam9 → strih: never arrived 9",
+                    Some((ReadKind::VideoLine, "x")),
+                ),
+                alarm("capture:cam1", "cam1 capture: 24 pictures lost", cam1),
+                alarm("silent:cam1", "cam1: no answer", cam1),
+            ])
+        };
+        let red = |all: &[Said]| -> Vec<String> {
+            all.iter()
+                .filter(|x| x.bad)
+                .map(|x| x.words.clone())
+                .collect()
+        };
+        // The Map calls neither the line nor the camera red: over. The line
+        // it does not draw and what has no place are red.
+        let all = strip(Vec::new(), &[], &open);
+        assert_eq!(
+            red(&all),
+            [
+                "not judged for 3 min",
+                "video network: not read",
+                "Dante list: empty",
+                "cam9 → strih: never arrived 9",
+                "cam1: no answer",
+            ]
+        );
+        assert_eq!(all.len(), 7);
+        // The Map's time is not the judge's: its colour proves nothing.
+        let all = said(Vec::new(), Vec::new(), &[], &open, (&rig(), false), &at);
+        assert_eq!(red(&all).len(), 7);
+        // Its box red for another reason does not say the capture's loss;
+        // with it, it does, and that the camera does not answer too.
+        let on = |words| {
+            let p = problem(State::Bad, "cam1", words, CAM1);
+            let all = said(
+                Vec::new(),
+                Vec::new(),
+                &[(Layer::Video, vec![p])],
+                &open,
+                (&rig(), false),
+                &at,
+            );
+            red(&all).iter().filter(|w| w.contains("cam1")).count()
+        };
+        assert_eq!((on("not answering"), on("capture 24 lost")), (1, 0));
+    }
+
+    #[test]
+    fn a_clocks_alarm_is_said_by_the_tile_that_names_it() {
+        let clock = |words: &str| Tile {
+            id: "tile-clock",
+            title: "Clock",
+            words: words.into(),
+            class: "bad",
+            href: "#clock".into(),
+            hover: String::new(),
+        };
+        let mut open = alarms(vec![
+            alarm("clock:dsg", "dsg clock: follower not locked", None),
+            alarm("clock:amp", "amp clock: follower not locked", None),
         ]);
-        let all = said(Vec::new(), vec![clock()], &[], &open, &none, &at);
-        assert_eq!(texts(&all), [("Clock", "dsg, amp not locked")]);
-        assert_eq!(all[0].id, "tile-clock");
-        // No tile names them: each is said.
-        let all = said(Vec::new(), Vec::new(), &[], &open, &none, &at);
-        assert_eq!(all.len(), 2);
-        // Two wired links have one page and are two troubles.
-        let links = vec![
-            event("cam1 link", "10 Mbit/s", "#switches"),
-            event("cam2 link", "10 Mbit/s", "#switches"),
-        ];
-        let all = said(links, Vec::new(), &[], &Line::default(), &none, &at);
-        assert_eq!(all.len(), 2);
+        for a in &mut open.items {
+            a.href = "#clock".into();
+        }
+        let strip = |t: Vec<Tile>| {
+            let all = said(Vec::new(), t, &[], &open, (&rig(), true), &at);
+            all.into_iter().map(|x| x.words).collect::<Vec<_>>()
+        };
+        let both = "not synchronized: dsg, amp";
+        assert_eq!(strip(vec![clock(both)]), [both]);
+        // One it leaves out is said beside it.
+        let one = "not synchronized: dsg";
+        assert_eq!(
+            strip(vec![clock(one)]),
+            [one, "amp clock: follower not locked"]
+        );
+        assert_eq!(strip(Vec::new()).len(), 2);
     }
 
     #[test]

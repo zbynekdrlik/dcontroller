@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { DSYNC, EVENT, INTERCOM, VIDEO, nav, problem } from "../env";
+import { DSYNC, EVENT, INTERCOM, VIDEO, allProblems, nav, problem } from "../env";
 
 // The venue's alarms (#259 step 5): the box judges by itself what its
 // readers see while a production runs, and every page shows the open ones
@@ -21,7 +21,7 @@ const CAPTURE = `capture:${VIDEO.cam}`;
 const CAPTURED = `${VIDEO.cam} capture: `;
 const LINE = `event:${EVENT.line}`;
 const CLOCK = `clock-service:${DSYNC.up}`;
-const PAGES = ["routing", "meters", "switches", "scenes", "events", "clock", "network", "changes", "rig-test", "map-tables"];
+const PAGES = ["routing", "meters", "switches", "scenes", "events", "clock", "network", "changes", "rig-test"];
 
 const tell = (url: string, method = "POST") => fetch(`http://${url}`, { method }).then((r) => r.json());
 
@@ -53,6 +53,7 @@ test("what goes wrong during a production is an alarm on every page until it end
   expect(await open()).toEqual([]);
   expect(before.judged_s).toBeLessThan(20);
   const read = page.waitForResponse((r) => r.url().endsWith("/api/alarms") && r.ok());
+  await allProblems(page);
   await page.goto("/#map");
   await read;
   const line = page.getByTestId("alarms");
@@ -94,8 +95,19 @@ test("what goes wrong during a production is an alarm on every page until it end
     await expect(problem(page, EVENT.missing)).toHaveClass(/\bbad\b/);
     await expect(event).toHaveCount(0);
     await expect(line).toHaveCount(0);
-    const at = await page.getByTestId("map-tiles-top").locator("a.tile").evaluateAll((l) => l.map((t) => t.getAttribute("href")!).filter((h) => h.startsWith("#map/")));
-    expect(new Set(at).size, at.join(" ")).toBe(at.length);
+    // Of the open alarms only OBS's own sound has no entry of the Map's: the
+    // clock's, the camera's and the event's are said there already.
+    const strip = page.getByTestId("map-tiles-top");
+    const red = () => strip.locator("a.tile.bad").evaluateAll((l) => l.map((t) => `${(t as HTMLElement).dataset.testid}: ${(t as HTMLElement).innerText.replace(/\s+/g, " ")}`));
+    const once = async (words: RegExp) => (await red()).filter((t) => words.test(t));
+    await expect.poll(() => once(/^alarm-open: (?!.* loses what )/), { timeout: 15_000 }).toEqual([expect.stringMatching(new RegExp(`^alarm-open: ${VIDEO.obs} Dante audio: \\d+ samples lost in 5 min$`))]);
+    expect(await once(/capture/)).toEqual([expect.stringMatching(new RegExp(`^map-problem: ${VIDEO.cam} .*capture`))]);
+    expect(await once(new RegExp(DSYNC.up))).toEqual([expect.stringMatching(/^tile-clock: Clock .*dsync not locked/)]);
+    expect(await once(new RegExp(EVENT.missing))).toEqual([`event-trouble: ${EVENT.missing} not on the Dante network`]);
+    // The same as a table.
+    await nav(page, "map-tables");
+    await expect(problem(page, EVENT.missing)).toBeVisible();
+    await expect(line).toHaveCount(0);
     await tell(`${DSYNC.up}/lock?locked=1`, "GET");
     await tell(`${VIDEO.nodes}/_test/still?on=1`, "GET");
     for (const slug of PAGES) {

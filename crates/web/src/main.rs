@@ -607,8 +607,9 @@ fn App() -> impl IntoView {
             {move || md_line(mdns::floor_alarm).map(|line| view! {
                 <p class="alarm" role="alert" data-testid="floor-alarm">{line}</p>
             })}
-            // On the Map its strip says them, each once (#454).
-            {move || open_alarms.with(|l| (!l.is_empty() && !on_map()).then(|| l.clone())).map(|l| view! {
+            // On the Map its strip says them, each once (#454), while it
+            // stands there: not while the device list does not read.
+            {move || open_alarms.with(|l| (!l.is_empty() && page.get() != (View::Map, 2)).then(|| l.clone())).map(|l| view! {
                 <p class="alarm" role="alert" data-testid="alarms">
                     {l.items.iter().take(alarms::SHOWN).cloned().enumerate().map(|(n, i)| view! {
                         {if n > 0 { " · " } else { "" }}

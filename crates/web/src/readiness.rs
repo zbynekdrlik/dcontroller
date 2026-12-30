@@ -79,6 +79,9 @@ pub fn tile(r: &Readiness) -> Option<Tile> {
     })
 }
 
+/// The id of an event's entry in the strip.
+pub const EVENT: &str = "event-trouble";
+
 /// The due event's troubles as the strip says them, each by itself (#454):
 /// its name, what is wrong in plain words, and in the hover what hangs on it.
 pub fn due(r: &Readiness, g: &Graph) -> Vec<Said> {
@@ -91,7 +94,7 @@ pub fn due(r: &Readiness, g: &Graph) -> Vec<Said> {
             let parts = r.not_ok().filter(|x| x.part_of.as_deref() == Some(&i.name));
             let hover: Vec<String> = std::iter::once(i).chain(parts).map(line).collect();
             Said {
-                id: "map-problem",
+                id: EVENT,
                 bad: true,
                 name: i.name.clone(),
                 words: plain(why(i)).to_owned(),
@@ -206,9 +209,9 @@ fn place(g: &Graph, read: &ReadyRead) -> Option<Place> {
         .map(Place::Box)
 }
 
-/// The link of an entry: to the line or box the Map draws it on, else its
-/// read's ([`hash`]).
-fn drawn_at(g: &Graph, read: &ReadyRead) -> String {
+/// The link of a read (an entry's, an alarm's): to the line or box the Map
+/// draws it on, else its read's ([`hash`]).
+pub fn drawn_at(g: &Graph, read: &ReadyRead) -> String {
     let at = place(g, read).and_then(|p| match p {
         Place::Line(i) => Some(g.edges[i].sel.clone()),
         Place::Box(i) => map::node_sel(g, i),

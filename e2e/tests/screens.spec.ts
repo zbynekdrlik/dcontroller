@@ -106,7 +106,7 @@ test("a wall that is not connected is grey, and red once an event needs it", asy
   await page.goto("/#map");
   await page.getByTestId("map-layer-video").click();
   const line = page.getByTestId("map").locator(`[data-testid="map-edge"][data-from="${PRESENTER}"][data-to="${WALL}"]`);
-  const said = page.getByTestId("map-tiles-top").getByTestId("map-problem").filter({ hasText: WHY });
+  const said = page.getByTestId("map-tiles-top").locator("a.tile").filter({ hasText: WHY });
   await expect(line).toHaveAttribute("data-state", "unknown", { timeout: 40_000 });
   await expect(said).toHaveCount(0);
   due = true;

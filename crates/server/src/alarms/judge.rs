@@ -141,7 +141,10 @@ fn obs_trouble(r: &Reads, look: &mut Look) {
         let v = said.map_or_else(
             || {
                 let (app, whose) = cuts_on(node, r);
-                Verdict::Wrong(wrong(format!("{app} on {node}: {why}"), &whose, SILENT))
+                Verdict::Wrong(Wrong {
+                    read: at(api::ReadKind::Video, node),
+                    ..wrong(format!("{app} on {node}: {why}"), &whose, SILENT)
+                })
             },
             Verdict::Part,
         );

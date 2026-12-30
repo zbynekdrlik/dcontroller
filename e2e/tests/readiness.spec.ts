@@ -82,13 +82,10 @@ test("the strip names what the due event misses and why, red; a service switched
     await route.fulfill({ response, json });
   });
   // The event's entries in the strip, in its order: name and words.
-  const names = Object.values(EVENT) as string[];
-  const said = async () => {
-    const all = await page.getByTestId("map-tiles-top").getByTestId("map-problem").evaluateAll((l) =>
-      l.map((t) => [".tile-title", ".tile-value"].map((c) => (t.querySelector(c) as HTMLElement | null)?.innerText ?? "")),
+  const said = () =>
+    page.getByTestId("map-tiles-top").getByTestId("event-trouble").evaluateAll((l) =>
+      l.map((t) => [".tile-title", ".tile-value"].map((c) => (t.querySelector(c) as HTMLElement).innerText).join(": ")),
     );
-    return all.filter(([name]) => names.includes(name)).map((x) => x.join(": "));
-  };
   const gone = `${EVENT.missing}: not on the Dante network`;
   await page.goto("/#map");
   await expect.poll(said, { timeout: 30_000 }).toEqual([gone]);
