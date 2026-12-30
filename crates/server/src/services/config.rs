@@ -291,10 +291,10 @@ impl Services {
             Err(e) => return (refused(format!("not sent: {e}")), None),
         };
         let body = req.config.to_string();
-        let put = send(
-            &self.agent,
+        let put = self.ask(
             "PUT",
-            &format!("http://{id}/api/config"),
+            id,
+            "/api/config",
             CONFIG_WAIT,
             // Who asks: streamer and vswitcher keep it in their log.
             &[("If-Match", &req.etag), ("x-client", client)],

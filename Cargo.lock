@@ -1790,6 +1790,7 @@ dependencies = [
  "dstack-far",
  "hickory-resolver",
  "http-body-util",
+ "hyper",
  "hyper-util",
  "if-addrs 0.15.0",
  "mcontrol-api",

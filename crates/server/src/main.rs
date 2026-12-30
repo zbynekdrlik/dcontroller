@@ -143,7 +143,8 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
         )
         .kept_beside(&cfg.history_db)
         // The bearer token each one's switch sends (#260), by its file.
-        .with_tokens(&mcontrol::services::token_files(&cfg.services)),
+        .with_tokens(&mcontrol::services::token_files(&cfg.services))
+        .with_dante_on(cfg.dante_interface.clone()),
     );
     mcontrol::services::start(Arc::clone(&services), Arc::clone(&stop));
     // The receivers of the last scene switched to get their rows when they

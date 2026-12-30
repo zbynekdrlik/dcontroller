@@ -4,6 +4,8 @@
 //! that a black picture and `bad`. While nothing is due that is how a hall
 //! at rest looks: the camera says "camera off" in grey, and nothing of it is
 //! in the head's list. During an event, or on a day of one, it stays red.
+//! So it is with the desk: dsg's bridge at Poprad has no sound card to run
+//! on while LV1 is off, and calls that `bad` too (#456).
 //! Pure, so it is tested on the host.
 
 use mcontrol_api::service::Service;
@@ -13,12 +15,17 @@ use crate::map::{self, Graph, State};
 
 /// The camera's word.
 pub const OFF: &str = "camera off";
+/// The word of a PC whose sound card is the desk.
+pub const DESK_OFF: &str = "desk off";
 
-/// `g` with each camera of `v` that gives a black picture at rest, unless an
-/// event is `due`.
+/// `g` with each camera of `v` that gives a black picture at rest, and each
+/// bridge to a desk that is off, unless an event is `due`.
 pub fn at_rest(g: &mut Graph, v: &VideoReport, services: &[Service], due: bool) {
     if due {
         return;
+    }
+    for s in services.iter().filter(|s| no_desk(s)) {
+        rests(g, s, DESK_OFF);
     }
     // One whose box does not answer says nothing of now (#345).
     let now = |n: &&VideoNode| n.error.is_none() && n.black == Some(true);
@@ -27,12 +34,26 @@ pub fn at_rest(g: &mut Graph, v: &VideoReport, services: &[Service], due: bool) 
             g.nodes[i].capture = Some((OFF.to_owned(), State::Unknown));
         }
         for s in services.iter().filter(|s| only_black(s, camera)) {
-            if let Some(i) = map::service_node_of(g, &s.id) {
-                g.nodes[i].health = Some(State::Unknown);
-                g.nodes[i].lines[1] = OFF.to_owned();
-            }
+            rests(g, s, OFF);
         }
     }
+}
+
+fn rests(g: &mut Graph, s: &Service, word: &str) {
+    if let Some(i) = map::service_node_of(g, &s.id) {
+        g.nodes[i].health = Some(State::Unknown);
+        g.nodes[i].lines[1] = word.to_owned();
+    }
+}
+
+/// `s` is a bridge between Dante and a desk, and has no other trouble than
+/// that the desk's driver gives no clock.
+fn no_desk(s: &Service) -> bool {
+    let driver = |p: &String| p.contains("ASIO driver") && p.contains("does not run");
+    s.app.as_deref() == Some("dasio")
+        && s.error.is_none()
+        && !s.problems.is_empty()
+        && s.problems.iter().all(driver)
 }
 
 /// `s` is the capture on `camera`'s box and has no other trouble than the
@@ -137,6 +158,30 @@ mod tests {
         let its = &g.nodes[map::service_node_of(&g, "10.0.0.61:8896").unwrap()];
         assert_eq!(its.health, Some(State::Unknown));
         assert_eq!(its.lines[1], OFF);
+    }
+
+    #[test]
+    fn a_bridge_whose_desk_is_off_is_at_rest_until_an_event_is_near() {
+        // dsg, 30.12.2026, 21:06 CET, in its own words.
+        const DRIVER: &str = "the ASIO driver Waves SoundGrid ASIO does not run: the driver \
+            gives no clock (no callback since it opened)";
+        let bridge = |problems: &[&str]| Service {
+            id: "10.0.0.50:8795".into(),
+            app: Some("dasio".into()),
+            ..capture("10.0.0.50", "bad", problems)
+        };
+        let word = |s: Service, due: bool| {
+            let mut g = Graph::default();
+            let all = [s];
+            crate::services::with_services(&mut g, &all, &Devices::default(), None);
+            at_rest(&mut g, &VideoReport::default(), &all, due);
+            let i = map::service_node_of(&g, "10.0.0.50:8795").unwrap();
+            (g.nodes[i].health, g.nodes[i].lines[1] == DESK_OFF)
+        };
+        assert_eq!(word(bridge(&[DRIVER]), false), (Some(State::Unknown), true));
+        assert_eq!(word(bridge(&[DRIVER]), true), (Some(State::Bad), false));
+        let more = bridge(&[DRIVER, "the input 1 is cut"]);
+        assert_eq!(word(more, false), (Some(State::Bad), false));
     }
 
     #[test]
