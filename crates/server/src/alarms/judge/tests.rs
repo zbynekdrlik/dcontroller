@@ -2364,3 +2364,55 @@ fn an_apps_alarm_goes_to_the_project_that_owns_it() {
     }
     assert_eq!(project(None), OURS);
 }
+
+#[test]
+fn the_control_of_a_camera_that_is_off_is_no_alarm_of_its_own() {
+    // PP, 30.12.2026 (#454): two cameras off were four alarms.
+    let mut set = event_set();
+    let hangs = |e: &mut Entry| {
+        if let Some(cam) = e.name.strip_suffix(" shading") {
+            e.part_of = Some(cam.to_owned());
+        }
+    };
+    set.iter_mut().for_each(hangs);
+    let mut r = well();
+    r.services[0].health = Some("bad".into());
+    r.services[0].problems = vec!["the picture is black".into()];
+    r.services[2].status["cameras"]["cam2"]["control"] = json!("no-camera-link");
+    // Bad with a picture: two troubles. Black: one.
+    assert_eq!(
+        keys(&judge(&set, &r, &[])),
+        ["event:cam2", "event:cam2 shading"]
+    );
+    let cam = |n: &&mut VideoNode| n.name == "cam2";
+    r.video.nodes.iter_mut().find(cam).unwrap().black = Some(true);
+    let l = judge(&set, &r, &[]);
+    assert_eq!(keys(&l), ["event:cam2"]);
+    assert_eq!(part(&l, "event:cam2 shading"), Some("event:cam2"));
+    // With a picture it is one, and so is the shading service that is gone,
+    // whatever the camera does.
+    r.services[0].health = Some("ok".into());
+    r.services[0].problems.clear();
+    assert_eq!(keys(&judge(&set, &r, &[])), ["event:cam2 shading"]);
+    r.services[0].health = Some("bad".into());
+    down(&mut r.services[2]);
+    assert_eq!(keys(&judge(&set, &r, &[])), ["event:cam2", "event:shading"]);
+}
+
+#[test]
+fn what_hangs_on_an_entry_nobody_can_judge_is_an_alarm_of_its_own() {
+    // A link no switch says anything of is no alarm: nothing can be a part
+    // of it.
+    let mut set = event_set();
+    set.push(Entry {
+        name: "cam2 cable".into(),
+        link: Some("10.99.0.9".into()),
+        mbit: Some(1000),
+        ..Entry::default()
+    });
+    let hangs = |e: &&mut Entry| e.name == "cam2 shading";
+    set.iter_mut().find(hangs).unwrap().part_of = Some("cam2 cable".into());
+    let mut r = well();
+    r.services[2].status["cameras"]["cam2"]["control"] = json!("no-camera-link");
+    assert_eq!(keys(&judge(&set, &r, &[])), ["event:cam2 shading"]);
+}

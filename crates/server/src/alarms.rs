@@ -94,6 +94,9 @@ struct Said {
     production: Option<api::Production>,
     /// How long the production's read has said nothing.
     unread: Option<Duration>,
+    /// Whether the stream's service says now that it is on the air; `None`:
+    /// the config names nothing that says it.
+    on_air: Option<bool>,
     open: Vec<api::Alarm>,
 }
 
@@ -138,6 +141,7 @@ impl Alarms {
         let said = self.said.read().unwrap_or_else(|e| e.into_inner());
         api::Alarms {
             production: said.production,
+            on_air: said.on_air,
             judged_s: said
                 .looked
                 .map(|t| now.saturating_duration_since(t).as_secs()),
@@ -338,6 +342,7 @@ impl Judge {
         }
         let restarts = self.restarts(&video, production, unix);
         let starting = self.starting(unix);
+        let on_air = self.cfg.production.on_air(&services);
         let listed = dante::listed(&s.dante, now);
         let names: Vec<String> = listed
             .devices
@@ -448,6 +453,7 @@ impl Judge {
             looked: Some(now),
             production,
             unread: watch.unread(up),
+            on_air,
             open,
         };
         drop(said);

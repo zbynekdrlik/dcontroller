@@ -140,8 +140,8 @@ pub enum Stopped {
     Named,
     /// Switched off on purpose: nothing is wrong.
     Off,
-    /// It stands aside, held back by its own start condition (#353):
-    /// nothing is wrong.
+    /// It stands aside, held back by its own start condition (#353) or
+    /// because OBS has its place (#454): nothing is wrong.
     Aside,
 }
 
@@ -163,7 +163,8 @@ pub enum Stopped {
 /// cam2's intercom while the rig stands in TEST): off on purpose too. One
 /// whose status the machine read answers (switched off by its own state,
 /// §3, or running outside its unit): its row is where it is seen and
-/// switched on.
+/// switched on. A program whose place OBS has stands aside too
+/// ([`obs_has_its_place`]).
 pub fn not_running(machine: &svc::Service) -> Vec<(String, Stopped)> {
     let entries = machine.status.get("services").and_then(Value::as_array);
     entries
@@ -220,7 +221,25 @@ fn stopped(e: &Value, machine: &svc::Service) -> Option<Stopped> {
         && machine.status.get("problems").is_some_and(Value::is_array)
         && main.is_some_and(silent)
         && lines.iter().all(by_unit);
-    aside.then_some(Stopped::Aside)
+    (aside || (active == "inactive" && lines.is_empty() && obs_has_its_place(e, machine)))
+        .then_some(Stopped::Aside)
+}
+
+/// Whether the entry `e` is a program that takes OBS's place on a computer
+/// while `machine`, which says its problems, lists an OBS that runs there:
+/// one of the two runs at a time, so the other stands aside (#454). Both are
+/// the operator's user units, whose `enabled` the machine service cannot
+/// read. Its unit must run too: OBS's own status says `on` after a crash.
+fn obs_has_its_place(e: &Value, machine: &svc::Service) -> bool {
+    let entries = machine.status.get("services").and_then(Value::as_array);
+    let obs_on = |x: &Value| {
+        word(x, "app") == Some(api::OBS)
+            && word(x, "active") == Some("active")
+            && word(x, "state") == Some("on")
+    };
+    matches!(word(e, "app"), Some(api::STREAMER | api::VSWITCHER))
+        && machine.status.get("problems").is_some_and(Value::is_array)
+        && entries.is_some_and(|all| all.iter().any(obs_on))
 }
 
 /// The text `k` of `v`.

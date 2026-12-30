@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { QUALITY, VIDEO, clickBox, nav, pointAt, problem } from "../env";
+import { QUALITY, VIDEO, allProblems, clickBox, nav, pointAt, problem } from "../env";
 
 // The video network on the Map (#124 phase 1): camera-box's node list and
 // nodes, stood in by global-setup.ts after its draft contract
@@ -78,6 +78,7 @@ test("a video connection is a line of its own on the Map, red with frames lost, 
   expect(sum).toBeLessThanOrEqual(after);
 
   // The Map opens on the audio network: no video box, no video line.
+  await allProblems(page);
   await page.goto("/#map");
   const map = page.getByTestId("map");
   await expect(page.getByTestId("map-layer-audio")).toHaveAttribute("aria-pressed", "true");

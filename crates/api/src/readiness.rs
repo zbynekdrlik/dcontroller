@@ -23,6 +23,12 @@ pub struct Readiness {
 }
 
 impl Readiness {
+    /// The entries whose trouble is their own, in order: not ok, and no
+    /// part of another one's ([`ReadyItem::part_of`]).
+    pub fn troubles(&self) -> impl Iterator<Item = &ReadyItem> {
+        self.not_ok().filter(|i| i.part_of.is_none())
+    }
+
     /// The entries that are not ok, in order.
     pub fn not_ok(&self) -> impl Iterator<Item = &ReadyItem> {
         self.items.iter().filter(|i| i.state != ReadyState::Ok)
@@ -40,6 +46,10 @@ pub struct ReadyItem {
     pub why: String,
     /// The read that judged it.
     pub read: ReadyRead,
+    /// The entry it hangs on, by its name, while that one is off or its
+    /// camera gives no picture: that is this one's cause (#454).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
 }
 
 /// What an entry's read says. An item that names none reads as off: a
@@ -117,6 +127,7 @@ mod tests {
                         target: "10.77.8.50:8792".into(),
                         pointer: Some("/connected".into()),
                     },
+                    part_of: None,
                 },
                 ReadyItem {
                     name: "resolume-pp".into(),
@@ -127,6 +138,7 @@ mod tests {
                         target: "ndi:strih-pp:CG-obs".into(),
                         pointer: None,
                     },
+                    part_of: None,
                 },
             ],
             due: true,
@@ -149,6 +161,15 @@ mod tests {
             serde_json::from_str::<Readiness>("{}").unwrap(),
             Readiness::default()
         );
+        // What hangs on another entry's trouble is no trouble of its own
+        // (#454: the shading control of a camera that is off).
+        let hangs: Readiness = serde_json::from_str(
+            r#"{"items": [{"name": "cam4", "state": "idle"},
+                {"name": "cam4 shading control", "state": "idle", "part_of": "cam4"}]}"#,
+        )
+        .unwrap();
+        let told: Vec<&str> = hangs.troubles().map(|i| i.name.as_str()).collect();
+        assert_eq!((told, hangs.not_ok().count()), (vec!["cam4"], 2));
         // An item that names no state is never ready.
         let bare: Readiness = serde_json::from_str(r#"{"items": [{"name": "tv"}]}"#).unwrap();
         assert_eq!(bare.items[0].state, ReadyState::Off);

@@ -947,6 +947,10 @@ pub struct VideoNode {
     /// starts again (#259).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// A camera whose picture is black: it is off or gives no signal (#454);
+    /// `None` for a node that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub black: Option<bool>,
 }
 
 /// The kinds of a node that cuts pictures: OBS, or in its place vswitcher

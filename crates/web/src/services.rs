@@ -1748,6 +1748,7 @@ mod tests {
                     target: "10.0.7.21:80".into(),
                     pointer: Some("/walls/c81a/health".into()),
                 },
+                part_of: None,
             }],
         };
         let of = |g: &Graph, leg: &str| {
@@ -1853,6 +1854,7 @@ mod tests {
                     target: "10.0.7.21:80".into(),
                     pointer: Some("/stage_displays/0459/health".into()),
                 },
+                part_of: None,
             }],
         };
         let tv = g.nodes.iter().position(|n| n.name == "Stage SD3").unwrap();

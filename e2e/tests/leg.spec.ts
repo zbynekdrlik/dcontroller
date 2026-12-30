@@ -1,5 +1,5 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
-import { problem } from "../env";
+import { allProblems, problem } from "../env";
 
 // dcontroller #272 (dstack v0.6.298, dstack#609): a device's ARC record says
 // `dstack_leg_filter=open` while its PC's Dante-leg filter does not work,
@@ -32,6 +32,7 @@ test("a PC's Dante firewall off: its box red, the strip, the panel; unchecked on
     json.devices.find((d: { name: string }) => d.name === DEVICE).leg_filter = word;
     await route.fulfill({ response, json });
   });
+  await allProblems(page);
   await page.goto("/#map");
   const box = page.locator(`g.node[data-node="${DEVICE}"]:not(.row):not(.machine)`);
   await expect(box.getByTestId("map-node-leg")).toHaveText("Dante firewall off", { timeout: 30_000 });

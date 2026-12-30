@@ -141,7 +141,10 @@ fn obs_trouble(r: &Reads, look: &mut Look) {
         let v = said.map_or_else(
             || {
                 let (app, whose) = cuts_on(node, r);
-                Verdict::Wrong(wrong(format!("{app} on {node}: {why}"), &whose, SILENT))
+                Verdict::Wrong(Wrong {
+                    read: at(api::ReadKind::Video, node),
+                    ..wrong(format!("{app} on {node}: {why}"), &whose, SILENT)
+                })
             },
             Verdict::Part,
         );
@@ -988,6 +991,7 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
         }
     }
     let left_out = left_out(r);
+    let mut hung = Vec::new();
     for (e, i) in all() {
         let key = event_key(e);
         if left_out.iter().any(|g| g.entry(&i.read, r)) {
@@ -1030,9 +1034,22 @@ fn event(entries: &[Entry], r: &Reads, gone: &mut Vec<Gone>, look: &mut Look) {
                     .or_else(|| all().find(its))
                     .map(|(x, _)| event_key(x))?;
                 (first != key).then_some(first)
+            })
+            // What hangs on a camera that is off is its part (#454).
+            .or_else(|| {
+                let of = i.part_of.as_ref()?;
+                let of = all().find(|(_, x)| x.name == *of)?;
+                hung.push((key.clone(), event_key(of.0), entry_wrong(i, r)));
+                Some(event_key(of.0))
             });
         let v = of.map_or_else(|| Verdict::Wrong(entry_wrong(i, r)), Verdict::Part);
         look.insert(key, v);
+    }
+    // One whose camera has no alarm to be a part of is its own.
+    for (key, of, own) in hung {
+        if !matches!(look.get(&of), Some(Verdict::Wrong(_) | Verdict::Part(_))) {
+            look.insert(key, Verdict::Wrong(own));
+        }
     }
 }
 
