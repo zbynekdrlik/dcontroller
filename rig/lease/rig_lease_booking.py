@@ -163,6 +163,12 @@ def _live(booking: dict, now: datetime) -> bool:
             and (until - begins).total_seconds() <= MAX_VALID_S)
 
 
+def _in_use(b: dict, now: datetime) -> bool:
+    """Its run may still hold what it gave: past `expires_at` it admits nothing new, but it says for how long that hold is."""
+    at = rls.parse_ts(b.get("used_at")) if b.get("used_by") and _begins(b) else None
+    return at is not None and valid_hold(b.get("max_hold_s")) and now < at + timedelta(seconds=b["max_hold_s"] + 60)
+
+
 def _parts(booking: dict) -> set:
     """The atoms it is for; none said = it is for none."""
     parts = booking.get("resources")
@@ -217,9 +223,9 @@ def _recent(ask: dict, now: datetime) -> bool:
 
 
 def _prune(data: dict, now: datetime) -> dict:
-    """Drop expired bookings and asks older than ASK_KEEP_S (at most ASK_MAX asks kept, newest)."""
+    """Drop expired bookings nobody uses and asks older than ASK_KEEP_S (at most ASK_MAX asks kept, newest)."""
     asks = [a for a in data["asks"] if _recent(a, now)]
-    return {"bookings": [b for b in data["bookings"] if _live(b, now)], "asks": asks[-ASK_MAX:]}
+    return {"bookings": [b for b in data["bookings"] if _live(b, now) or _in_use(b, now)], "asks": asks[-ASK_MAX:]}
 
 
 def _save(lease_dir: str, data: dict) -> None:
@@ -238,9 +244,7 @@ def bind(lease_dir: str, repo: str, run_id: str, hold_s: int, now: datetime | No
         booking = _pick(data["bookings"], repo, run_id, hold_s, now, atoms)
         if booking is None:
             return False
-        if booking.get("used_by") != run_id:
-            booking["used_by"] = run_id
-            booking["used_at"] = rls.format_ts(now)
+        booking.update(used_by=run_id, used_at=rls.format_ts(now))
         _save(lease_dir, data)
         return True
 
@@ -261,9 +265,16 @@ def record_ask(lease_dir: str, *, repo: str, run_id: str, job: str, kind: str, m
 
 
 def same_project(a, b) -> bool:
-    """Two repos of one project, with or without the account: mediabox's scripts write `mediabox` (#447). For what is shown
-    and told; a hold is admitted for its whole repo alone."""
-    return str(a or "").rsplit("/", 1)[-1].lower() == str(b or "").rsplit("/", 1)[-1].lower()
+    """Two repos of one project, with or without the account: mediabox's scripts write `mediabox` (#447). For what is shown,
+    told and granted by hand; a hold is admitted for its whole repo alone."""
+    return str(a or "").rsplit("/", 1)[-1] == str(b or "").rsplit("/", 1)[-1]
+
+
+def serves_hold(b: dict, holder: dict, now: datetime) -> bool:
+    """Booking B is for this running hold of its project: begun, for all its parts, for its run."""
+    run = holder.get("run_id")
+    return (valid_hold(b.get("max_hold_s")) and (_begins(b) or now) <= now and b.get("run_id") in (None, "", run)
+            and b.get("used_by") in (None, "", run) and covers(b, holder.get("resources")))
 
 
 def _held(lease_dir: str, now: datetime) -> list:
@@ -308,7 +319,7 @@ def grant(lease_dir: str, *, repo: str, max_hold_s: int, reason: str, atoms: lis
         raise ValueError("a booking names the parts of the rig it is for")
     now = now or _utcnow()
     held = _held(lease_dir, now)
-    goes_on = next((h for h in held if (h["repo"], h["run_id"]) == (repo, run_id)), None) if run_id and begins is None else None
+    goes_on = next((h for h in held if same_project(h["repo"], repo) and h["run_id"] == run_id), None) if run_id and begins is None else None
     if goes_on is not None:
         begins = rls.parse_ts(goes_on["acquired_at"])
     elif begins is not None and (now - begins).total_seconds() > TYPED_S:

@@ -302,7 +302,32 @@ def test_a_holder_without_the_account_in_its_name_is_the_same_project(tmp_path):
     """mediabox's scripts write `mediabox` (#447)."""
     now = _now()
     _grant(tmp_path / "l", repo="zbynekdrlik/mediabox", max_hold_s=6000, reason="x", now=now)
-    assert [len(rlb.plan(str(tmp_path / "l"), ALL, [_held_by(who)], now)) for who in ("mediabox", "box", "o/Mediabox")] == [0, 1, 0]
+    assert [len(rlb.plan(str(tmp_path / "l"), ALL, [_held_by(who)], now)) for who in ("mediabox", "box", "o/mediabox")] == [0, 1, 0]
+
+
+def test_a_used_booking_is_listed_for_as_long_as_its_hold_can_last_but_admits_nothing_more(tmp_path):
+    """The watch reads from it how long the hold was given (#447)."""
+    now = _now()
+    lease = str(tmp_path / "l")
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", valid_for_s=600, now=now)
+    _grant(lease, repo=SONGPLAYER, max_hold_s=6000, reason="unused", valid_for_s=600, begins=now + timedelta(hours=2), now=now)
+    at = now + timedelta(seconds=599)
+    for _ in range(2):
+        assert rlb.bind(lease, RESTREAMER, "7", 6000, at, ALL)
+        end = at + timedelta(seconds=6060)
+        assert RESTREAMER in [b["repo"] for b in rlb.view(lease, end - timedelta(seconds=1))["bookings"]]
+        assert RESTREAMER not in [b["repo"] for b in rlb.view(lease, end)["bookings"]]
+        at -= timedelta(seconds=300)   # a second job of the run: counted from its own start
+    assert not _admit(lease, RESTREAMER, "7", 6000, now + timedelta(seconds=600)).ok, "past its expiry"
+
+
+def test_a_longer_hold_of_a_client_that_leaves_the_account_out_counts_from_its_acquire(tmp_path):
+    lease = tmp_path / "rig-lease"
+    assert rlw.acquire(str(lease), _body(repo="zbynekdrlik/mediabox", run_id="heat", max_hold_s=600, resources=["stream-snv"]), 5400).status == 200
+    holder = next((lease / "holders").glob("*.json"))
+    since = rls.format_ts(_now() - timedelta(seconds=500))
+    holder.write_text(json.dumps(dict(json.loads(holder.read_text()), repo="mediabox", acquired_at=since)))
+    assert _grant(lease, repo="zbynekdrlik/mediabox", run_id="heat", max_hold_s=6000, reason="x", atoms=["stream-snv"])["from"] == since
 
 
 def test_a_used_booking_keeps_its_hours_only_while_its_run_holds_the_lease(tmp_path):

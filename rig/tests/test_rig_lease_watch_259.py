@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -80,7 +81,7 @@ class Rig:
     def answers(self, word):
         (self.air / "word").write_text(word)
 
-    def hold(self, repo, run_id, until, resources="", reason="", declared="900"):
+    def hold(self, repo, run_id, until, resources="", reason="", declared="1800"):
         env = dict(os.environ, RIG_LEASE_DIR=self.lease, RIG_LEASE_RESOURCES=resources, RIG_LEASE_HOLDER_REASON=reason,
                    RIG_LEASE_HOLDER_DECLARED_HOLD_SECS=declared)
         r = subprocess.run(["bash", "-c", '. "$0"; rig_lease_acquire "$@"', str(LIB), repo, run_id, "", "e2e", until],
@@ -689,75 +690,97 @@ def test_the_timer_runs_the_one_check_every_minute_and_only_it_is_enabled():
     assert service["Service"]["ExecStart"].endswith("/opt/rig-live/current/watch/rig_lease_watch.py")
 
 
-# --- a hold nobody gave (#447) ----------------------------------------------------------------------------
+# --- a hold that goes on longer than given (#447) ---------------------------------------------------------
 
-SCOPED = {"repo": "mediabox", "run_id": "heat", "acquired_at": "2026-12-30T11:56:24Z", "overdue": False, "ttl_s": 5866,
+SINCE = datetime(2026, 12, 30, 11, 56, 24, tzinfo=timezone.utc)
+CLIENT = {"repo": "mediabox", "run_id": "heat", "acquired_at": "2026-12-30T11:56:24Z", "overdue": False, "ttl_s": 900,
           "expected_release_at": "2026-12-30T13:35:00Z", "resources": ["stream-snv"], "stale": False, "heartbeat_age_s": 18,
           "reason": None, "declared_hold_s": None}
 BOOKED = {"id": "b", "repo": "zbynekdrlik/mediabox", "run_id": None, "resources": ["stream-snv"], "from": "2026-12-30T11:35:00Z",
-          "max_hold_s": 6000, "used_by": None}
+          "max_hold_s": 2700, "used_by": None}
 
 
-def _long(holder=(), *bookings, taken=(), **doc):
-    return decision.decide(_doc(holders=[dict(SCOPED, **dict(holder))], bookings=list(bookings), **doc), set(taken))
+def _after(minutes, holder=(), bookings=(BOOKED,), taken=(), /, **doc):
+    now = (SINCE + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return decision.decide({**_doc(holders=[dict(CLIENT, **dict(holder))], bookings=list(bookings), now=now), **doc}, set(taken))
 
 
-def test_a_hold_longer_than_its_booking_is_told_to_dcontroller():
+def test_a_hold_longer_than_its_booking_is_told_to_dcontroller_once():
     """mediabox on 30.12.2026: 99 minutes with a booking for 45, taken with the shared client, which asks nobody."""
-    [r] = _long((), dict(BOOKED, max_hold_s=2700)).reports
+    assert _after(46).reports == [], "a minute of slack"
+    [r] = _after(46.1).reports
     assert r.messages == ((
-        "dcontroller", "Rig lease not given: mediabox (run heat) holds stream-snv from 30.12. 12:56 to 30.12. 14:35 (98 min, local "
-        "time). Without a booking it may hold it for 15 min; the longest it has for that is 45 min. It gave no reason. You allot "
-        "the rig: have it given back in time, or grant the rest (rig_lease_booking.py grant --repo zbynekdrlik/mediabox --run-id heat "
-        "--resources stream-snv --max-hold-s 5916 on dev1). Look at `holders` in http://dev1:8890/rig-lease.json (the rig "
-        "server)."),)
+        "dcontroller", "Rig lease longer than given: mediabox (run heat) holds stream-snv since 30.12. 12:56 (local time), 46 min by "
+        "now. Its booking is for 45 min. It gave no reason. You allot the rig: have it given back, or give it the time it needs "
+        "(rig_lease_booking.py grant --run-id heat on dev1; --max-hold-s counts from its acquire). Look at `holders` in "
+        "http://dev1:8890/rig-lease.json (the rig server)."),)
     assert r.owner is None
-    assert _long((), dict(BOOKED, max_hold_s=2700), taken=[r.id]).reports == [], "once"
+    later = _after(90, (), [BOOKED], [r.id])
+    assert later.reports == [] and later.kept == {r.id} and later.lines[-1].endswith("longer than given, reported before")
+    more = _after(95, (), [BOOKED, dict(BOOKED, max_hold_s=6000)], [r.id])
+    assert more.reports == [] and more.kept == set(), "given the time it needs"
+    assert len(_after(102, (), [BOOKED, dict(BOOKED, max_hold_s=6000)]).reports) == 1, "and longer again"
 
 
-@pytest.mark.parametrize("holder, bookings, told", [
-    ({}, [BOOKED], False),
-    ({}, [], True),
-    ({}, [dict(BOOKED, max_hold_s=5916 - 60)], False),            # a minute of slack
-    ({}, [dict(BOOKED, max_hold_s=5916 - 61)], True),
-    ({}, [dict(BOOKED, resources=["stream-pp"])], True),
-    ({}, [dict(BOOKED, run_id="heat")], False),
-    ({}, [dict(BOOKED, run_id="other")], True),
-    ({}, [dict(BOOKED, used_by="other")], True),
-    ({}, [dict(BOOKED, repo="zbynekdrlik/smixer")], True),
-    ({"resources": None}, [BOOKED], True),                          # the whole rig
-    ({"repo": "zbynekdrlik/mediabox"}, [BOOKED], False),
-    ({"repo": "zbynekdrlik/dcontroller"}, [], False),               # its own tests
-    ({"declared_hold_s": 960}, [], False),                          # what it declared counts: 15 min and the slack
-    ({"declared_hold_s": 961}, [], True),
-    ({"repo": "restreamer", "declared_hold_s": 4500}, [], False),   # the standing consent of each project
-    ({"repo": "zbynekdrlik/restreamer", "declared_hold_s": 4561}, [], True),
-    ({"acquired_at": None}, [], False),                             # nothing to measure
+@pytest.mark.parametrize("holder, bookings, minutes", [   # the minutes it may last
+    ({}, [], 15),
+    ({"expected_release_at": "2027-01-09T00:00:00Z", "declared_hold_s": 900}, [], 15),   # what it says of itself gives it nothing
+    ({"expected_release_at": None}, [], 15),
+    ({"expected_release_at": "9999-12-31T23:59:59Z"}, [], 15),
+    ({}, [dict(BOOKED, resources=["stream-pp"])], 15),
+    ({"resources": None}, [BOOKED], 15),                          # the whole rig
+    ({}, [dict(BOOKED, run_id="heat")], 45),
+    ({}, [dict(BOOKED, run_id="other")], 15),
+    ({}, [dict(BOOKED, used_by="other")], 15),
+    ({}, [dict(BOOKED, repo="zbynekdrlik/smixer")], 15),
+    ({}, [dict(BOOKED, **{"from": "2026-12-30T21:00:00Z"})], 15),  # tonight's
+    ({}, [dict(BOOKED, max_hold_s="long")], 15),
+    ({"repo": "zbynekdrlik/mediabox"}, [BOOKED], 45),
+    ({"repo": "zbynekdrlik/songplayer"}, [], 30),
 ])
-def test_what_a_hold_needs_to_be_given(holder, bookings, told):
-    assert len(_long(holder, *bookings).reports) == told
+def test_how_long_a_hold_may_last(holder, bookings, minutes):
+    assert [len(_after(m, holder, bookings).reports) for m in (minutes + 1, minutes + 1.1)] == [0, 1]
 
 
-def test_a_hold_found_given_stays_so_when_its_booking_is_over_and_a_longer_one_is_judged_anew():
-    first = _long({"declared_hold_s": 5916}, BOOKED)
-    assert first.reports == [] and len(first.kept) == 1
-    assert _long({"declared_hold_s": 5916}, taken=first.kept).reports == []
-    assert len(_long({"declared_hold_s": 9000}, taken=first.kept).reports) == 1
+@pytest.mark.parametrize("hour, minutes", [("00", 75), ("12", 0)])
+def test_restreamer_may_only_at_night(monkeypatch, hour, minutes):
+    monkeypatch.delenv("RIG_LEASE_WINDOWS")
+    since = datetime(2026, 12, 30, int(hour), tzinfo=ZoneInfo("Europe/Bratislava")).astimezone(timezone.utc)
+    told = []
+    for m in (minutes + 1, minutes + 1.1):
+        now = (since + timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        told.append(_after(0, {"repo": "zbynekdrlik/restreamer", "acquired_at": f"{since:%Y-%m-%dT%H:%M:%SZ}"}, [], now=now).reports)
+    assert [len(t) for t in told] == [0, 1]
+    assert ("may not at that hour" in told[1][0].messages[0][1]) == (minutes == 0)
 
 
-def test_bookings_that_were_not_served_accuse_nobody():
-    assert decision.decide(_doc(holders=[SCOPED]), set()).reports == []
+@pytest.mark.parametrize("holder, doc", [
+    ({"repo": "zbynekdrlik/dcontroller"}, {}),        # its own tests
+    ({"repo": None}, {}),
+    ({"acquired_at": None}, {}),
+    ({"overdue": True}, {}),                          # told as late, to its project first
+    ({}, {"now": None}),
+    ({}, {"bookings": None}),
+])
+def test_what_is_not_judged_by_its_length(holder, doc):
+    reports = _after(300, holder, [], **doc).reports
+    assert [r for r in reports if r.id.startswith("longer:")] == []
 
 
-def test_a_hold_that_is_late_and_was_not_given_is_told_as_both():
-    kinds = [r.messages[0][1].split(":")[0] for r in _long({"overdue": True, "declared_hold_s": 5916, "ttl_s": -600}).reports]
-    assert kinds == ["Rig lease overdue", "Rig lease not given"]
+def test_a_server_without_its_resource_table_forgets_nothing():
+    """Its answer names the top holder alone, without the parts."""
+    [r] = _after(300, (), []).reports
+    held = _after(300, (), [], [r.id], holders=None, holder=dict(CLIENT), held=True)
+    assert held.reports == [] and r.id in held.kept
 
 
 def test_a_hold_taken_with_the_client_is_told_once(known):
     known.sessions("dcontroller", "late")
     known.hold("late", "2", AHEAD, resources="stream-snv", declared="")
+    holder = next(pathlib.Path(known.lease, "holders").glob("*.json"))
+    since = (datetime.now(timezone.utc) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    holder.write_text(json.dumps(dict(json.loads(holder.read_text()), acquired_at=since)))
     for _ in range(2):
         assert known.check().returncode == 0
     [(to, text)] = known.told()
-    assert to == "dcontroller" and text.startswith("Rig lease not given: late (run 2) holds stream-snv ")
+    assert to == "dcontroller" and text.startswith("Rig lease longer than given: late (run 2) holds stream-snv ")
