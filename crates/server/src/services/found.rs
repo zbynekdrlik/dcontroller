@@ -226,13 +226,19 @@ fn stopped(e: &Value, machine: &svc::Service) -> Option<Stopped> {
 }
 
 /// Whether the entry `e` is a program that takes OBS's place on a computer
-/// while `machine`'s list says that OBS runs there: one of the two runs at a
-/// time, so the other stands aside (#454). Both are the operator's user
-/// units, whose `enabled` the machine service cannot read.
+/// while `machine`, which says its problems, lists an OBS that runs there:
+/// one of the two runs at a time, so the other stands aside (#454). Both are
+/// the operator's user units, whose `enabled` the machine service cannot
+/// read. Its unit must run too: OBS's own status says `on` after a crash.
 fn obs_has_its_place(e: &Value, machine: &svc::Service) -> bool {
     let entries = machine.status.get("services").and_then(Value::as_array);
-    let obs_on = |x: &Value| word(x, "app") == Some(api::OBS) && word(x, "state") == Some("on");
+    let obs_on = |x: &Value| {
+        word(x, "app") == Some(api::OBS)
+            && word(x, "active") == Some("active")
+            && word(x, "state") == Some("on")
+    };
     matches!(word(e, "app"), Some(api::STREAMER | api::VSWITCHER))
+        && machine.status.get("problems").is_some_and(Value::is_array)
         && entries.is_some_and(|all| all.iter().any(obs_on))
 }
 

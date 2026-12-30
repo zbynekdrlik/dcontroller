@@ -533,10 +533,12 @@ pub struct Counters {
     pub late: Option<u64>,
     pub nothing: Option<u64>,
     /// The sender had no picture to send ([`ConnRead::dark`]), or the
-    /// camera's own is black ([`NodeRead::black`]), and the newest read, unix
-    /// seconds, that said so; 0: none did.
+    /// camera's own is black ([`NodeRead::black`]); since which read, unix
+    /// seconds (0: it has one); and until when its signal settles after it
+    /// was off (0: it was not).
     pub dark: bool,
-    pub dark_at: i64,
+    pub dark_from: i64,
+    pub settles_until: i64,
     /// The frames received (#294); `None` while the node counts none.
     pub received: Option<u64>,
     /// When it was read, and when its run began (the node's `run_start`,
@@ -571,16 +573,29 @@ impl Counters {
         let same = before
             .filter(|b| b.run_id == self.run_id && b.run_since > 0)
             .map(|b| b.run_since);
+        let was_dark = before.filter(|b| b.dark);
+        let came = !self.dark && was_dark.is_some_and(Counters::off);
         Counters {
             at,
             run_since: same.or(run_start).unwrap_or(at),
-            dark_at: if self.dark {
-                at
+            dark_from: match was_dark {
+                _ if !self.dark => 0,
+                Some(b) => b.dark_from,
+                None => at,
+            },
+            settles_until: if came {
+                at + SIGNAL_SETTLES_S
             } else {
-                before.map_or(0, |b| b.dark_at)
+                before.map_or(0, |b| b.settles_until)
             },
             ..self
         }
+    }
+
+    /// Dark for so long that its camera is off, not one whose signal fails
+    /// for a moment: such losses count (#454).
+    fn off(&self) -> bool {
+        self.dark && self.at.saturating_sub(self.dark_from) >= OFF_S
     }
 
     /// Kept as the next read's base: a read without resend counts keeps
@@ -600,6 +615,9 @@ impl Counters {
 /// pictures without a loss, s: its input locks on in steps while the camera
 /// is being switched on (PP's cam4 on 30.12.2026: 79 s, #452).
 const SIGNAL_SETTLES_S: i64 = 120;
+
+/// How long a camera is dark before it is off, s ([`Counters::off`]).
+const OFF_S: i64 = 60;
 
 /// How long a new run counts nothing, s: what a program loses while it
 /// starts is no loss of the program (#259; camera-box's own pager counts it
@@ -733,23 +751,21 @@ pub fn delta_jxs(before: Option<&Counters>, now: &Counters) -> (u64, Option<api:
     )
 }
 
-/// Whether the camera of a line gave its box no signal in this read or the
-/// one before, or got one only just now: the pictures its box left out then
-/// are no loss (#452), nor are those its capture lost while it locked onto
-/// the signal (#454).
-fn unlit(before: Option<&Counters>, now: &Counters) -> bool {
-    let just_came = now.dark_at > 0 && now.at.saturating_sub(now.dark_at) < SIGNAL_SETTLES_S;
-    now.dark || before.is_some_and(|b| b.dark) || just_came
+/// Whether the camera of a line is off ([`Counters::off`]), or was switched
+/// on only just now: the pictures its box left out then are no loss (#452),
+/// nor are those its capture lost while it locked onto the signal (#454).
+fn unlit(now: &Counters) -> bool {
+    now.off() || now.at < now.settles_until
 }
 
 /// The pictures taken too late and those nothing of arrived that `now`
 /// added since `before` (#283), each by [`summed`]; `None`: not published.
-/// What was not sent by a camera's box without a signal is none ([`unlit`]).
+/// What was not sent by the box of a camera that is off is none ([`unlit`]).
 pub fn delta_pictures(before: Option<&Counters>, now: &Counters) -> (Option<u64>, Option<u64>) {
     let d = |was: fn(&Counters) -> Option<u64>| {
         was(now).map(|z| before.map_or(0, |b| summed(b, now, was(b).unwrap_or(0), z)))
     };
-    let nothing = d(|c| c.nothing).map(|n| if unlit(before, now) { 0 } else { n });
+    let nothing = d(|c| c.nothing).map(|n| if unlit(now) { 0 } else { n });
     (d(|c| c.late), nothing)
 }
 
@@ -884,7 +900,7 @@ impl CaptureReads {
         let start = unix_of(&now.since);
         let now = now.in_run(before.map(|b| &b.0), start, t);
         let (mut lost, _, _) = delta(before.map(|b| &b.0), &now);
-        if lost > 0 && unlit(before.map(|b| &b.0), &now) {
+        if lost > 0 && unlit(&now) {
             info!(
                 id,
                 lost,
@@ -1063,6 +1079,7 @@ fn run(
                                             port: None,
                                             screen: None,
                                             run_id: None,
+                                            black: None,
                                         },
                                         None,
                                     )
@@ -1168,6 +1185,7 @@ fn run(
                     // the node counts one only while its read carries it
                     // (the report fills in the windows).
                     st.nodes[slot].0.screen = screen_of(&r.display);
+                    st.nodes[slot].0.black = r.black.as_bool();
                     st.nodes[slot].0.run_id = (!r.run_id.is_empty()).then(|| r.run_id.clone());
                     let capture = capture_of(&r);
                     st.nodes[slot].0.capture =
@@ -1231,9 +1249,9 @@ fn run(
                         let (late, nothing) = delta_pictures(counters.get(&c.id), &now);
                         let before = counters.get(&c.id);
                         let grew = |b: &Counters| b.nothing.unwrap_or(0) < now.nothing.unwrap_or(0);
-                        if unlit(before, &now) && before.is_some_and(grew) {
+                        if unlit(&now) && before.is_some_and(grew) {
                             info!(conn = %c.id, left_out = ?now.nothing, before = ?before.and_then(|b| b.nothing),
-                                "video: left out by a box whose camera gave no signal or was just switched on, not counted");
+                                "video: left out by the box of a camera that is off or was just switched on, not counted");
                         }
                         let missing = (lost, late.unwrap_or(0), nothing.unwrap_or(0));
                         let kept = arrivals
@@ -1976,23 +1994,30 @@ mod tests {
             }
             capture_of(&parse_node(&n.to_string()).unwrap()).unwrap()
         };
-        let on = 1_798_653_446;
         let start = std::time::Instant::now();
         let mut reads = CaptureReads::default();
         let mut lost = |c: Counters, after: u64| {
             let at = start + std::time::Duration::from_secs(after);
-            let t = on - 10 + i64::try_from(after).unwrap();
+            let t = 1_798_653_376 + i64::try_from(after).unwrap();
             reads.read("capture:cam1", c, at, t).0
         };
         assert_eq!(lost(read(Some(true), 0, 0), 0), 0);
-        assert_eq!(lost(read(Some(false), 10, 5), 11), 0);
-        assert_eq!(lost(read(Some(false), 12, 8), 21), 0);
-        // Once it is on, each is one; switched off again, none.
-        assert_eq!(lost(read(Some(false), 14, 8), 200), 2);
-        assert_eq!(lost(read(Some(true), 14, 11), 210), 0);
+        assert_eq!(lost(read(Some(true), 1, 0), 60), 0);
+        assert_eq!(lost(read(Some(false), 10, 5), 71), 0);
+        assert_eq!(lost(read(Some(false), 12, 8), 81), 0);
+        // Once it is on, each is one.
+        assert_eq!(lost(read(Some(false), 14, 8), 260), 2);
+        // A signal that fails for some seconds, again and again, is a cable:
+        // all of them count, during it and after it.
+        assert_eq!(lost(read(Some(true), 16, 11), 270), 5);
+        assert_eq!(lost(read(Some(false), 18, 11), 280), 2);
+        assert_eq!(lost(read(Some(false), 19, 11), 290), 1);
+        assert_eq!(lost(read(Some(true), 20, 11), 360), 1);
+        // Switched off for good: none from its first minute on.
+        assert_eq!(lost(read(Some(true), 21, 11), 420), 0);
         // A camera that does not say it counts all of them.
-        assert_eq!(lost(read(None, 14, 11), 600), 0);
-        assert_eq!(lost(read(None, 20, 11), 610), 6);
+        assert_eq!(lost(read(None, 21, 11), 900), 0);
+        assert_eq!(lost(read(None, 27, 11), 1_100), 6);
     }
 
     #[test]

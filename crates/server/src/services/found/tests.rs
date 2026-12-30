@@ -1631,4 +1631,45 @@ fn the_program_whose_place_obs_has_stands_aside_and_is_asked_when_obs_is_off() {
     // Another service that stands still without a word is asked as before.
     let other = with_entry(STREAM_PP, "streamer", |e| e["app"] = "restreamer".into());
     assert!(shown(&other));
+    // OBS's own status says `on` after a crash: its unit does not run.
+    let crashed = with_entry(STREAM_PP, "obs", |e| e["active"] = "failed".into());
+    assert!(shown(&crashed));
+    // A machine that says no problems at all excuses nobody.
+    let mute = STREAM_PP.replace(r#""problems": [],"#, "");
+    assert!(shown(&mute));
+}
+
+#[test]
+fn the_stream_pc_given_from_obs_to_streamer_and_back_has_no_row_in_trouble() {
+    // The nights at SNV (#449): each has the PC for some hours.
+    let (machine, streamer) = ("10.77.8.204:8893", "10.77.8.204:8785");
+    let services = Services::new(&[machine.to_owned()]);
+    let own = |s: &Services| {
+        let all = s.snapshot(Instant::now());
+        all.iter().find(|x| x.id == streamer).map(|x| x.state().0)
+    };
+    let step = |obs: &str, runs: bool, want: Option<&str>| {
+        let body = with_entry(STREAM_PP, "obs", |e| e["state"] = obs.into());
+        let body = with_entry(&body, "streamer", |e| {
+            e["active"] = if runs { "active" } else { "inactive" }.into();
+            e["state"] = if runs { "on".into() } else { Value::Null };
+        });
+        for _ in 0..2 * MISSES {
+            says(&services, machine, &body);
+            services.find_listed();
+            if own(&services).is_some() && runs {
+                let on = r#"{"app": "streamer", "health": "ok", "state": "on"}"#;
+                says(&services, streamer, on);
+            } else if own(&services).is_some() {
+                refuses(&services, streamer);
+            }
+        }
+        assert_eq!(own(&services), want, "obs {obs}, streamer runs: {runs}");
+    };
+    step("on", false, None);
+    step("off", true, Some("ok"));
+    step("on", false, None);
+    // OBS went and streamer did not come: that is said.
+    step("off", false, Some("bad"));
+    step("off", true, Some("ok"));
 }

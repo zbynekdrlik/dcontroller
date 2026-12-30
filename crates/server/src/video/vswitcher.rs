@@ -467,36 +467,56 @@ mod tests {
 
     #[test]
     fn what_a_cameras_box_left_out_without_a_signal_is_no_loss() {
-        let at = |lost: u64, left_out: u64, signal: Value| {
-            let body = json!([{"camera": "cam4", "way": "jpeg-xs", "signal": "ok",
-                "received": 9, "damaged": 0, "lost": lost, "leftOut": left_out,
-                "hasSignal": signal}])
-            .to_string();
-            let r = read(&body, "", "strih-b", &vswitcher("on"), &["cam4"], 0).unwrap();
-            Counters::of(&r.run_id, &r.connections[0])
+        // Each read: when, what was lost and left out, whether it has a
+        // signal; what each adds: lost on the way, and never arrived.
+        let added = |reads: &[(i64, u64, u64, Value)]| {
+            let mut before: Option<Counters> = None;
+            let mut added = Vec::new();
+            for (s, lost, left_out, signal) in reads {
+                let body = json!([{"camera": "cam4", "way": "jpeg-xs", "signal": "ok",
+                    "received": 9, "damaged": 0, "lost": lost, "leftOut": left_out,
+                    "hasSignal": signal}])
+                .to_string();
+                let r = read(&body, "", "strih-b", &vswitcher("on"), &["cam4"], 0).unwrap();
+                let now = Counters::of(&r.run_id, &r.connections[0]);
+                let now = now.in_run(before.as_ref(), Some(1), 10_000 + s);
+                let b = before.as_ref();
+                added.push((delta(b, &now).0, delta_pictures(b, &now).1.unwrap()));
+                before = Some(now);
+            }
+            added.split_off(1)
         };
-        // Lost on the way, and never arrived.
-        let added =
-            |a: &Counters, z: &Counters| (delta(Some(a), z).0, delta_pictures(Some(a), z).1);
-        let (dark, lit) = (json!(false), json!(true));
-        // PP, 30.12.2026, 17:43 CET: cam4 was switched on (#452).
+        let (dark, lit) = (|| json!(false), || json!(true));
+        // PP, 30.12.2026, 17:43 CET: cam4 was switched on (#452). With a
+        // signal they count, as never arrived and not as lost; what is lost
+        // on the way counts in the dark too.
         let on = [
-            at(0, 0, dark.clone()),
-            at(3, 3, dark.clone()),
-            at(4, 4, lit.clone()),
-            at(4, 4, lit.clone()),
+            (0, 0, 0, dark()),
+            (100, 3, 3, dark()),
+            (110, 5, 3, dark()),
+            (120, 6, 4, lit()),
+            (130, 6, 4, lit()),
+            (300, 11, 7, lit()),
         ];
-        for w in on.windows(2) {
-            assert_eq!(added(&w[0], &w[1]), (0, Some(0)));
-        }
+        assert_eq!(added(&on), [(0, 0), (2, 0), (0, 0), (0, 0), (2, 3)]);
         // 16:36: the box of a camera that is off was started anew, and did
         // not say for a moment whether it has a signal.
-        let anew = added(&at(0, 0, Value::Null), &at(7, 7, dark.clone()));
-        assert_eq!(anew, (0, Some(0)));
-        // With a signal they count, as never arrived and not as lost.
-        assert_eq!(added(&on[3], &at(9, 7, lit)), (2, Some(3)));
-        // What is lost on the way counts in the dark too.
-        assert_eq!(added(&on[1], &at(5, 3, dark)), (2, Some(0)));
+        let anew = [
+            (0, 0, 0, dark()),
+            (90, 0, 0, dark()),
+            (100, 0, 0, Value::Null),
+            (110, 7, 7, dark()),
+        ];
+        assert_eq!(added(&anew), [(0, 0), (0, 0), (0, 0)]);
+        // A signal that fails for some seconds, again and again (#454).
+        let flaps = [
+            (0, 0, 0, lit()),
+            (90, 4, 4, dark()),
+            (100, 6, 6, lit()),
+            (190, 9, 9, dark()),
+            (200, 9, 9, lit()),
+        ];
+        assert_eq!(added(&flaps), [(0, 4), (0, 2), (0, 3), (0, 0)]);
     }
 
     #[test]
@@ -505,11 +525,12 @@ mod tests {
         // 17:46:28 CET, its box left out pictures until 17:47:47.
         let reads = [
             (0, 8, false),
-            (10, 10, true),
-            (20, 15, true),
-            (80, 18, true),
-            (90, 18, true),
-            (200, 21, true),
+            (60, 8, false),
+            (70, 10, true),
+            (80, 15, true),
+            (140, 18, true),
+            (150, 18, true),
+            (260, 21, true),
         ];
         let mut before: Option<Counters> = None;
         let mut counted = Vec::new();
@@ -525,7 +546,7 @@ mod tests {
             before = Some(now);
         }
         let none = Some(0);
-        assert_eq!(counted, [none, none, none, none, none, Some(3)]);
+        assert_eq!(counted, [none, none, none, none, none, none, Some(3)]);
     }
 
     /// The answer of vswitcher's docs/API.md.

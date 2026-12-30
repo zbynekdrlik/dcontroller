@@ -896,7 +896,7 @@ fn a_link_and_its_speed_go_together_and_need_the_switches() {
 }
 
 #[test]
-fn an_entry_not_working_is_a_part_of_the_one_it_hangs_on_while_that_is_not_ok() {
+fn an_entry_not_working_is_a_part_of_the_camera_it_hangs_on_while_that_is_off() {
     let (cam, strih) = ("10.0.0.4:8896", "10.0.0.2:8770");
     let control = |of: &str| Entry {
         pointer: Some("/cameras/cam4/control".into()),
@@ -905,33 +905,49 @@ fn an_entry_not_working_is_a_part_of_the_one_it_hangs_on_while_that_is_not_ok() 
         ..on_service(strih, "cam4 shading control")
     };
     let set = [on_service(cam, "cam4"), control(" CAM4 ")];
-    let parts = |services: &[svc::Service]| -> Vec<Option<String>> {
-        let v = api::VideoReport::default();
+    let parts = |services: &[svc::Service], black: Option<bool>| -> Option<String> {
+        let node = |name: &str, host: &str, black| api::VideoNode {
+            name: name.into(),
+            host: Some(host.into()),
+            port: Some(8896),
+            black,
+            ..api::VideoNode::default()
+        };
+        let v = api::VideoReport {
+            nodes: vec![
+                node("cam6", "10.0.0.6", Some(true)),
+                node("cam4", "10.0.0.4", black),
+            ],
+            ..api::VideoReport::default()
+        };
         let all = judge(&set, services, &listed(&[]), &v, &Default::default());
-        assert_eq!(all.len(), 2);
-        all.into_iter().map(|i| i.part_of).collect()
+        assert_eq!((all.len(), &all[0].part_of), (2, &None));
+        all[1].part_of.clone()
     };
-    let black = || answering(cam, Some("bad"), &["the picture is black"], json!({}));
+    let bad = |why: &str| answering(cam, Some("bad"), &[why], json!({}));
+    let well = || answering(cam, Some("ok"), &[], json!({}));
     let shading = |says: &str| {
-        answering(
-            strih,
-            Some("ok"),
-            &[],
-            json!({"cameras": {"cam4": {"control": says}}}),
-        )
+        let cameras = json!({"cameras": {"cam4": {"control": says}}});
+        answering(strih, Some("ok"), &[], cameras)
     };
+    let gone = || shading("no-camera-link");
     // PP, 30.12.2026 (#454): the camera is off, so is its control.
-    let both = parts(&[black(), shading("no-camera-link")]);
-    assert_eq!(both, [None, Some("cam4".to_owned())]);
-    // A camera with a picture: its control gone is a trouble of its own.
-    let lit = parts(&[
-        answering(cam, Some("ok"), &[], json!({})),
-        shading("relay-unreachable"),
-    ]);
-    assert_eq!(lit, [None, None]);
-    assert_eq!(parts(&[black(), shading("ok")]), [None, None]);
+    let its = Some("cam4".to_owned());
+    let black = "the picture is black";
+    assert_eq!(parts(&[bad(black), gone()], Some(true)), its);
+    // Its box is off: nothing answers.
+    assert_eq!(parts(&[gone()], None), its);
+    // A camera with a picture: its control gone is a trouble of its own,
+    // whatever else is wrong with the camera.
+    assert_eq!(parts(&[well(), gone()], Some(false)), None);
+    assert_eq!(
+        parts(&[bad("encoder overloaded"), gone()], Some(false)),
+        None
+    );
+    assert_eq!(parts(&[bad("encoder overloaded"), gone()], None), None);
+    assert_eq!(parts(&[bad(black), shading("ok")], Some(true)), None);
     // The shading service itself is gone: no camera's trouble.
-    assert_eq!(parts(&[black()]), [None, None]);
+    assert_eq!(parts(&[bad(black)], Some(true)), None);
 }
 
 #[test]

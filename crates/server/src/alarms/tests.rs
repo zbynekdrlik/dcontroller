@@ -203,12 +203,14 @@ fn an_event_that_sends_nothing_is_a_production_only_while_the_plan_has_one() {
     assert_eq!(v.answer().production, Some(api::Production::On));
     until(&mut v, (15, 10));
     assert_eq!(v.answer().production, Some(api::Production::On));
+    assert_eq!(v.answer().on_air, Some(false));
     until(&mut v, (15, 12));
     assert_eq!(v.answer().production, Some(api::Production::Off));
     // A stream nobody planned is one, as long as it lasts.
     v.streams = Some("true");
     v.looks(10);
     assert_eq!(v.answer().production, Some(api::Production::On));
+    assert_eq!(v.answer().on_air, Some(true));
     v.streams = Some("false");
     v.looks(70);
     assert_eq!(v.answer().production, Some(api::Production::Off));

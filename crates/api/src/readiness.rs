@@ -46,8 +46,8 @@ pub struct ReadyItem {
     pub why: String,
     /// The read that judged it.
     pub read: ReadyRead,
-    /// The entry it hangs on, by its name, while that one is not ok either:
-    /// that one's trouble is this one's cause (#454).
+    /// The entry it hangs on, by its name, while that one is off or its
+    /// camera gives no picture: that is this one's cause (#454).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part_of: Option<String>,
 }

@@ -165,6 +165,11 @@ impl Stream {
         }
     }
 
+    /// What the newest look knew.
+    pub fn on_air(&self) -> Option<bool> {
+        self.word.map(|(on, _)| on)
+    }
+
     /// What is known of it at `now`: `says` is its service's word, `event`
     /// whether that one's event runs. A "yes" stands to the end of its
     /// event, also when OBS died in it. A "no" is forgotten only while OBS
@@ -187,7 +192,7 @@ impl Stream {
             (None, None, Obs::Untold) if !event => Some((false, now)),
             (None, None, _) => None,
         };
-        self.word.map(|(on, _)| on)
+        self.on_air()
     }
 }
 

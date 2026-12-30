@@ -94,6 +94,9 @@ struct Said {
     production: Option<api::Production>,
     /// How long the production's read has said nothing.
     unread: Option<Duration>,
+    /// Whether the stream is on the air; `None`: not known, or the config
+    /// names nothing that says it.
+    on_air: Option<bool>,
     open: Vec<api::Alarm>,
 }
 
@@ -138,6 +141,7 @@ impl Alarms {
         let said = self.said.read().unwrap_or_else(|e| e.into_inner());
         api::Alarms {
             production: said.production,
+            on_air: said.on_air,
             judged_s: said
                 .looked
                 .map(|t| now.saturating_duration_since(t).as_secs()),
@@ -448,6 +452,7 @@ impl Judge {
             looked: Some(now),
             production,
             unread: watch.unread(up),
+            on_air: (self.cfg.production.on_air.as_ref()).and_then(|_| self.stream.on_air()),
             open,
         };
         drop(said);
