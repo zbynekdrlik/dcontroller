@@ -55,9 +55,22 @@ def test_without_test_on_the_air_there_is_no_marker(streamer, do):  # noqa: F811
     assert do("burn") == (2, "stream-obs: 'pre' is on the air, and only TEST has the marker")
 
 
-def test_a_streamer_that_is_too_old_for_this_test_is_said(streamer, do):  # noqa: F811
-    streamer(**ON_AIR, version="0.8.0", broadcast={"on": False, "state": "off"})
-    assert do("burn") == (2, "stream-obs: streamer 0.8.0 does not say where it sends (`broadcast.to`, from 0.9.0 on)")
+@pytest.mark.parametrize("version", ["0.10.9", "0.9.0", "", None])
+def test_a_streamer_that_is_too_old_for_this_test_is_said(streamer, do, version):  # noqa: F811
+    streamer(**ON_AIR, version=version)
+    code, said = do("burn")
+    assert code == 2 and said.startswith(f"stream-obs: streamer {version} runs, the test needs 0.11.0 or newer")
+
+
+@pytest.mark.parametrize("version", ["0.11.0", "0.12.0-dev.3 (ab12cd3)", "1.0.0"])
+def test_a_streamer_from_0_11_on_is_new_enough(streamer, do, version):  # noqa: F811
+    streamer(**ON_AIR, version=version)
+    assert do("burn")[1]["said"] == "TEST has the marker in each picture"
+
+
+def test_a_streamer_that_does_not_say_where_it_sends_is_not_used(streamer, do):  # noqa: F811
+    streamer(**ON_AIR, broadcast={"on": False, "state": "off"})
+    assert do("burn") == (2, "stream-obs: streamer 0.11.0 does not say where it sends (`broadcast.to`)")
 
 
 # --- the recording -----------------------------------------------------------------------------------------
@@ -331,7 +344,7 @@ def test_a_good_run_passes_and_leaves_streamer_as_it_found_it(ports, tmp_path):
     assert _steps(report) == [(s, True) for s in STEPS]
     assert left(ports) == {} and _on(ports.stand) == ("post", "pre")
     said = [ln for step in report["steps"] for ln in step["lines"]]
-    assert "stream: dsync 1.35.29, streamer 0.9.0" in lines(report, "versions")
+    assert "stream: dsync 1.35.29, streamer 0.11.0" in lines(report, "versions")
     assert f"{NAME}: TEST has the marker in each picture" in lines(report, "set-up")
     assert f"{NAME}: the marker goes with TEST" in lines(report, "clean-up")
     assert not any("OBS" in ln for ln in said), said
@@ -360,7 +373,7 @@ def test_an_event_in_the_cuts_ends_the_test_and_everything_goes_back(ports, tmp_
 def test_a_streamer_that_cannot_do_this_test_ends_it_before_anything_is_recorded(ports, tmp_path):
     del ports.stand.state["broadcast"]["to"]
     rc, report = release(ports, tmp_path)
-    assert rc == 2 and lines(report, "set-up")[0].startswith(f"{NAME}: stream-obs: streamer 0.9.0 does not say where it sends")
+    assert rc == 2 and lines(report, "set-up")[0].startswith(f"{NAME}: stream-obs: streamer 0.11.0 does not say where it sends")
     assert left(ports) == {} and _on(ports.stand) == ("post", "pre")
 
 

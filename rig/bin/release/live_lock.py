@@ -46,9 +46,9 @@ def holder(lock: dict) -> str:
     return f"{lock['name']} is held by {of['who']}: {of['reason']}" + (f", until {_utc(of['until'])}" if of["until"] else "")
 
 
-def in_the_way(answer, names: list) -> str:
-    """Who has one of the locks NAMES, "" when nobody has."""
-    return "; ".join(filter(None, map(holder, named(answer, names))))
+def held(answer, names: list) -> list:
+    """Those of the locks NAMES that somebody has; each one's `holder` can say who."""
+    return [lock for lock in named(answer, names) if holder(lock)]
 
 
 def _not_begun(exc: OSError) -> bool:

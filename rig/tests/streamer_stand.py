@@ -61,7 +61,7 @@ class Refused(Exception):
 class Stand:
     def __init__(self, program: str = "post", preview: str = "pro", state: str = "on", **more):
         self.now_ms = lambda: int(time.time() * 1000)
-        self.state = dict({"api": 1, "version": "0.9.0", "program": program, "preview": preview,
+        self.state = dict({"api": 1, "version": "0.11.0", "program": program, "preview": preview,
                            "transition": {"active": False, "kind": "cut", "durationMs": 0},
                            "sources": [{"id": i, "name": i.upper(), "signal": "ok"} for i in ("pre", "pro", "post", "test")],
                            "broadcast": dict(OFF, to=TO), "recording": dict(OFF, fitsHours=40)}, **more)
@@ -141,7 +141,7 @@ class Stand:
     def _get(self, path: str):
         if path == "/api/status":
             time.sleep(self.slow_s)
-            return {"app": "streamer", "version": "0.9.0", "run_id": "r1", "contract": 2, "state": self.on}
+            return {"app": "streamer", "version": "0.11.0", "run_id": "r1", "contract": 2, "state": self.on}
         if path == "/api/v1/state":
             return self._said()
         if path == "/api/v1/inputs" and self.inputs is not None:

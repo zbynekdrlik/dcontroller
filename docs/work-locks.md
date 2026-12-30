@@ -35,6 +35,8 @@ At SNV: `https://dcontroller.newlevel.media/api/locks`, by that name with no log
 2. Read the lock before each thing done in the set, and at least every 10 s while at work there. `state` is `program`, `holder.who` is you and `holder.until` is the `until` you were given: go on (another run of the same project has another `until`). Anything else: stop, put back what a few seconds allow, and give the lock back.
 3. `POST /api/locks/give` `{"lease": "…"}` as soon as the work is over, also after a failure: `{"given": true}`, or `false` when it was over already. A lock nobody gives back is free when its minutes are over. A hold is not made longer: give it back and take it again. Without its lease a hold cannot be given back and its own project gets `409` too, so keep the lease where a crash does not lose it, or ask for few minutes.
 
+**A release test that waits for your lock tells you so** (#442): a message from `dcontroller` in the peer channel, once per hold, when nothing but the set is in the test's way and your hold has more than 10 minutes left. Bring the work to a safe point, give the lock back and take it again when the test has given it back: it looks every 20 s, so one who gives and takes at once has not let it in. Who cannot stop goes on; the test is asked for again later.
+
 When a person gives the lock back while the program has not, it is the program's again until its minutes are over. A program that gave it back takes it anew.
 
 ## A person
