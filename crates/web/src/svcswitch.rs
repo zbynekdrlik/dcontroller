@@ -46,6 +46,9 @@ pub struct SwitchRow {
     /// The state its button asks for; `None`: no button (it says no state,
     /// `switchable: false`, or it does not answer).
     pub to: Option<&'static str>,
+    /// What it says is wrong with it now, and whether that is `bad` (#449:
+    /// OBS is on, its broadcast comes); `None`: well, or it does not answer.
+    pub problem: Option<(String, bool)>,
 }
 
 /// The service rows of the machine `machine` in `g`, in its rows' order,
@@ -76,6 +79,11 @@ pub fn rows(g: &Graph, services: &[Service], machine: &str) -> Vec<SwitchRow> {
                 ),
                 state,
                 to,
+                problem: s
+                    .problems
+                    .first()
+                    .filter(|_| state != "unreachable" && s.health.as_deref() != Some("ok"))
+                    .map(|p| (p.clone(), s.health.as_deref() == Some("bad"))),
             })
         })
         .collect()
@@ -175,6 +183,10 @@ pub fn Switches(machine: String, all: Memo<Graph>) -> impl IntoView {
                 <span class="strong">{r.name.clone()}</span>
                 <span class=word data-testid="svc-switch-state">{r.state}</span>
                 {switch}
+                {r.problem.map(|(words, bad)| view! {
+                    <span class=if bad { "small bad-w" } else { "small warn-w" }
+                        data-testid="svc-switch-problem">{words}</span>
+                })}
                 <span class="muted small" data-testid="svc-switch-note">{note}</span>
             </div>
         }
@@ -250,6 +262,27 @@ mod tests {
             ]
         );
         assert!(rows(&g, &services, "strih-snv").is_empty());
+        // What is wrong with one now stands beside its state, the newest
+        // read's; not what one that does not answer said last.
+        let mut ill = services.clone();
+        for (i, health) in [(0, "warn"), (1, "bad"), (2, "bad"), (4, "ok")] {
+            ill[i].health = Some(health.into());
+            ill[i].problems = vec![format!("{health} {i}"), "another".into()];
+        }
+        let said: Vec<Option<(String, bool)>> = rows(&g, &ill, "cam7")
+            .into_iter()
+            .map(|r| r.problem)
+            .collect();
+        assert_eq!(
+            said,
+            [
+                None,
+                Some(("bad 1".to_owned(), true)),
+                Some(("warn 0".to_owned(), false)),
+                None,
+                None,
+            ]
+        );
         assert_eq!(button("off"), "Switch off…");
         let q = question("off", "vdisplay 0.1.43", "mediabox-besiedka-snv");
         assert_eq!(q, "Switch off vdisplay 0.1.43 on mediabox-besiedka-snv?");

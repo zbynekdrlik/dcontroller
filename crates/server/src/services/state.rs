@@ -88,7 +88,7 @@ pub fn done_words(went: &str, asked: &str, back: Option<&str>) -> (bool, String)
 /// A switch that runs: what is being switched, and since when.
 #[derive(Debug)]
 pub(super) struct Running {
-    /// The service and the state asked.
+    /// The service with its machine, and the state asked.
     what: (String, String),
     since: Instant,
 }
@@ -115,14 +115,12 @@ impl Services {
     /// never sent later than its page thinks (#449: pressed again after a
     /// reload, or on another phone).
     fn turn(&self, id: &str, asked: &str) -> Result<Turn<'_>, String> {
-        let name = self
-            .slots
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .find(|s| s.service.id == id)
-            .and_then(|s| s.service.app.clone())
-            .unwrap_or_else(|| id.to_owned());
+        let (app, machine) = self.called(id);
+        let name = match (app.as_str(), machine.as_str()) {
+            ("", _) => id.to_owned(),
+            (a, "") => a.to_owned(),
+            (a, m) => format!("{a} on {m}"),
+        };
         let mut running = self.switching.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = &*running {
             return Err(format!(
@@ -137,6 +135,20 @@ impl Services {
             since: Instant::now(),
         });
         Ok(Turn(self))
+    }
+
+    /// The app of `id` and its machine as last read; empty when not known.
+    fn called(&self, id: &str) -> (String, String) {
+        let last = self
+            .slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s.service.id == id)
+            .map(|s| s.service.clone());
+        last.map_or_else(Default::default, |s| {
+            (s.app.clone().unwrap_or_default(), self.machine_of(&s))
+        })
     }
 
     /// Whether a switch runs.
@@ -204,15 +216,14 @@ impl Services {
             Err(runs) => Err(runs.clone()),
         };
         let (out, before, app, machine) = match read {
-            Err(e) => (
-                svc::StateReply {
+            Err(e) => {
+                let (app, machine) = self.called(&id);
+                let out = svc::StateReply {
                     message: format!("not sent: {e}"),
                     ..svc::StateReply::default()
-                },
-                None,
-                String::new(),
-                String::new(),
-            ),
+                };
+                (out, None, app, machine)
+            }
             Ok(now) => {
                 let (app, machine) = (now.name(), self.machine_of(&now));
                 let before = now.state.clone();
@@ -351,16 +362,9 @@ impl Services {
             .ok()
             .filter(|s| s.state.is_some())
             .map_or_else(|| self.status_now(id), Ok);
-        let mut trouble = None;
         let state = match back {
             Ok(s) => {
                 let st = s.state.clone();
-                // On, and not there yet (#449: OBS runs, its broadcast comes).
-                trouble = s
-                    .problems
-                    .first()
-                    .filter(|_| asked == "on" && s.health.as_deref() != Some("ok"))
-                    .cloned();
                 self.keep(id, started, s);
                 st
             }
@@ -369,10 +373,7 @@ impl Services {
                 None
             }
         };
-        let (ok, mut message) = done_words("sent", asked, state.as_deref());
-        if let Some(t) = trouble {
-            message = format!("{message}: {t}");
-        }
+        let (ok, message) = done_words("sent", asked, state.as_deref());
         if ok {
             info!(service = %id, state = %asked, "service: switched and read back");
         } else {

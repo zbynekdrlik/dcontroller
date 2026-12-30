@@ -26,8 +26,6 @@ struct Fake {
     /// The next `PUT` is answered after so long, its state changed then; the
     /// status answers meanwhile.
     slow: Option<Duration>,
-    /// What its status says of its health.
-    ill: Option<String>,
     /// Each `PUT /api/state`: its Authorization header and body.
     puts: Vec<(String, String)>,
 }
@@ -38,10 +36,6 @@ fn status(f: &Fake) -> String {
         "state": f.state});
     if let Some(s) = f.switchable {
         v["switchable"] = s.into();
-    }
-    if let Some(why) = &f.ill {
-        v["health"] = "warn".into();
-        v["problems"] = serde_json::json!([why]);
     }
     v.to_string()
 }
@@ -338,7 +332,6 @@ fn a_second_switch_is_refused_at_once_while_one_runs_and_the_first_one_shows_rig
     {
         let mut f = fake.lock().unwrap();
         f.slow = Some(Duration::from_secs(2));
-        f.ill = Some("the broadcast comes back".into());
     }
     services.read_all();
     std::thread::scope(|t| {
@@ -356,7 +349,7 @@ fn a_second_switch_is_refused_at_once_while_one_runs_and_the_first_one_shows_rig
         assert!(!second.ok && !second.sent);
         assert_eq!(
             second.message,
-            "not sent: capture is being switched on, for 0 s"
+            "not sent: capture on cam7 is being switched on, for 0 s"
         );
         // What the reader does every 2 s: once more after the PUT went out,
         // before its answer.
@@ -371,20 +364,20 @@ fn a_second_switch_is_refused_at_once_while_one_runs_and_the_first_one_shows_rig
         );
         let first = first.join().unwrap();
         assert!(first.ok, "{first:?}");
-        assert_eq!(
-            first.message,
-            "switched on, read back on: the broadcast comes back"
-        );
+        assert_eq!(first.message, "switched on, read back on");
     });
-    assert_eq!(fake.lock().unwrap().puts.len(), 1);
-    let off = services.set_state(&id, &ask("off"), "op", &changes);
-    assert_eq!(off.message, "switched off, read back off");
-    let on = services.set_state(&id, &ask("on"), "op", &changes);
-    assert!(on.ok, "{on:?}");
     let shown = services.snapshot(Instant::now());
     assert_eq!(shown[0].state.as_deref(), Some("on"));
+    assert_eq!(fake.lock().unwrap().puts.len(), 1);
+    // The refused press is told of the service it was for.
+    let log = logged(&dir);
+    let refused: api::ChangeEntry = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert_eq!(refused.rx_label, "capture · cam7");
+    // The next one may go.
+    let off = services.set_state(&id, &ask("off"), "op", &changes);
+    assert_eq!(off.message, "switched off, read back off");
     assert!(!services.switches());
-    assert_eq!(logged(&dir).lines().count(), 4);
+    assert_eq!(logged(&dir).lines().count(), 3);
 }
 
 #[test]
