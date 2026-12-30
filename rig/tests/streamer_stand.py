@@ -1,5 +1,5 @@
 """dcontroller#434 -- a stand-in for streamer on the stream PC: its API's state, commands and what it refuses a tool, as
-its simulator 0.9.0 answers (zbynekdrlik/streamer, docs/API.md), on a loopback port of its own. `during` is called before
+its simulator 0.11.0 answers (zbynekdrlik/streamer, docs/API.md), on a loopback port of its own. `during` is called before
 every command and may change the state: somebody else's hands. BESIDE is the OBS installed there."""
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import threading
 import time
 
 ON = {"broadcast": {"on": True, "state": "live"}, "recording": {"on": True, "state": "writing"}}
+OURS = {k: dict(v, by="dcontroller") for k, v in ON.items()}  # as a grade of ours leaves them
 OFF = {"on": False, "state": "off"}
 TO = "127.0.0.1:1234"  # restreamer beside it
 FILE = "/recordings/2026-12-30 01-21-40.mkv"
@@ -86,10 +87,17 @@ class Stand:
     def busy(self) -> bool:
         return any(self.state[k]["state"] != "off" or self.state[k]["on"] for k in ("broadcast", "recording"))
 
-    def switch(self, name: str, on: bool, by: str) -> None:
-        """An output begins or ends by the hand of BY."""
+    def cut(self, program: str, preview: str) -> None:
+        """A person's cut: what a tool began ends when TEST leaves the air (zbynekdrlik/streamer#21)."""
+        self.state.update(program=program, preview=preview)
+        for name in ("broadcast", "recording"):
+            if program != "test" and self.state[name]["on"] and self.state[name].get("by") == "dcontroller":
+                self.switch(name, False, None)
+
+    def switch(self, name: str, on: bool, by: str | None) -> None:
+        """An output begins or ends by the hand of BY, None = by streamer's own rule."""
         kept = {k: v for k, v in self.state[name].items() if k in ("to", "fitsHours", "finished")}
-        now = dict(kept, on=on, by=by, state=self.starts[name] if on else "off")
+        now = dict(kept, on=on, state=self.starts[name] if on else "off", **({"by": by} if by else {}))
         if on or name == "broadcast":
             now["sinceMs"] = self.now_ms()
         if name == "recording" and now["state"] == "writing":
@@ -116,7 +124,7 @@ class Stand:
         if name in ("broadcast", "recording"):
             if args["on"] == s[name]["on"]:
                 return  # what is so already is not refused
-            if s["program"] != "test":
+            if s["program"] != "test" or not args["on"] and s[name].get("by") != client:
                 raise Refused("people_only")
             self.switch(name, args["on"], client)
             return

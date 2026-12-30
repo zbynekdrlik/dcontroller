@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from streamer_stand import BESIDE, INPUTS, ON, Stand  # noqa: E402
+from streamer_stand import BESIDE, INPUTS, ON, OURS, Stand  # noqa: E402
 from test_rig_check_259 import STREAM, pp  # noqa: E402, F401  (the venue's fixture)
 from test_rig_test_259 import OBS_OUTPUTS, OBS_SCENE, FakePorts, _bundle, _run, rt  # noqa: E402
 
@@ -168,7 +168,7 @@ def test_an_output_is_on_while_it_is_wanted_and_until_it_has_ended(streamer, scr
 
 
 def test_what_a_dead_grade_left_on_is_stopped_under_dcontrollers_name(streamer, scripts):
-    stand = streamer(program="test", preview="post", **ON)
+    stand = streamer(program="test", preview="post", **OURS)
     r = _script(scripts, OBS_OUTPUTS, "--stop")
     found = rt.obs_outputs.parse(r.stdout)
     assert r.returncode == 0 and found["stopped"] == ["Stream", "Record"] and found["after"] == QUIET
@@ -211,7 +211,7 @@ def test_a_streamer_that_does_not_answer_in_time_is_not_no_streamer(streamer, ob
 
 def test_the_clean_up_stops_only_the_program_the_test_drove(streamer, obs, scripts):
     """Somebody went back to OBS during the test and began the event there."""
-    stand = streamer(program="test", preview="post", **ON)
+    stand = streamer(program="test", preview="post", **OURS)
     obs.say("yes", streaming=True, recording=True)
     r = _script(scripts, OBS_OUTPUTS, "--stop", "--of", "streamer")
     assert r.returncode == 0 and rt.obs_outputs.parse(r.stdout)["before"] == BOTH and not stand.busy()
