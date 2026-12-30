@@ -65,21 +65,23 @@ def _ours(now: dict, what: str, kept: dict, ran: float) -> None:
 def _end(program: streamer.Streamer, what: str, kept: dict, ran: float) -> tuple:
     """This test's WHAT ended -> (what streamer said of it right before that, None when it was off by itself; what it says
     then). The command is sent again when its answer was lost: asked for twice, off is off."""
-    until, was = time.monotonic() + ANSWERS_S, None
+    began, was = time.monotonic(), None
     while True:
         try:
             now = program.state()[what]
             if not streamer.is_on(now):
                 return was, now
-            _ours(now, what, kept, ran)
             if was is not None:
                 time.sleep(READ_EVERY_S)
+                if now.get("on") is False:  # it is ending
+                    continue
+            _ours(now, what, kept, ran + time.monotonic() - began)
             was = now
             program.command(what, on=False)
         except rig_http.Refusal as exc:
             raise NotDone(f"streamer refused to end the {what}: {exc.words}") from exc
         except NO_ANSWER:
-            if time.monotonic() >= until:
+            if time.monotonic() - began >= ANSWERS_S:
                 raise
             time.sleep(AGAIN_S)
 

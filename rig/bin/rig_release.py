@@ -27,7 +27,7 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   tones *       two quiet tones under the marker, only while the test records (owner, 23.12.2026)
   cuts          the stream PC free again; both record; every camera is cut to for 60 s, in 2 rounds or
                 more and 300 s at least. An event that goes live, or somebody else's cut, ends it
-  clean-up      always, also after a stop, a lost lease or a dead step: the stream to YouTube, the code, the marker, the recordings and the tones off,
+  clean-up      always, also after a stop, a lost lease or a dead step: the code, the stream to YouTube, the marker, the recordings and the tones off,
                 the sets, the scene, the load, the crew's output, the strih's program and preview as found, the lease. A program that
                 somebody else cut to stays, and is said
   load totals   as the test
@@ -400,7 +400,7 @@ class RigRelease(rt.RigTest):
     def _still_ours(self, step: str) -> None:
         if self._event_live()[0] is True:
             self.need(rt.Step(step, False, [f"{rt.RESTREAMER}: an event went live: the test ends"]), error=True)
-        if self.stream_app == streamer.APP and self.marker:
+        if self.stream_app == streamer.APP:
             self._test_on_air(step)
         if self.sent_since is not None:
             self._alone(step)
@@ -603,15 +603,15 @@ class RigRelease(rt.RigTest):
         its monitors watch, and the program goes back last. Each part is made sure of by itself, so a lost lease does not
         stop them: what somebody else has done meanwhile is told by the recording's file or age and by the program."""
         first, last, vs, cam = [], [], self.strih, self.test_camera
+        if vs is not None and "code" in vs.lit:
+            first.append(("the code for measuring", lambda: self._back(
+                STRIH, lambda: self._lit_off("code"), f"{cuts.WORDS['code']} may still be over the program")))
         if self.sent_since is not None:
             first.append(("the stream to YouTube", lambda: self._back(
                 self.obs_name, self._off_air, "it may still stream to YouTube", 2)))
         if self.session is not None and not self.session.told:
             first.append(("YouTube's broadcast", lambda: self._back(
                 rt.RESTREAMER, self._session_ended, "the broadcast on YouTube may still be open", 2)))
-        if vs is not None and "code" in vs.lit:
-            first.append(("the code for measuring", lambda: self._back(
-                STRIH, lambda: self._lit_off("code"), f"{cuts.WORDS['code']} may still be over the program")))
         if self.marker:
             first.append(("the stream PC's marker", lambda: self._back(
                 self.obs_name, lambda: self._stream("unburn", "--state", self.marker)["said"],

@@ -371,8 +371,8 @@ class ReleasePorts(FakePorts):
 
     def http_json(self, url, timeout, address=None):
         self.at(url)
-        if self.stand is not None and url == f"http://{self.stand.at}/api/v1/state":
-            return self.stand._get("/api/v1/state")
+        if url.startswith(f"http://{os.environ['RIG_STREAMER_AT']}/"):  # a streamer_stand.py, whoever has the stream PC
+            return rt.Ports.http_json(self, url, timeout, address)
         if ":8780/api/v1/" in url:
             assert url.startswith(f"http://{STRIH}:"), url
             return self.vsw.get(url.split("/api/v1/")[1])

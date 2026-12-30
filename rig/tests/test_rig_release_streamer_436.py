@@ -248,6 +248,54 @@ def test_an_end_waits_for_a_streamer_that_is_started_anew(program, tmp_path, mon
     assert said == ("the recording is stopped" if end == "stop" else "the broadcast is ended") and stand.state[output]["on"] is False
 
 
+@pytest.mark.parametrize("begin, end, output", ENDS)
+def test_the_time_an_end_waits_does_not_make_it_somebody_elses(program, tmp_path, monkeypatch, begin, end, output):
+    """The answer to the begin was lost, and then streamer was away for longer than its age may be off."""
+    stand, there = program
+    monkeypatch.setattr(stream_streamer, "AGAIN_S", 0.01)
+    monkeypatch.setattr(outcome, "OURS_S", 0.2)
+    (tmp_path / "state").touch()
+    stand.switch(output, True, "dcontroller")
+    reads, state = [], there.state
+
+    def away():
+        reads.append(1)
+        if len(reads) == 1:
+            time.sleep(0.5)
+            raise ConnectionRefusedError(111, "Connection refused")
+        return state()
+    monkeypatch.setattr(there, "state", away)
+    getattr(stream_streamer, end)(there, tmp_path / "state", 0.0)
+    assert stand.state[output]["on"] is False
+
+
+@pytest.mark.parametrize("begin, end, output", ENDS)
+def test_an_end_that_takes_its_time_is_waited_for(program, tmp_path, monkeypatch, begin, end, output):
+    stand, there = program
+    getattr(stream_streamer, begin)(there, tmp_path / "state")
+    state, reads = there.state, []
+
+    def ending():
+        now = state()
+        if now[output]["on"] is False and len(reads) < 3:
+            reads.append(1)
+            now[output] = dict(now[output], state=rt.streamer.RUNS[output])
+        return now
+    monkeypatch.setattr(there, "state", ending)
+    said, _ = getattr(stream_streamer, end)(there, tmp_path / "state", 0.5)
+    assert said == ("the recording is stopped" if end == "stop" else "the broadcast is ended") and len(reads) == 3
+    assert [a for a in stand.asked if a[1] == {"on": False}] == [(output, {"on": False})]
+
+
+def test_a_recording_that_somebody_ends_at_once_is_not_done(program, tmp_path, monkeypatch):
+    stand, there = program
+    command = there.command
+    monkeypatch.setattr(there, "command", lambda *a, **kw: (command(*a, **kw), stand.switch("recording", False, "page")))
+    with pytest.raises(outcome.NotDone, match="^streamer was asked for the recording, and somebody ended it at once$"):
+        stream_streamer.record(there, tmp_path / "state")
+    assert stream_streamer.stop(there, tmp_path / "state", 0.5) == ("streamer did not record any more", None)
+
+
 def test_an_end_does_not_wait_for_ever(program, tmp_path, monkeypatch):
     stand, there = program
     monkeypatch.setattr(stream_streamer, "AGAIN_S", 0.01)
@@ -367,9 +415,12 @@ def test_an_operators_recording_ends_the_test_and_stays(ports, tmp_path):
     assert left(ports) == {"stream PC records": True} and f"{NAME}: streamer was not asked to record" in lines(report, "clean-up")
 
 
-def test_an_obs_is_asked_by_its_name_too(tmp_path, monkeypatch):
+def test_a_streamer_that_is_only_tried_beside_an_obs_is_not_asked(tmp_path, monkeypatch, streamer):  # noqa: F811
+    stand = streamer(program="pre", preview="post")
     ports = ReleasePorts(tmp_path, monkeypatch)
-    assert release(ports, tmp_path)[0] == 0
+    monkeypatch.setattr(rt.rig_links_check, "found_on", lambda host: ("obs", {"streaming": False, "recording": False}))
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and stand.asked == [], report
     asked = [c[1] for c in ports.calls if c[0].startswith("obs-")]
     assert asked and all(cmd[cmd.index("--of") + 1] == "obs" for cmd in asked)
 
