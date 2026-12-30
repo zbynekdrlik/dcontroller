@@ -163,13 +163,18 @@ def _live(booking: dict, now: datetime) -> bool:
             and (until - begins).total_seconds() <= MAX_VALID_S)
 
 
+def _listed(b: dict, now: datetime) -> bool:
+    """A hold that began under it may still go on: past `expires_at` it admits nothing new, but says how long that one may be."""
+    return valid_hold(b.get("max_hold_s")) and _live(b, now - timedelta(seconds=b["max_hold_s"] + 60))
+
+
 def _parts(booking: dict) -> set:
     """The atoms it is for; none said = it is for none."""
     parts = booking.get("resources")
     return {str(p) for p in parts} if isinstance(parts, list) else set()
 
 
-def _covers(booking: dict, atoms) -> bool:
+def covers(booking: dict, atoms) -> bool:
     """ATOMS (None = the whole rig, all there are) lie inside what BOOKING is for."""
     if atoms is None:
         try:
@@ -184,7 +189,7 @@ def _serves(b: dict, repo: str, run_id: str, hold_s: int, now: datetime, atoms) 
     """B serves this hold, now or from its `from` on."""
     return (b.get("repo") == repo and _live(b, now) and valid_hold(b.get("max_hold_s"))
             and b["max_hold_s"] >= hold_s and b.get("run_id") in (None, "", run_id)
-            and b.get("used_by") in (None, "", run_id) and _covers(b, atoms))
+            and b.get("used_by") in (None, "", run_id) and covers(b, atoms))
 
 
 def _pick(bookings: list, repo: str, run_id: str, hold_s: int, now: datetime, atoms):
@@ -217,9 +222,9 @@ def _recent(ask: dict, now: datetime) -> bool:
 
 
 def _prune(data: dict, now: datetime) -> dict:
-    """Drop expired bookings and asks older than ASK_KEEP_S (at most ASK_MAX asks kept, newest)."""
+    """Drop bookings under which no hold can go on any more and asks older than ASK_KEEP_S (at most ASK_MAX asks kept, newest)."""
     asks = [a for a in data["asks"] if _recent(a, now)]
-    return {"bookings": [b for b in data["bookings"] if _live(b, now)], "asks": asks[-ASK_MAX:]}
+    return {"bookings": [b for b in data["bookings"] if _listed(b, now)], "asks": asks[-ASK_MAX:]}
 
 
 def _save(lease_dir: str, data: dict) -> None:
@@ -260,6 +265,21 @@ def record_ask(lease_dir: str, *, repo: str, run_id: str, job: str, kind: str, m
         _save(lease_dir, _prune(data, now))
 
 
+def same_project(a, b) -> bool:
+    """Two repos of one project, with or without the account: mediabox's scripts write `mediabox` (#447). For what is shown,
+    told and granted by hand; a hold is admitted for its whole repo alone."""
+    return str(a or "").rsplit("/", 1)[-1] == str(b or "").rsplit("/", 1)[-1]
+
+
+def serves_hold(b: dict, holder: dict, now: datetime) -> bool:
+    """Booking B is for this running hold of its project: it has begun, the hold began before its expiry, and it is for all its
+    parts and for its run."""
+    run, since, until = holder.get("run_id"), rls.parse_ts(holder.get("acquired_at")), rls.parse_ts(b.get("expires_at"))
+    return (valid_hold(b.get("max_hold_s")) and (_begins(b) or now) <= now and since is not None and until is not None
+            and since < until and b.get("run_id") in (None, "", run)
+            and b.get("used_by") in (None, "", run) and covers(b, holder.get("resources")))
+
+
 def _held(lease_dir: str, now: datetime) -> list:
     """The living holders, as the lease lists them."""
     return [h for h in rls.lease_view(lease_dir, now)["holders"] if not h["stale"]]
@@ -270,7 +290,7 @@ def _holder_of(b: dict, held: list):
     return next((h for h in held if (h["repo"], h["run_id"]) == (b.get("repo"), b.get("used_by"))), None)
 
 
-def _overlaps(b: dict, held: list, repo: str, begins: datetime, ends: datetime, atoms: set) -> bool:
+def _overlaps(b: dict, held: list, repo: str, begins: datetime, ends: datetime, atoms: set, now: datetime) -> bool:
     """B is another repo's plan for one of ATOMS in [BEGINS, ENDS). One in use lasts as long as its run holds the lease."""
     if b.get("repo") == repo or not valid_hold(b.get("max_hold_s")) or not _parts(b) & atoms:
         return False
@@ -278,9 +298,11 @@ def _overlaps(b: dict, held: list, repo: str, begins: datetime, ends: datetime, 
     until = at + timedelta(seconds=b["max_hold_s"])
     if b.get("used_by"):
         holder = _holder_of(b, held)
-        if holder is None:
+        if holder is None or not (holder["resources"] is None or atoms & set(holder["resources"])):
             return False
         until = rls.parse_ts(holder["expected_release_at"]) or until
+    elif not _live(b, now):
+        return False
     return at < ends and begins < until
 
 
@@ -302,7 +324,7 @@ def grant(lease_dir: str, *, repo: str, max_hold_s: int, reason: str, atoms: lis
         raise ValueError("a booking names the parts of the rig it is for")
     now = now or _utcnow()
     held = _held(lease_dir, now)
-    goes_on = next((h for h in held if (h["repo"], h["run_id"]) == (repo, run_id)), None) if run_id and begins is None else None
+    goes_on = next((h for h in held if same_project(h["repo"], repo) and h["run_id"] == run_id), None) if run_id and begins is None else None
     if goes_on is not None:
         begins = rls.parse_ts(goes_on["acquired_at"])
     elif begins is not None and (now - begins).total_seconds() > TYPED_S:
@@ -318,14 +340,14 @@ def grant(lease_dir: str, *, repo: str, max_hold_s: int, reason: str, atoms: lis
     with rsc.locked(path):
         data = _prune(_load(lease_dir), now)
         ends = begins + timedelta(seconds=max_hold_s)
-        if taken := next((b for b in data["bookings"] if _overlaps(b, held, repo, begins, ends, set(atoms))), None):
+        if taken := next((b for b in data["bookings"] if _overlaps(b, held, repo, begins, ends, set(atoms), now)), None):
             raise ValueError(f"{taken['repo']} has it from {taken['from']} for {taken['max_hold_s'] // 60} min "
                              f"(booking {taken.get('id')}: {taken.get('reason')})")
         data["bookings"].append(booking)
         data["asks"] = [a for a in data["asks"]
                         if not (a.get("repo") == repo and (run_id is None or a.get("run_id") == run_id)
                                 and isinstance(a.get("max_hold_s"), int) and a["max_hold_s"] <= max_hold_s
-                                and _covers(booking, a.get("resources")))]
+                                and covers(booking, a.get("resources")))]
         _save(lease_dir, data)
     return booking
 
@@ -342,7 +364,7 @@ def revoke(lease_dir: str, booking_id: str, now: datetime | None = None) -> bool
 
 
 def view(lease_dir: str, now: datetime | None = None) -> dict:
-    """{bookings: the live ones, asks: the recent ones} for GET /rig-lease.json. Never raises on a
+    """{bookings: those under which somebody may hold the rig, asks: the recent ones} for GET /rig-lease.json. Never raises on a
     broken file (read as empty, one stderr line)."""
     return _prune(_load(lease_dir), now or _utcnow())
 
@@ -353,12 +375,12 @@ def plan(lease_dir: str, atoms, holders: list, now: datetime | None = None) -> l
     now, out = now or _utcnow(), []
     for b in view(lease_dir, now)["bookings"]:
         parts = _parts(b) & set(atoms)
-        if not parts or b.get("used_by") or not valid_hold(b.get("max_hold_s")):
+        if not parts or b.get("used_by") or not _live(b, now):
             continue
         begins = _begins(b)
         until = begins + timedelta(seconds=b["max_hold_s"])
         # who takes the lease through lib/rig-lease.sh binds no booking
-        there = any(h["repo"] == b.get("repo") and b.get("run_id") in (None, "", h["run_id"])
+        there = any(same_project(h["repo"], b.get("repo")) and b.get("run_id") in (None, "", h["run_id"])
                     and (h["resources"] is None or parts & set(h["resources"])) for h in holders)
         if until <= now or (begins <= now and there):
             continue
