@@ -39,9 +39,10 @@ pub fn at_rest(g: &mut Graph, v: &VideoReport, services: &[Service], due: bool) 
     }
 }
 
-fn rests(g: &mut Graph, s: &Service, word: &str) {
+fn rests(g: &mut Graph, s: &Service, word: &'static str) {
     if let Some(i) = map::service_node_of(g, &s.id) {
         g.nodes[i].health = Some(State::Unknown);
+        g.nodes[i].rests = Some(word);
         g.nodes[i].lines[1] = word.to_owned();
     }
 }
@@ -177,7 +178,8 @@ mod tests {
             crate::services::with_services(&mut g, &all, &Devices::default(), None);
             at_rest(&mut g, &VideoReport::default(), &all, due);
             let i = map::service_node_of(&g, "10.0.0.50:8795").unwrap();
-            (g.nodes[i].health, g.nodes[i].lines[1] == DESK_OFF)
+            let (said, _) = map::machines::rows::row_word(&g, i);
+            (g.nodes[i].health, said == DESK_OFF)
         };
         assert_eq!(word(bridge(&[DRIVER]), false), (Some(State::Unknown), true));
         assert_eq!(word(bridge(&[DRIVER]), true), (Some(State::Bad), false));

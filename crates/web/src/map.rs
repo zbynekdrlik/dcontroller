@@ -314,6 +314,9 @@ pub struct Node {
     /// `Service::gone`): grey as an absent Dante device, no trouble; what
     /// the event needs is the event set's (`ready`).
     pub gone: bool,
+    /// The word of a rig service whose only trouble is a hall at rest
+    /// (`camera off`, `desk off`, #454): grey, in the place of "unknown".
+    pub rests: Option<&'static str>,
     /// An absent device heard on another network the box listens on (#188):
     /// plugged in wrong, so its box is drawn whoever placed it.
     pub elsewhere: bool,
@@ -434,6 +437,7 @@ impl Node {
             off: false,
             unreachable: false,
             gone: false,
+            rests: None,
             elsewhere: false,
             silent: false,
             went_by: None,

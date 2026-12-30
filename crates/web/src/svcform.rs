@@ -298,7 +298,10 @@ fn walk(
         } else {
             label.to_owned()
         },
+        // A map's plain value by its key too: the schema gives every item
+        // the one title (dsg's gains by device, #456).
         title: text(node, "title")
+            .filter(|_| item.is_none_or(|i| i.path != path))
             .or_else(|| (!own.is_empty()).then(|| own.to_owned()))
             .unwrap_or_else(|| "(all)".to_owned()),
         hint: text(node, "description").unwrap_or_default(),
