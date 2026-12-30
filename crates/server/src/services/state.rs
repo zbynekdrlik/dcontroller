@@ -359,7 +359,7 @@ impl Services {
                 trouble = s
                     .problems
                     .first()
-                    .filter(|_| s.health.as_deref() != Some("ok"))
+                    .filter(|_| asked == "on" && s.health.as_deref() != Some("ok"))
                     .cloned();
                 self.keep(id, started, s);
                 st

@@ -333,7 +333,8 @@ fn a_second_switch_is_refused_at_once_while_one_runs_and_the_first_one_shows_rig
     let (id, fake) = serve("off");
     let dir = tempfile::tempdir().unwrap();
     let changes = crate::change::Changes::new(dir.path().join("c.jsonl"));
-    let services = Services::new(std::slice::from_ref(&id));
+    let services = Services::new(std::slice::from_ref(&id))
+        .with_tokens(&[(id.clone(), token_file(&dir, 0o640))]);
     {
         let mut f = fake.lock().unwrap();
         f.slow = Some(Duration::from_secs(2));
@@ -376,10 +377,14 @@ fn a_second_switch_is_refused_at_once_while_one_runs_and_the_first_one_shows_rig
         );
     });
     assert_eq!(fake.lock().unwrap().puts.len(), 1);
+    let off = services.set_state(&id, &ask("off"), "op", &changes);
+    assert_eq!(off.message, "switched off, read back off");
+    let on = services.set_state(&id, &ask("on"), "op", &changes);
+    assert!(on.ok, "{on:?}");
     let shown = services.snapshot(Instant::now());
     assert_eq!(shown[0].state.as_deref(), Some("on"));
     assert!(!services.switches());
-    assert_eq!(logged(&dir).lines().count(), 2);
+    assert_eq!(logged(&dir).lines().count(), 4);
 }
 
 #[test]

@@ -134,12 +134,13 @@ test("a service that names its machine stands in it; it is switched off and on i
     await expect(sw).toHaveAttribute("data-state", "off");
 
     // Switched on again: a program that takes 12 s to start (#449). The
-    // page says that it switches, and nothing can be switched meanwhile.
+    // page says that it switches, and nothing can be switched meanwhile;
+    // what it is on with a trouble (its picture is not there yet) is said.
     expect((await fake("/_test/slow?ms=12000")).ok()).toBe(true);
     await sw.getByTestId("svc-switch").click();
     await expect(sw.getByTestId("svc-switch-note")).toHaveText("switching on…");
     await expect(sw.getByTestId("svc-switch")).toBeDisabled();
-    await expect(sw.getByTestId("svc-switch-note")).toHaveText("switched on, read back on", { timeout: 20_000 });
+    await expect(sw.getByTestId("svc-switch-note")).toHaveText("switched on, read back on: NDI source not found: CAM 1", { timeout: 20_000 });
     await expect(sw).toHaveAttribute("data-state", "on", { timeout: 2_000 });
     await expect(row(SERVICE.at)).not.toHaveClass(/\boff\b/, { timeout: 30_000 });
 
