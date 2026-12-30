@@ -6,23 +6,51 @@
 //! in the head's list. During an event, or on a day of one, it stays red.
 //! Pure, so it is tested on the host.
 
-use mcontrol_api::VideoReport;
 use mcontrol_api::service::Service;
+use mcontrol_api::{VideoNode, VideoReport};
 
-use crate::map::Graph;
+use crate::map::{self, Graph, State};
 
 /// The camera's word.
 pub const OFF: &str = "camera off";
 
 /// `g` with each camera of `v` that gives a black picture at rest, unless an
 /// event is `due`.
-pub fn at_rest(_g: &mut Graph, _v: &VideoReport, _services: &[Service], _due: bool) {}
+pub fn at_rest(g: &mut Graph, v: &VideoReport, services: &[Service], due: bool) {
+    if due {
+        return;
+    }
+    for camera in v.nodes.iter().filter(|n| n.black == Some(true)) {
+        if let Some(i) = map::video_node_of(g, &camera.name) {
+            g.nodes[i].capture = Some((OFF.to_owned(), State::Unknown));
+        }
+        for s in services.iter().filter(|s| only_black(s, camera)) {
+            if let Some(i) = map::service_node_of(g, &s.id) {
+                g.nodes[i].health = Some(State::Unknown);
+                g.nodes[i].lines[1] = OFF.to_owned();
+            }
+        }
+    }
+}
+
+/// `s` is the capture on `camera`'s box and has no other trouble than the
+/// black picture. Its words are its own: ones that change are a trouble
+/// again, never the other way round.
+fn only_black(s: &Service, camera: &VideoNode) -> bool {
+    s.app.as_deref() == Some("vcapture")
+        && s.error.is_none()
+        && camera
+            .host
+            .as_ref()
+            .is_some_and(|h| s.host.eq_ignore_ascii_case(h))
+        && !s.problems.is_empty()
+        && s.problems.iter().all(|p| p.contains("picture is black"))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::{self, State};
-    use mcontrol_api::{Devices, VideoCapture, VideoConn, VideoNode};
+    use mcontrol_api::{Devices, VideoCapture, VideoConn};
 
     fn camera(name: &str, host: &str, black: Option<bool>) -> VideoNode {
         VideoNode {
@@ -51,10 +79,11 @@ mod tests {
         }
     }
 
+    const BLACK: &str = "the picture is black (luma p99 0)";
+
     /// Poprad, 30.12.2026, 20:06 CET, half an hour after the service: cam1 and
     /// cam4 off, cam7 on.
     fn poprad(due: bool, cam4: &[&str]) -> Graph {
-        const BLACK: &str = "the picture is black (luma p99 0)";
         let v = VideoReport {
             nodes: vec![
                 camera("cam1", "10.0.0.61", Some(true)),
@@ -97,7 +126,6 @@ mod tests {
 
     #[test]
     fn after_the_service_a_camera_that_is_off_is_grey_and_says_so() {
-        const BLACK: &str = "the picture is black (luma p99 0)";
         let g = poprad(false, &[BLACK]);
         let names: Vec<String> = red(&g).into_iter().map(|p| p.0).collect();
         // The one that is on and loses pictures is still said.
@@ -111,7 +139,6 @@ mod tests {
 
     #[test]
     fn during_an_event_it_is_red_and_another_trouble_of_it_always_is() {
-        const BLACK: &str = "the picture is black (luma p99 0)";
         let due = red(&poprad(true, &[BLACK]));
         assert_eq!(due.len(), 5, "{due:?}");
         let g = poprad(false, &[BLACK, "the encoder restarts again and again"]);
