@@ -15,6 +15,7 @@ use mcontrol_api::{
 };
 
 mod alarms;
+mod cameraoff;
 mod carriage;
 mod changelog;
 mod changes;

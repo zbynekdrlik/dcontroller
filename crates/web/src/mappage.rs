@@ -407,6 +407,15 @@ pub fn MapPage() -> impl IntoView {
                     }
                 });
             });
+            // A camera that is off while no event is near (#454).
+            let due = m.ready.with(|r| r.shown().is_none_or(|r| r.due));
+            m.video.with(|v| {
+                m.services.with(|s| {
+                    if let (Some(Ok(v)), Some(Ok(s))) = (v, s) {
+                        crate::cameraoff::at_rest(&mut g, v, s, due);
+                    }
+                });
+            });
             // Each thing the event needs that is off or not doing its job
             // (#294), on its own box or line, before the machines so that
             // a PC's row says it too.
