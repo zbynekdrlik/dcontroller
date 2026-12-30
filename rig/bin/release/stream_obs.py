@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """dcontroller#259 -- the stream PC's OBS in the release test: its marker over the program that comes from the strih, and
 its recording and what it sends to restreamer (rig_release.py runs this as a command of its own, as rig_test.py runs obs_outputs.py).
+Where streamer has the PC (`--of streamer`, or found there) the same six do it in its words: stream_streamer.py (dcontroller#436).
 
     stream_obs.py burn   --venue snv --state FILE    the marker on; FILE keeps what was found, written before the change
     stream_obs.py unburn --venue snv --state FILE    the marker off, also when it was on: only a test that died leaves it there;
@@ -34,6 +35,9 @@ sys.path.insert(0, str(HERE.parent))
 import obs_inputs  # noqa: E402
 import obs_outputs  # noqa: E402
 import rig_links_check  # noqa: E402
+import streamer  # noqa: E402
+from release import stream_streamer  # noqa: E402
+from release.outcome import OURS_S, NotDone, Refused, ours  # noqa: E402
 
 PROGRAM = "JXS PGM src"  # the strih's program on every stream PC, by mediabox's name (rig_links_check grades it by the same)
 FILTER = "DistroAV QR Burn (latency probe)"
@@ -44,15 +48,6 @@ COMES_S = 2 * SENDS_S  # after OBS was asked, no stream comes any more: it gives
 RESTREAMER = ("rtmp://127.0.0.1:", "rtmp://localhost:")
 READ_EVERY_S = 0.5
 CAME = "it came"  # in FILE of `send`: OBS was seen to stream
-OURS_S = 20.0  # how far the recording's own time may be from SECONDS: two starts of this command on a busy machine
-
-
-class Refused(Exception):
-    """Nothing was changed: the reason in plain words."""
-
-
-class NotDone(Exception):
-    """OBS is not as asked for: the reason in plain words."""
 
 
 class Obs:
@@ -120,12 +115,6 @@ def record(obs: Obs, state: Path) -> tuple:
     raise NotDone(f"OBS was asked to record, its file does not grow in {GROWS_S:g} s")
 
 
-def _ours(what: str, status: dict, ran: float) -> None:
-    took = status["outputDuration"] / 1000
-    if abs(took - ran) > OURS_S:
-        raise NotDone(f"OBS {what} for {took:.0f} s, not since this test asked for it {ran:.0f} s ago: left on, check who started it")
-
-
 def send(obs: Obs, state: Path) -> tuple:
     if obs.ask("GetStreamStatus")["outputActive"]:
         raise Refused("OBS streams already")
@@ -154,10 +143,11 @@ def quiet(obs: Obs, state: Path, ran: float, no_event: bool = False) -> tuple:
         if time.monotonic() >= until:  # it cannot be told to stop before it is connected
             return "OBS did not begin to stream", None
         time.sleep(READ_EVERY_S)
-    if came and no_event and (took := now["outputDuration"] / 1000) < ran - OURS_S:
+    took = now["outputDuration"] / 1000
+    if came and no_event and took < ran - OURS_S:
         anew = f", which began anew {took:.0f} s before"
     elif came:
-        _ours("streams", now, ran)
+        ours("OBS streams", took, ran)
     obs.ask("StopStream")
     while obs.ask("GetStreamStatus")["outputActive"]:  # until the deadline
         time.sleep(READ_EVERY_S)
@@ -170,7 +160,7 @@ def stop(obs: Obs, state: Path, ran: float) -> tuple:
     now = obs.ask("GetRecordStatus")
     if not now["outputActive"]:
         return "OBS did not record any more", None
-    _ours("records", now, ran)
+    ours("OBS records", now["outputDuration"] / 1000, ran)
     path = obs.ask("StopRecord").get("outputPath")
     while obs.ask("GetRecordStatus")["outputActive"]:  # until the deadline
         time.sleep(READ_EVERY_S)
@@ -195,29 +185,34 @@ def main(argv=None) -> int:
     p.add_argument("do", choices=tuple(DEADLINE_S))
     p.add_argument("--venue", required=True)
     p.add_argument("--state", type=Path, required=True)
+    p.add_argument("--of", choices=("obs", streamer.APP), help="the stream PC's program (default: the one found there)")
     p.add_argument("--ran", type=float)
     p.add_argument("--no-event", action="store_true")
     a = p.parse_args(argv)
     if a.do in ("stop", "quiet") and a.ran is None:
         p.error(f"{a.do} needs --ran")
-    obs, path, at = None, None, None
+    program, path, at = None, None, None
     try:
         with obs_outputs.limited(DEADLINE_S[a.do]):
-            obs = Obs(rig_links_check.venue(a.venue)["stream"])
-            if a.do == "stop":
-                said, path = stop(obs, a.state, a.ran)
-            elif a.do == "quiet":
-                said, at = quiet(obs, a.state, a.ran, a.no_event)
-            elif a.do in ("record", "send"):
-                said, at = {"record": record, "send": send}[a.do](obs, a.state)
+            host = rig_links_check.venue(a.venue)["stream"]
+            if (a.of or rig_links_check.on_stream(host)) == streamer.APP:
+                program, does = streamer.Streamer(host), stream_streamer
             else:
-                said = {"burn": burn, "unburn": unburn}[a.do](obs, a.state)
+                program, does = Obs(host), sys.modules[__name__]
+            if a.do == "stop":
+                said, path = does.stop(program, a.state, a.ran)
+            elif a.do == "quiet":
+                said, at = does.quiet(program, a.state, a.ran, a.no_event)
+            elif a.do in ("record", "send"):
+                said, at = getattr(does, a.do)(program, a.state)
+            else:
+                said = getattr(does, a.do)(program, a.state)
     except Refused as exc:
         print(f"stream-obs: {exc}", file=sys.stderr)
         return 2
     except (Exception, SystemExit) as exc:  # noqa: BLE001 - venue() and obs_phase2 (no websocket-client) exit
         said = str(exc) if isinstance(exc, NotDone) else f"{type(exc).__name__}: {exc}"
-        if obs is None:
+        if program is None:
             print(f"stream-obs: OBS of venue {a.venue} could not be read: {said}", file=sys.stderr)
             return 2
         print(json.dumps({"said": said, "path": None, "at": None}))

@@ -1,5 +1,5 @@
 """dcontroller#434 -- a stand-in for streamer on the stream PC: its API's state, commands and what it refuses a tool, as
-its simulator 0.3.0 answers (zbynekdrlik/streamer, docs/API.md), on a loopback port of its own. `during` is called before
+its simulator 0.9.0 answers (zbynekdrlik/streamer, docs/API.md), on a loopback port of its own. `during` is called before
 every command and may change the state: somebody else's hands. BESIDE is the OBS installed there."""
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import time
 
 ON = {"broadcast": {"on": True, "state": "live"}, "recording": {"on": True, "state": "writing"}}
 OFF = {"on": False, "state": "off"}
+TO = "127.0.0.1:1234"  # restreamer beside it
+FILE = "/recordings/2026-12-30 01-21-40.mkv"
 INPUTS = {"sinceMs": 1798560000000,
           "picture": {"from": "strih-pp", "way": "jpeg-xs", "signal": "ok", "received": 1000, "damaged": 0, "lost": 0,
                       "repeated": 0, "dropped": 0, "latencyMs": 180, "resendHoldMs": 163, "asked": 0, "recovered": 0,
@@ -57,12 +59,15 @@ class Refused(Exception):
 
 class Stand:
     def __init__(self, program: str = "post", preview: str = "pro", state: str = "on", **more):
-        self.state = dict({"api": 1, "version": "0.3.0", "program": program, "preview": preview,
+        self.now_ms = lambda: int(time.time() * 1000)
+        self.state = dict({"api": 1, "version": "0.9.0", "program": program, "preview": preview,
                            "transition": {"active": False, "kind": "cut", "durationMs": 0},
                            "sources": [{"id": i, "name": i.upper(), "signal": "ok"} for i in ("pre", "pro", "post", "test")],
-                           "broadcast": dict(OFF), "recording": dict(OFF)}, **more)
+                           "broadcast": dict(OFF, to=TO), "recording": dict(OFF, fitsHours=40)}, **more)
+        self.file, self.closing = FILE, 0  # where it records to; so many reads of the state before a file is complete
         self.on = state
         self.inputs, self.grows = copy.deepcopy(INPUTS), {}  # GROWS: what each read of the counts adds {part: {field: n}}
+        self.closed_in = None
         self.starts = {"broadcast": "live", "recording": "writing"}  # what an output is once it was asked for
         self.slow_s = 0  # how long its status takes
         self.status = None  # (code, text) it answers for its status instead
@@ -79,7 +84,28 @@ class Stand:
     def busy(self) -> bool:
         return any(self.state[k]["state"] != "off" or self.state[k]["on"] for k in ("broadcast", "recording"))
 
-    def _command(self, name: str, args: dict) -> None:
+    def switch(self, name: str, on: bool, by: str) -> None:
+        """An output begins or ends by the hand of BY."""
+        kept = {k: v for k, v in self.state[name].items() if k in ("to", "fitsHours", "finished")}
+        now = dict(kept, on=on, by=by, state=self.starts[name] if on else "off")
+        if on or name == "broadcast":
+            now["sinceMs"] = self.now_ms()
+        if name == "recording" and now["state"] == "writing":
+            now["file"] = self.file.rsplit("/", 1)[1]
+        if name == "recording" and not on and "file" in self.state[name]:
+            self.closed_in = self.closing
+        self.state[name] = now
+
+    def _said(self) -> dict:
+        """The state as a read gets it: a file is complete a moment after its recording."""
+        if self.closed_in is not None:
+            if self.closed_in <= 0:
+                self.state["recording"]["finished"], self.closed_in = self.file, None
+            else:
+                self.closed_in -= 1
+        return dict(self.state, atMs=self.now_ms())
+
+    def _command(self, name: str, args: dict, client: str) -> None:
         """Its rules for a tool."""
         s = self.state
         if name in ("broadcast", "recording"):
@@ -87,7 +113,7 @@ class Stand:
                 return  # what is so already is not refused
             if s["program"] != "test":
                 raise Refused("people_only")
-            s[name] = {"on": True, "state": self.starts[name]} if args["on"] else dict(OFF)
+            self.switch(name, args["on"], client)
             return
         source = args["source"]
         if source == "pro" or s["program"] == "pro" or self.busy():
@@ -102,9 +128,9 @@ class Stand:
     def _get(self, path: str):
         if path == "/api/status":
             time.sleep(self.slow_s)
-            return {"app": "streamer", "version": "0.3.0", "run_id": "r1", "contract": 2, "state": self.on}
+            return {"app": "streamer", "version": "0.9.0", "run_id": "r1", "contract": 2, "state": self.on}
         if path == "/api/v1/state":
-            return self.state
+            return self._said()
         if path == "/api/v1/inputs" and self.inputs is not None:
             said = copy.deepcopy(self.inputs)
             for part, fields in self.grows.items():
@@ -142,7 +168,7 @@ class Stand:
                 stand.clients.add(self.headers["x-client"])
                 stand.asked.append((name, args))
                 try:
-                    stand._command(name, args)
+                    stand._command(name, args, self.headers["x-client"])
                 except Refused as exc:
                     self._answer(403, {"ok": False, "error": {"code": str(exc), "message": "this client is a tool"}})
                 else:

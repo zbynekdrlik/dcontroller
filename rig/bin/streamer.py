@@ -35,6 +35,12 @@ def called(app: str | None) -> str:
     return f"the stream PC's {APP if app == APP else 'OBS'}"
 
 
+def is_on(output: dict) -> bool:
+    """An output of its state counts as on while it is wanted, since an outage of the broadcast is no end, and while its
+    state is any but `off`."""
+    return output.get("on") is not False or output.get("state") != "off"
+
+
 def _at(host: str) -> str:
     """Where it is asked. The environment is the tests' own: they never reach a real box."""
     return os.environ.get("RIG_STREAMER_AT") or f"{host}:{PORT}"
@@ -74,11 +80,8 @@ class Streamer:
         return rig_http.post_json(f"{self.api}/{name}", args, ANSWER_S, CLIENT)
 
     def load(self) -> dict:
-        """An output counts as on while it is wanted, since an outage of the broadcast is no end, and while its state is
-        any but `off`."""
         state = self.state()
-        return {key: state[of].get("on") is not False or state[of].get("state") != "off"
-                for key, of in (("streaming", "broadcast"), ("recording", "recording"))}
+        return {key: is_on(state[of]) for key, of in (("streaming", "broadcast"), ("recording", "recording"))}
 
     def runs(self) -> dict:
         """Whether pictures go out now, and into the file."""

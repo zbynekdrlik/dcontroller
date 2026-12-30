@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from streamer_stand import BESIDE, INPUTS, OFF, ON, Stand  # noqa: E402
+from streamer_stand import BESIDE, INPUTS, ON, Stand  # noqa: E402
 from test_rig_check_259 import STREAM, pp  # noqa: E402, F401  (the venue's fixture)
 from test_rig_test_259 import OBS_OUTPUTS, OBS_SCENE, FakePorts, _bundle, _run, rt  # noqa: E402
 
@@ -527,7 +527,7 @@ def test_the_strihs_inputs_are_not_put_back_while_streamer_broadcasts(streamer, 
 
 
 def test_the_stand_in_refuses_what_streamer_refuses_a_tool(streamer):
-    """As the simulator 0.3.0 did it, 29.12.2026: PRO nowhere, no change of the picture under an output that is on, no
+    """As its simulator does it (0.3.0 on 29.12.2026, 0.9.0 on 30.12.2026): PRO nowhere, no change of the picture under an output that is on, no
     output without TEST."""
     stand = streamer(program="test", preview="pre")
     s = rt.streamer.Streamer("stream-pp.remote.lan")
@@ -541,4 +541,4 @@ def test_the_stand_in_refuses_what_streamer_refuses_a_tool(streamer):
     s.command("program", source="pre", kind="cut")
     with pytest.raises(OSError, match="HTTP 403"):
         s.call("StartStream")
-    assert _on(stand) == ("pre", "test") and stand.state["broadcast"] == OFF
+    assert _on(stand) == ("pre", "test") and stand.state["broadcast"]["state"] == "off"

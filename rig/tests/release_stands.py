@@ -1,7 +1,8 @@
 """dcontroller#259 -- the stand-ins of the release test's tests: PP with a test camera (cam4), as its machines answer.
 
 What the runner sends runs for real as far as it goes: the box-side scripts in a bash with this file's systemctl,
-journalctl, date and sleep; stream_obs.py against an OBS whose state is a JSON file; the decode commands with a
+journalctl, date and sleep; stream_obs.py against an OBS whose state is a JSON file, or against a streamer
+(`ReleasePorts.has_streamer`); the decode commands with a
 recording-verdict that answers in the shape of a real run's verdict (release_verdict.json, trimmed); the judge of the
 tones on a real sound of 6 s, whose length alone is told as the recording's (`heard_s`). ssh and scp themselves, vswitcher's
 HTTP and ffmpeg are played here. `at` breaks things: a function called before every step of the clock, every command and
@@ -15,6 +16,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from streamer_stand import BESIDE  # noqa: E402
 from test_program_audio_tones_1659 import track, write_raw  # noqa: E402
 from test_rig_test_259 import STARTED, TOTALS, FakePorts, rt  # noqa: E402
 
@@ -308,11 +310,23 @@ class ReleasePorts(FakePorts):
         venues["pp"].update(test_camera="cam4", release=dict(RELEASE))
         monkeypatch.setattr(rt.store, "load_venues", lambda: venues)
         monkeypatch.setattr(rt.rig_links_check, "_get", self.machine)
-        status = {"app": "streamer", "state": "on", "version": "0.4.0", "run_id": "s"}
-        monkeypatch.setattr(rt.streamer, "on", lambda host: status if self.streamer else None)
-        monkeypatch.setattr(rt.rig_links_check, "found_on", lambda host: ("streamer", {}))
 
     # -- what a test sets
+    def has_streamer(self, stand):
+        """STAND (streamer_stand.py) has the stream PC in its OBS's place, by this file's clock, and no OBS runs there."""
+        self.stand = stand
+        self.obs_pre = self.obs = self.scene = "real"
+        (self.tmp / "mediabox-helpers" / "scripts" / "obs_phase2.py").write_text(BESIDE)
+        self.stream_file = self.stream_file.with_suffix(".mkv")
+        self.stream_file.write_bytes(b"stream" * 1000)
+        stand.file, stand.now_ms = str(self.stream_file), lambda: self.time_ns() // 10**6
+
+    def on_now(self, output):
+        """Whether the stream PC's program records ("recording") or streams ("streaming")."""
+        if self.stand is None:
+            return self.obs_now()[output]
+        return self.stand.state[{"streaming": "broadcast"}.get(output, output)]["on"]
+
     def stream(self, **kw):
         s = json.loads(self.stream_state.read_text()) if self.stream_state.exists() else {}
         self.stream_state.write_text(json.dumps({**s, **kw}))
@@ -340,6 +354,8 @@ class ReleasePorts(FakePorts):
         """The statuses that versions() reads."""
         host, rest = url.removeprefix("http://").split(":", 1)
         port, path = rest.split("/", 1)
+        if self.stand is not None and f"{host}:{port}" == self.stand.at:
+            return self.stand._get(f"/{path}")
         of = {"8893": {"services": [{"id": k, "version": v, "active": "active"} for k, v in self.versions(host).items()]},
               "8896": {"capture_frames": 1, "connections": []},
               "8780": {"api/status": {"app": "vswitcher", "state": "on", "version": "1.7.0", "run_id": "x"}, "api/v1/cameras": [],
@@ -347,11 +363,11 @@ class ReleasePorts(FakePorts):
         return of.get(port, {})
 
     cutter = "vswitcher"
-    streamer = False  # it has the stream PC in its OBS's place
+    stand = None  # the streamer that has the stream PC in its OBS's place
 
     def versions(self, host):
         return {STRIH: {"dsync": "1.35.29", "intercom-hub": "2.0.4", **({} if self.cutter == "vswitcher" else {"obs": "0.5.1"})},
-                STREAM: {"obs": "0.5.1", "dsync": "1.35.29"}}.get(host, {"vcapture": "2.4.0", "dsync": "1.35.29"})
+                STREAM: {"dsync": "1.35.29", **({} if self.stand else {"obs": "0.5.1"})}}.get(host, {"vcapture": "2.4.0", "dsync": "1.35.29"})
 
     def http_json(self, url, timeout, address=None):
         self.at(url)
@@ -405,14 +421,14 @@ class ReleasePorts(FakePorts):
         if str(rr.STREAM_OBS) in cmd:
             do = cmd[cmd.index(str(rr.STREAM_OBS)) + 1]
             self.calls.append((f"obs-{do}", cmd))
-            if do == "stop" and self.recorded_at is not None:
+            if do == "stop" and self.recorded_at is not None:  # an OBS says how long; streamer since when
                 self.stream(duration_ms=(self.clock - self.recorded_at) * 1000)
             if do == "quiet" and self.streamed_at is not None:
                 self.stream(stream_ms=(self.clock - self.streamed_at) * 1000)
             r = rt.Ports.run(self, cmd, env, timeout, abort)
-            if do == "record" and self.obs_now()["recording"]:
+            if do == "record" and self.on_now("recording"):
                 self.recorded_at = self.clock
-            if do == "send" and self.obs_now()["streaming"]:
+            if do == "send" and self.on_now("streaming"):
                 self.streamed_at = self.clock
             if r.rc == 0 and json.loads(r.out)["at"] is not None:  # by this file's clock
                 r = rt.Result(0, json.dumps(dict(json.loads(r.out), at=self.time_ns() / 1e9)), r.err)
@@ -503,7 +519,7 @@ def left(ports):
     s, obs, wrong = ports.vsw.state, ports.obs_now(), {}
     found = {"program": (s["program"], "moderatori"), "preview": (s["preview"], "bible"), "code": (s["measurementCode"], False),
              "crew": (s["ndi"]["crew"]["on"], False), "strih records": (s["recording"]["active"], False),
-             "stream PC records": (obs["recording"], False), "stream PC streams": (obs["streaming"], False), "marker": (obs["burn"], False), "filter": (obs["filter"], True),
+             "stream PC records": (ports.on_now("recording"), False), "stream PC streams": (ports.on_now("streaming"), False), "marker": (obs["burn"], False), "filter": (obs["filter"], True),
              "graphics": ([k for k, c in s["cg"].items() if c["state"] != "off"], []),
              "tones": ((ports.box / "run" / "rig-pilot-tones").exists(), False),
              "sets": ([k for k, v in ports.sets.program.items() if v["lease"] == "l-1"], [])}
