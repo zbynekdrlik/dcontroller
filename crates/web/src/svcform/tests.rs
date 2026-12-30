@@ -704,6 +704,23 @@ fn a_new_items_defaults_take_a_const_and_the_objects_own_default() {
     );
 }
 
+/// dsg's gains by device (#456): a map of plain numbers, whose schema
+/// names every item alike.
+#[test]
+fn a_maps_plain_value_is_titled_by_its_own_key() {
+    let schema = json!({"type": "object", "properties": {"sources": {
+        "type": "object", "title": "From Dante, by device",
+        "additionalProperties": {"type": "number", "title": "Own gain", "unit": "dB",
+            "minimum": -60, "maximum": 12, "default": 0}}}});
+    let config = json!({"sources": {"songplayer-pp": -11.0, "nb-foh": 0.0}});
+    let f = fields(&schema, &config);
+    let titles: Vec<&str> = f.iter().map(|f| f.title.as_str()).collect();
+    assert_eq!(titles, ["songplayer-pp", "nb-foh"]);
+    let one = by(&f, "sources.songplayer-pp");
+    assert_eq!(one.label, "From Dante, by device › songplayer-pp");
+    assert_eq!((one.unit.as_deref(), one.min), (Some("dB"), Some(-60.0)));
+}
+
 #[test]
 fn an_absent_value_is_offered_as_an_empty_choice() {
     let (schema, sources, config) = v2();

@@ -177,7 +177,8 @@ mod tests {
             crate::services::with_services(&mut g, &all, &Devices::default(), None);
             at_rest(&mut g, &VideoReport::default(), &all, due);
             let i = map::service_node_of(&g, "10.0.0.50:8795").unwrap();
-            (g.nodes[i].health, g.nodes[i].lines[1] == DESK_OFF)
+            let (said, _) = map::machines::rows::row_word(&g, i);
+            (g.nodes[i].health, said == DESK_OFF)
         };
         assert_eq!(word(bridge(&[DRIVER]), false), (Some(State::Unknown), true));
         assert_eq!(word(bridge(&[DRIVER]), true), (Some(State::Bad), false));
