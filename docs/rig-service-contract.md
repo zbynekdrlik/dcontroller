@@ -19,6 +19,8 @@ A reader ignores fields it does not know. A writer never changes the meaning of 
    ```
 
    The service judges its own health; dcontroller never guesses it.
+
+   A part of the status that has a `health` of its own (one venue, one display) carries its `problems: [text]` beside it: dcontroller says the first of them when that part is not as the event needs it, and has only the field's path and value where there is none.
 2. `GET /api/config` answers with an `ETag`. `PUT /api/config` takes the whole object with `If-Match`. It answers:
    - 412 when the `If-Match` is stale;
    - 400 `{"error": "<field> ..."}` when it refuses;
