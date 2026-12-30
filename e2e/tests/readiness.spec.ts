@@ -19,7 +19,7 @@ import { EVENT, SERVICE, SWITCHES, VIDEO } from "../env";
 // (`crates/server/src/readiness/tests.rs`), the boxes, rows and lines per
 // kind in `crates/web/src/readiness/tests.rs`.
 
-type Item = { name: string; state: string; why: string; read: { kind: string; target: string } };
+type Item = { name: string; state: string; why: string; read: { kind: string; target: string }; part_of?: string };
 
 // A video line's choice on the Map, as `map::Sel::hash` writes it.
 const videoEdge = (conn: string) =>
@@ -69,12 +69,14 @@ test("the event tile names what is off and why, red; a service switched off join
   // From here the event is due: the server's real answers passed on with
   // that said (a real production says it in `alarms.spec.ts`).
   let forge = false;
+  const hangs: Record<string, string> = {};
   await page.route("**/api/readiness", async (route) => {
     const response = await route.fetch();
     const json = (await response.json()) as { due: boolean; items: Item[] };
     json.due = true;
     for (const i of forge ? json.items : []) {
       if (forged[i.name]) Object.assign(i, { state: forged[i.name][0], why: forged[i.name][1] });
+      if (hangs[i.name]) i.part_of = hangs[i.name];
     }
     await route.fulfill({ response, json });
   });
@@ -117,6 +119,15 @@ test("the event tile names what is off and why, red; a service switched off join
   const state = page.getByTestId("map-state");
   await expect(state).toContainText(words(EVENT.device), { timeout: 30_000 });
   await expect(state).toHaveClass(/\bbad\b/);
+  // The device hangs on the OBS node, which is not read (#454): one trouble,
+  // named once. The hover still lists what hangs on it; its box has none.
+  hangs[EVENT.device] = EVENT.obs;
+  await page.goto("/#map");
+  await expect(tile.locator(".tile-value")).toHaveText(`${EVENT.obs} off · ${EVENT.line} not working · ${EVENT.missing} off`, { timeout: 30_000 });
+  await expect.poll(() => tile.getAttribute("title")).toContain(`${EVENT.device} off: ${forged[EVENT.device][1]}`);
+  await expect(deviceBox).toBeVisible();
+  await expect(deviceBox.getByTestId("map-node-ready")).toHaveCount(0);
+  delete hangs[EVENT.device];
   forge = false;
   // The real states again: no box keeps an entry.
   await page.goto("/#map");
