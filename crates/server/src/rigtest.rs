@@ -226,6 +226,18 @@ pub struct List {
 #[serde(default)]
 pub struct ListLease {
     pub holders: Option<Vec<ListHolder>>,
+    /// Not there from a rig server older than the plan (#445): none.
+    pub next: Vec<ListPlanned>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ListPlanned {
+    pub repo: Option<String>,
+    pub reason: Option<String>,
+    pub from: Option<String>,
+    pub until: Option<String>,
+    pub resources: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -324,6 +336,25 @@ pub fn lease_of(list: &mut List, venue: &str) -> Result<Vec<rt::Holder>, String>
             resources: h.resources,
         })
         .collect())
+}
+
+/// Who comes next on `venue` in `list`, taken out of it, in the rig server's
+/// order (the earliest first).
+pub fn next_of(list: &mut List, venue: &str) -> Vec<rt::Planned> {
+    let next = list
+        .leases
+        .get_mut(venue)
+        .map(|l| std::mem::take(&mut l.next));
+    next.unwrap_or_default()
+        .into_iter()
+        .map(|p| rt::Planned {
+            from: unix_of(p.from.as_deref()),
+            until: unix_of(p.until.as_deref()),
+            repo: p.repo,
+            reason: p.reason,
+            resources: p.resources,
+        })
+        .collect()
 }
 
 /// `venue`'s runs in `list`: those running, and the newest
@@ -511,6 +542,7 @@ impl RigTest {
         self.note_read(&cfg.venue, read.as_ref().err());
         match read {
             Ok(mut list) => {
+                let next = next_of(&mut list, &cfg.venue);
                 let (lease, lease_error) = match lease_of(&mut list, &cfg.venue) {
                     Ok(holders) => (Some(holders), None),
                     Err(why) => (None, Some(why)),
@@ -522,6 +554,7 @@ impl RigTest {
                     runs,
                     lease,
                     lease_error,
+                    next,
                     error: None,
                 }
             }

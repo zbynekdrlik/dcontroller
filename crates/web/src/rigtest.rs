@@ -20,7 +20,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use mcontrol_api::rigtest::{Holder, Kind, Reply, Report, Start, Step, Tests, WrongInput};
+use mcontrol_api::rigtest::{Holder, Kind, Planned, Reply, Report, Start, Step, Tests, WrongInput};
 
 use crate::{changes, pages};
 
@@ -34,7 +34,8 @@ pub const DEFAULT_MINUTES: u32 = 10;
 const START_HOVER: &str = "Starts the venue's rig test on the rig server: it takes the venue's lease, checks that every machine of the event is on, puts the event's load on, turns stream and record on, grades every link for the minutes chosen, puts it all back and gives one report.";
 const CHECK_HOVER: &str = "Reads the venue in about a minute and changes nothing: every machine of the event on, versions, camera inputs, the strih's inputs on their cameras, no test marker, intercoms and shading relays.";
 const MINUTES_HOVER: &str = "How long the links are graded under the event's load.";
-const LEASE_HOVER: &str = "Who holds the venue's machines on the rig server.";
+const LEASE_HOVER: &str = "Who holds the venue's machines on the rig server, and who comes next.";
+const NEXT_HOVER: &str = "Booked by dcontroller";
 const RUNNING_HOVER: &str = "Read again every 10 s; its report comes below when it ends.";
 
 /// The page's state: the newest answer; the box's venue as its newest
@@ -115,6 +116,12 @@ pub fn lease_of(d: &Option<Result<Tests, String>>) -> Lease {
     }
 }
 
+/// Who comes next, of the newest answer alone.
+pub fn next_of(d: &Option<Result<Tests, String>>) -> Vec<Planned> {
+    let now = d.as_ref().and_then(|r| r.as_ref().ok());
+    now.map(|t| t.next.clone()).unwrap_or_default()
+}
+
 /// How a holder stands: `silent` once it no longer beats (one that gave no
 /// end is past its moving time only because its beats stopped), else
 /// `overdue` past the end it declared, else `held`.
@@ -130,13 +137,21 @@ pub fn stands(h: &Holder) -> &'static str {
 
 /// A holder's name: its project, without the account.
 pub fn who(h: &Holder) -> &str {
-    let repo = h.repo.as_deref().filter(|r| !r.is_empty());
+    project(&h.repo)
+}
+
+fn project(repo: &Option<String>) -> &str {
+    let repo = repo.as_deref().filter(|r| !r.is_empty());
     repo.map_or("holder not known", |r| r.rsplit('/').next().unwrap_or(r))
 }
 
 /// Why it holds the venue, as it said; else its job.
 pub fn why(h: &Holder) -> &str {
-    let said = h.reason.as_deref().or(h.job.as_deref());
+    said(&h.reason, &h.job)
+}
+
+fn said<'a>(reason: &'a Option<String>, job: &'a Option<String>) -> &'a str {
+    let said = reason.as_deref().or(job.as_deref());
     said.filter(|w| !w.is_empty()).unwrap_or("no reason said")
 }
 
@@ -420,6 +435,7 @@ fn StartPanel(venue: String) -> impl IntoView {
 fn LeasePanel() -> impl IntoView {
     let c = expect_context::<RtCtl>();
     let lease = Memo::new(move |_| c.data.with(lease_of));
+    let next = Memo::new(move |_| c.data.with(next_of));
     let body = move || match lease.get() {
         Lease::Free => view! { <p class="rt-free">"free"</p> }.into_any(),
         Lease::Held(all) => all.into_iter().map(holder_view).collect_view().into_any(),
@@ -432,7 +448,20 @@ fn LeasePanel() -> impl IntoView {
         <section class="panel" data-testid="rigtest-lease" data-state=move || lease.with(Lease::state)>
             <div class="panel-head"><h2 title=LEASE_HOVER>"Lease"</h2></div>
             {body}
+            {move || next.get().into_iter().map(next_view).collect_view()}
         </section>
+    }
+}
+
+fn next_view(p: Planned) -> impl IntoView {
+    view! {
+        <div class="rt-running" data-testid="rigtest-lease-next" title=NEXT_HOVER>
+            <span class="chip">"next"</span>
+            <span class="strong">{project(&p.repo).to_owned()}</span>
+            <span>{said(&p.reason, &None).to_owned()}</span>
+            <span>{format!("{} – {}", when(p.from), when(p.until))}</span>
+            <span class="muted mono">{p.resources.join(" · ")}</span>
+        </div>
     }
 }
 

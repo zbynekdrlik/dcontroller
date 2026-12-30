@@ -1,5 +1,6 @@
-"""issue 1580 (owner 7.12.2026): camera-box manages the rig -- a declared hold + reason, a per-repo
-ceiling, camera-box-granted bookings, no sliding release, an extend that needs consent.
+"""issue 1580 (owner 7.12.2026): a declared hold + reason, a per-repo ceiling, granted bookings, no sliding
+release, an extend that needs consent. dcontroller#445 (owner 30.12.2026): dcontroller alone grants, and a booking says
+from when and for which part of the rig, so the bookings are the plan.
 
 Owner, 7.12.2026: "restreamer zablokuje rig na 10siatky hodin bez tvojho suhlasu a ty co si nadradeny
 ani nevies preco a ani na ako dlho". restreamer held the rig 65 min that evening with an
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -27,11 +29,24 @@ if str(SCRIPTS) not in sys.path:
 
 import rig_lease_booking as rlb  # noqa: E402
 import rig_lease_queue as rlq  # noqa: E402
+import rig_lease_resources as rlr  # noqa: E402
 import rig_lease_state as rls  # noqa: E402
 import rig_lease_write as rlw  # noqa: E402
 
 RESTREAMER = "zbynekdrlik/restreamer"
 SONGPLAYER = "zbynekdrlik/songplayer"
+ALL = list(rlr.load_table().atoms)
+
+
+OURS = dict(os.environ, RIG_LIVE_ROOT=str(ROOT))   # the CLI allots only for the account the rig tools belong to
+
+
+def _grant(lease, **kw):
+    return rlb.grant(str(lease), **{"atoms": ALL, "valid_for_s": 3600, "now": _now(), **kw})
+
+
+def _admit(lease, repo, run_id, hold_s, now, atoms=ALL):
+    return rlb.admit(str(lease), repo, run_id, hold_s, now, atoms=atoms)
 
 
 def _now():
@@ -57,7 +72,7 @@ def _span_s(h):
 
 # --- the ceiling table ----------------------------------------------------------------------------
 
-def test_the_ceilings_are_camera_box_s_standing_consent_per_repo():
+def test_the_ceilings_are_the_standing_consent_per_repo():
     assert rlb.ceiling_s(RESTREAMER) == 4500  # 75 min, recorded on the ticket 7.12.2026
     assert rlb.ceiling_s(SONGPLAYER) == 1800  # e2e-resolume held 17-18 min on 7.12.2026
     assert rlb.ceiling_s("someone/else") == rlb.DEFAULT_CEILING_S == 900
@@ -65,20 +80,20 @@ def test_the_ceilings_are_camera_box_s_standing_consent_per_repo():
 
 def test_a_hold_inside_the_ceiling_is_admitted_without_a_booking(tmp_path):
     lease = str(tmp_path / "rig-lease")
-    adm = rlb.admit(lease, RESTREAMER, "1", 4500, _now())
+    adm = _admit(lease, RESTREAMER, "1", 4500, _now())
     assert adm.ok and adm.booking is None and adm.ceiling_s == 4500
-    assert not rlb.admit(lease, RESTREAMER, "1", 4501, _now()).ok
+    assert not _admit(lease, RESTREAMER, "1", 4501, _now()).ok
     assert not os.path.exists(rlb.bookings_path(lease)), "a read never creates the bookings file"
 
 
 def test_a_booking_admits_a_longer_hold_for_its_repo_only(tmp_path):
     lease = str(tmp_path / "rig-lease")
     now = _now()
-    rlb.grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="PR 451 release", valid_for_s=3600, now=now)
-    assert rlb.admit(lease, RESTREAMER, "1", 6000, now).ok
-    assert not rlb.admit(lease, RESTREAMER, "1", 6001, now).ok
-    assert not rlb.admit(lease, SONGPLAYER, "1", 6000, now).ok
-    assert not rlb.admit(lease, RESTREAMER, "1", 6000, now + timedelta(seconds=3601)).ok, "expired"
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="PR 451 release", valid_for_s=3600, now=now)
+    assert _admit(lease, RESTREAMER, "1", 6000, now).ok
+    assert not _admit(lease, RESTREAMER, "1", 6001, now).ok
+    assert not _admit(lease, SONGPLAYER, "1", 6000, now).ok
+    assert not _admit(lease, RESTREAMER, "1", 6000, now + timedelta(seconds=3601)).ok, "expired"
     assert not os.path.exists(lease), "the bookings live beside the lease dir, never inside it"
     assert rlb.bookings_path(lease) == str(tmp_path / "rig-lease-bookings.json")
 
@@ -86,19 +101,19 @@ def test_a_booking_admits_a_longer_hold_for_its_repo_only(tmp_path):
 def test_a_booking_bound_to_a_run_admits_only_that_run(tmp_path):
     lease = str(tmp_path / "rig-lease")
     now = _now()
-    rlb.grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="extend run 7", valid_for_s=3600,
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="extend run 7", valid_for_s=3600,
               run_id="7", now=now)
-    assert rlb.admit(lease, RESTREAMER, "7", 6000, now).ok
-    assert not rlb.admit(lease, RESTREAMER, "8", 6000, now).ok
+    assert _admit(lease, RESTREAMER, "7", 6000, now).ok
+    assert not _admit(lease, RESTREAMER, "8", 6000, now).ok
 
 
 def test_a_used_booking_serves_its_own_run_and_nobody_else(tmp_path):
     lease = str(tmp_path / "rig-lease")
     now = _now()
-    rlb.grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="one long run", valid_for_s=3600, now=now)
-    assert rlb.bind(lease, RESTREAMER, "7", 6000, now)
-    assert rlb.admit(lease, RESTREAMER, "7", 5900, now).ok, "its own extends stay admitted"
-    assert not rlb.admit(lease, RESTREAMER, "8", 5000, now).ok, "a booking is used by one run"
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="one long run", valid_for_s=3600, now=now)
+    assert rlb.bind(lease, RESTREAMER, "7", 6000, now, ALL)
+    assert _admit(lease, RESTREAMER, "7", 5900, now).ok, "its own extends stay admitted"
+    assert not _admit(lease, RESTREAMER, "8", 5000, now).ok, "a booking is used by one run"
 
 
 def test_grant_refuses_what_it_cannot_honour(tmp_path):
@@ -108,9 +123,11 @@ def test_grant_refuses_what_it_cannot_honour(tmp_path):
                dict(repo=RESTREAMER, max_hold_s=rlb.MAX_HOLD_S + 1, reason="x", valid_for_s=600),
                dict(repo=RESTREAMER, max_hold_s=600, reason="  ", valid_for_s=600),
                dict(repo=RESTREAMER, max_hold_s=600, reason="x\nsecond line", valid_for_s=600),
-               dict(repo=RESTREAMER, max_hold_s=600, reason="x", valid_for_s=rlb.MAX_VALID_S + 1)):
+               dict(repo=RESTREAMER, max_hold_s=600, reason="x", valid_for_s=rlb.MAX_VALID_S + 1),
+               dict(repo=RESTREAMER, max_hold_s=600, reason="x", atoms=[]),
+               dict(repo=RESTREAMER, max_hold_s=600, reason="x", begins=_now() + timedelta(days=32))):
         try:
-            rlb.grant(lease, now=_now(), **kw)
+            _grant(lease, now=_now(), **kw)
         except ValueError:
             continue
         raise AssertionError(f"grant accepted {kw}")
@@ -121,18 +138,267 @@ def test_the_cli_grants_lists_and_revokes(tmp_path):
     lease = str(tmp_path / "rig-lease")
     cli = [sys.executable, str(SCRIPTS / "rig_lease_booking.py")]
     out = subprocess.run(cli + ["grant", "--lease-dir", lease, "--repo", RESTREAMER, "--max-hold-s", "6000",
-                                "--reason", "PR 451 security release", "--valid-for-s", "7200"],
-                         check=True, capture_output=True, text=True).stdout
+                                "--resources", "stream-snv", "--reason", "PR 451 security release", "--valid-for-s", "7200"],
+                         check=True, capture_output=True, text=True, env=OURS).stdout
     booking = json.loads(out)
     assert booking["repo"] == RESTREAMER and booking["max_hold_s"] == 6000 and booking["id"]
+    assert booking["resources"] == ["stream-snv"] and booking["from"] == booking["granted_at"]
     listed = json.loads(subprocess.run(cli + ["list", "--lease-dir", lease], check=True,
                                        capture_output=True, text=True).stdout)
     assert [b["id"] for b in listed["bookings"]] == [booking["id"]]
-    subprocess.run(cli + ["revoke", "--lease-dir", lease, booking["id"]], check=True, capture_output=True)
-    assert not rlb.admit(lease, RESTREAMER, "1", 6000, _now()).ok
+    subprocess.run(cli + ["revoke", "--lease-dir", lease, booking["id"]], check=True, capture_output=True, env=OURS)
+    assert not _admit(lease, RESTREAMER, "1", 6000, _now()).ok
     bad = subprocess.run(cli + ["grant", "--lease-dir", lease, "--repo", RESTREAMER, "--max-hold-s", "30",
-                                "--reason", "x"], capture_output=True, text=True)
+                                "--resources", "stream-snv", "--reason", "x"], capture_output=True, text=True, env=OURS)
     assert bad.returncode == 2 and "max_hold_s" in bad.stderr
+
+
+def _cli(lease, cmd, *args, env=None):
+    return subprocess.run([sys.executable, str(SCRIPTS / "rig_lease_booking.py"), cmd, "--lease-dir", str(lease), *args],
+                          capture_output=True, text=True, env=env or OURS)
+
+
+def test_only_the_account_the_rig_tools_belong_to_allots_the_rig(tmp_path):
+    """dcontroller#445: until 30.12.2026 mediabox granted, from its own account beside the same file."""
+    lease = tmp_path / "rig-lease"
+    b = _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x")
+    want = ("--repo", RESTREAMER, "--resources", "stream-snv", "--max-hold-s", "6000", "--reason", "x")
+    for foreign in ("/", str(tmp_path / "none")):   # another account's, and nothing installed
+        env = dict(os.environ, RIG_LIVE_ROOT=foreign)
+        for r in (_cli(lease, "grant", *want, env=env), _cli(lease, "revoke", b["id"], env=env)):
+            assert r.returncode == 2 and "dcontroller allots the rig" in r.stderr and r.stdout == ""
+        assert [x["id"] for x in json.loads(_cli(lease, "list", env=env).stdout)["bookings"]] == [b["id"]]
+
+
+def test_the_cli_reads_the_local_time_and_names_an_unknown_part(tmp_path):
+    lease = tmp_path / "rig-lease"
+    day = (datetime.now(ZoneInfo("Europe/Bratislava")) + timedelta(days=2)).strftime("%Y-%m-%d")
+    want = ("--repo", RESTREAMER, "--max-hold-s", "6000", "--reason", "x", "--from", f"{day} 05:00")
+    r = _cli(lease, "grant", *want, "--resources", "stream-snv,strih-snv")
+    begins = rls.parse_ts(json.loads(r.stdout)["from"]).astimezone(ZoneInfo("Europe/Bratislava"))
+    assert begins.strftime("%Y-%m-%d %H:%M") == f"{day} 05:00"
+    bad = _cli(lease, "grant", *want, "--resources", "stream-snv,moon")
+    assert bad.returncode == 2 and "no part of the rig: moon" in bad.stderr
+    bad = _cli(lease, "grant", *want[:-1], "tomorrow", "--resources", "stream-snv")
+    assert bad.returncode == 2 and "refused" in bad.stderr
+
+
+# --- the plan (dcontroller#445) -------------------------------------------------------------------
+
+def test_a_booking_holds_from_its_time_on_and_its_expiry_counts_from_there(tmp_path):
+    now = _now()
+    at = now + timedelta(hours=3)
+    _grant(tmp_path / "l", repo=RESTREAMER, max_hold_s=6000, reason="tonight", begins=at, now=now)
+    assert not _admit(tmp_path / "l", RESTREAMER, "1", 6000, at - timedelta(seconds=1)).ok
+    assert _admit(tmp_path / "l", RESTREAMER, "1", 6000, at).ok
+    assert _admit(tmp_path / "l", RESTREAMER, "1", 6000, at + timedelta(seconds=3599)).ok, "the one before may run late"
+    assert not _admit(tmp_path / "l", RESTREAMER, "1", 6000, at + timedelta(seconds=3600)).ok
+
+
+def test_a_booking_is_for_its_parts_of_the_rig_alone(tmp_path):
+    now = _now()
+    _grant(tmp_path / "l", repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-snv", "strih-snv"], now=now)
+    assert _admit(tmp_path / "l", RESTREAMER, "1", 6000, now, ["stream-snv"]).ok
+    assert not _admit(tmp_path / "l", RESTREAMER, "1", 6000, now, ["stream-snv", "stream-pp"]).ok
+    assert not _admit(tmp_path / "l", RESTREAMER, "1", 6000, now, ALL).ok
+    assert not _admit(tmp_path / "l", RESTREAMER, "1", 6000, now, None).ok, "the whole rig, not said by its parts"
+
+
+@pytest.mark.parametrize("parts, status", [(["stream-snv"], 200), (["stream-pp"], 403), (None, 403)])
+def test_an_acquire_past_the_ceiling_is_let_in_for_the_booked_parts_alone(tmp_path, parts, status):
+    lease = tmp_path / "rig-lease"
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-snv"])
+    reply = rlw.acquire(str(lease), _body(max_hold_s=6000, resources=parts), 5400)
+    assert reply.status == status, reply.payload
+    [b] = rlb.view(str(lease), _now())["bookings"]
+    assert b["used_by"] == ("47863950221" if status == 200 else None)
+    assert status == 200 or reply.payload["ask"] == "dcontroller", "it says whom to ask"
+
+
+def test_an_extend_is_judged_by_the_parts_it_holds(tmp_path):
+    lease = tmp_path / "rig-lease"
+    acq = rlw.acquire(str(lease), _body(max_hold_s=600, resources=["stream-snv"]), 5400).payload
+    longer = {"lease_id": acq["lease_id"], "max_hold_s": 6000, "reason": "longer"}
+    other = _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-pp"])
+    refused = rlw.extend(str(lease), longer)
+    assert refused.status == 403 and refused.payload["ask"] == "dcontroller"
+    assert rlb.revoke(str(lease), other["id"])
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-snv"])
+    assert rlw.extend(str(lease), longer).status == 200
+
+
+def test_two_projects_are_never_planned_on_one_part_at_the_same_time(tmp_path):
+    now = _now()
+    at = now + timedelta(hours=2)
+    lease = tmp_path / "l"
+    first = _grant(lease, repo=RESTREAMER, max_hold_s=3600, reason="the release", atoms=["stream-snv"], begins=at, now=now)
+    ask = dict(repo=SONGPLAYER, max_hold_s=3600, reason="x", now=now)
+    for begins in (at - timedelta(seconds=3599), at, at + timedelta(seconds=3599)):
+        with pytest.raises(ValueError, match=f"{RESTREAMER} has it from .* for 60 min .*{first['id']}: the release"):
+            _grant(lease, atoms=["stream-snv", "stream-pp"], begins=begins, **ask)
+    _grant(lease, atoms=["stream-pp"], begins=at, **ask)
+    _grant(lease, atoms=["stream-snv"], begins=at - timedelta(seconds=3600), **ask)
+    _grant(lease, atoms=["stream-snv"], begins=at + timedelta(seconds=3600), **ask)
+    _grant(lease, repo=RESTREAMER, max_hold_s=3600, reason="its second run", atoms=["stream-snv"], begins=at, now=now)
+    assert len(rlb.view(str(lease), now)["bookings"]) == 5
+
+
+def test_a_booking_without_its_hours_or_its_parts_is_no_consent(tmp_path):
+    """The booking CLI of a release before v1.25.0 stands beside the installed one and asks for neither."""
+    now = _now()
+    lease = tmp_path / "l"
+    whole = {"id": "a", "repo": RESTREAMER, "run_id": None, "max_hold_s": 9000, "reason": "x", "used_by": None,
+             "from": rls.format_ts(now), "resources": ALL, "granted_at": rls.format_ts(now),
+             "expires_at": rls.format_ts(now + timedelta(hours=9))}
+    rlb._save(str(lease), {"bookings": [whole], "asks": []})
+    assert _admit(lease, RESTREAMER, "1", 9000, now).ok
+    for missing in ("from", "resources"):
+        rlb._save(str(lease), {"bookings": [{k: v for k, v in whole.items() if k != missing}], "asks": []})
+        assert not _admit(lease, RESTREAMER, "1", 9000, now, ["stream-pp"]).ok
+        assert rlb.view(str(lease), now)["bookings"] == []
+
+
+def _held_by(repo, run_id="7", parts=None):
+    return {"repo": repo, "run_id": run_id, "resources": parts}
+
+
+def test_the_plan_lists_who_comes_next_on_a_venues_parts(tmp_path):
+    now = _now()
+    lease = tmp_path / "l"
+    snv = ["stream-snv", "strih-snv"]
+    late, soon = now + timedelta(hours=5), now + timedelta(hours=1)
+    _grant(lease, repo=SONGPLAYER, max_hold_s=1800, reason="its test", atoms=["strih-snv"], begins=late, now=now)
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="the release", atoms=["stream-snv", "stream-pp"], begins=soon,
+           valid_for_s=86400, now=now)
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="Poprad alone", atoms=["stream-pp"], begins=late, now=now)
+    release = {"repo": RESTREAMER, "reason": "the release", "from": rls.format_ts(soon), "resources": ["stream-snv"],
+               "until": rls.format_ts(soon + timedelta(seconds=6000))}
+    test = {"repo": SONGPLAYER, "reason": "its test", "from": rls.format_ts(late), "resources": ["strih-snv"],
+            "until": rls.format_ts(late + timedelta(seconds=1800))}
+
+    def plan(at, *holders):
+        return rlb.plan(str(lease), snv, list(holders), at)
+    assert plan(now) == [release, test]
+    assert plan(soon) == [release, test], "its hours have begun, nobody is there yet"
+    # Who takes the lease through lib/rig-lease.sh binds no booking: there is no next of who is there already.
+    for holder in (_held_by(RESTREAMER), _held_by(RESTREAMER, parts=["stream-snv"])):
+        assert plan(soon, holder) == [test]
+    assert plan(soon, _held_by(RESTREAMER, parts=["stream-pp"]), _held_by("o/other")) == [release, test]
+    assert plan(now, _held_by(RESTREAMER)) == [release, test], "a hold before its hours is another one"
+    over = soon + timedelta(seconds=6000)
+    assert [plan(over - timedelta(seconds=1)), plan(over)] == [[release, test], [test]], "its hours are over"
+    assert _admit(lease, RESTREAMER, "7", 6000, over, ["stream-snv"]).ok, "it may still come"
+    assert rlb.bind(str(lease), RESTREAMER, "7", 6000, soon, ["stream-snv"])
+    assert plan(soon) == [test], "in use: it is a holder"
+
+
+def test_a_booking_named_for_a_run_is_next_until_that_run_is_there(tmp_path):
+    now = _now()
+    _grant(tmp_path / "l", repo=RESTREAMER, run_id="7", max_hold_s=6000, reason="x", now=now)
+    assert [len(rlb.plan(str(tmp_path / "l"), ALL, [_held_by(RESTREAMER, run)], now)) for run in ("8", "7")] == [1, 0]
+
+
+def test_a_used_booking_keeps_its_hours_only_while_its_run_holds_the_lease(tmp_path):
+    """Hours a project gave back early go to whoever waits."""
+    lease = tmp_path / "rig-lease"
+    _grant(lease, repo=RESTREAMER, max_hold_s=14400, reason="the release", atoms=["stream-snv"])
+    acq = rlw.acquire(str(lease), _body(max_hold_s=6000, resources=["stream-snv"]), 5400).payload
+    want = dict(repo=SONGPLAYER, max_hold_s=3600, reason="x", atoms=["stream-snv"])
+    with pytest.raises(ValueError, match=f"{RESTREAMER} has it"):
+        _grant(lease, **want)
+    _grant(lease, **want, begins=_now() + timedelta(seconds=6060))   # past the end of that hold, though not of the booking
+    assert rlw.release(str(lease), {"lease_id": acq["lease_id"]}).payload == {"released": True}
+    _grant(lease, **want)
+
+
+def test_a_used_booking_whose_run_no_longer_beats_keeps_nobody_out(tmp_path):
+    lease = tmp_path / "rig-lease"
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="the release", atoms=["stream-snv"])
+    assert rlw.acquire(str(lease), _body(max_hold_s=6000, resources=["stream-snv"]), 5400).status == 200
+    for beat in lease.rglob("*heartbeat"):
+        os.utime(beat, (0, 0))
+    _grant(lease, repo=SONGPLAYER, max_hold_s=3600, reason="x", atoms=["stream-snv"])
+
+
+def test_a_longer_hold_counts_from_the_runs_own_acquire(tmp_path):
+    """`max_hold_s` of an extend is the whole hold, so the next one's hours stay free of it."""
+    lease = tmp_path / "rig-lease"
+    acq = rlw.acquire(str(lease), _body(max_hold_s=4000, resources=["stream-snv"]), 5400).payload
+    holder = next((lease / "holders").glob("*.json"))
+    since = _now() - timedelta(seconds=3000)
+    holder.write_text(json.dumps(dict(json.loads(holder.read_text()), acquired_at=rls.format_ts(since))))
+    _grant(lease, repo=SONGPLAYER, max_hold_s=3600, reason="next", atoms=["stream-snv"], begins=since + timedelta(seconds=6000))
+    want = dict(repo=RESTREAMER, max_hold_s=5400, reason="longer", atoms=["stream-snv"])
+    with pytest.raises(ValueError, match=f"{SONGPLAYER} has it"):
+        _grant(lease, **want)   # a new hold of that length from now on
+    assert _grant(lease, **want, run_id="47863950221")["from"] == rls.format_ts(since)
+    assert rlw.extend(str(lease), {"lease_id": acq["lease_id"], "max_hold_s": 5400, "reason": "longer"}).status == 200
+
+
+def test_hours_in_the_past_are_a_slip_and_a_few_minutes_are_now(tmp_path):
+    now = _now()
+    want = dict(repo=RESTREAMER, max_hold_s=600, reason="x", now=now)
+    with pytest.raises(ValueError, match="begins in the past"):
+        _grant(tmp_path / "l", begins=now - timedelta(seconds=301), **want)
+    assert _grant(tmp_path / "l", begins=now - timedelta(seconds=300), **want)["from"] == rls.format_ts(now)
+
+
+def test_who_comes_before_its_hours_is_told_them_and_asks_for_nothing(tmp_path):
+    lease = tmp_path / "rig-lease"
+    at = _now() + timedelta(minutes=2)
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-snv"], begins=at + timedelta(hours=9))
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-snv"], begins=at)
+    early = rlw.acquire(str(lease), _body(max_hold_s=6000, resources=["stream-snv"]), 5400)
+    assert (early.status, early.payload["error"], early.payload["from"]) == (403, "booking_required", rls.format_ts(at))
+    assert rlb.view(str(lease), _now())["asks"] == []
+    other = rlw.acquire(str(lease), _body(max_hold_s=6000, resources=["stream-snv", "strih-snv"]), 5400)
+    assert (other.payload["from"], other.payload["resources"]) == (None, ["strih-snv", "stream-snv"])
+    [ask] = rlb.view(str(lease), _now())["asks"]
+    assert ask["resources"] == ["strih-snv", "stream-snv"], "the ask names the parts its booking has to have"
+
+
+def test_an_extend_names_the_parts_it_holds_and_before_its_hours_it_asks_for_nothing(tmp_path):
+    lease = tmp_path / "rig-lease"
+    acq = rlw.acquire(str(lease), _body(max_hold_s=600, resources=["stream-snv"]), 5400).payload
+    longer = {"lease_id": acq["lease_id"], "max_hold_s": 6000, "reason": "longer"}
+    at = _now() + timedelta(minutes=5)
+    b = _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-snv"], begins=at)
+    early = rlw.extend(str(lease), longer)
+    assert (early.status, early.payload["from"]) == (403, rls.format_ts(at))
+    assert rlb.view(str(lease), _now())["asks"] == []
+    assert rlb.revoke(str(lease), b["id"])
+    assert rlw.extend(str(lease), longer).payload["resources"] == ["stream-snv"]
+    [ask] = rlb.view(str(lease), _now())["asks"]
+    assert (ask["kind"], ask["resources"]) == ("extend", ["stream-snv"])
+
+
+def test_a_grant_answers_the_asks_for_its_parts_alone(tmp_path):
+    lease = tmp_path / "rig-lease"
+    for run, parts in (("1", ["stream-snv"]), ("2", ["stream-pp"]), ("3", None)):
+        assert rlw.acquire(str(lease), _body(run_id=run, max_hold_s=6000, resources=parts), 5400).status == 403
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-snv"])
+    assert [a["run_id"] for a in rlb.view(str(lease), _now())["asks"]] == ["2", "3"]
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x")
+    assert rlb.view(str(lease), _now())["asks"] == []
+
+
+def test_the_booking_for_the_fewest_parts_serves_first(tmp_path):
+    now = _now()
+    lease = str(tmp_path / "l")
+    _grant(lease, repo=RESTREAMER, max_hold_s=5000, reason="both", atoms=["stream-snv", "strih-snv"], now=now)
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="one", atoms=["stream-snv"], now=now)
+    assert rlb.bind(lease, RESTREAMER, "1", 5000, now, ["stream-snv"])
+    assert _admit(lease, RESTREAMER, "2", 5000, now, ["stream-snv", "strih-snv"]).ok
+
+
+def test_without_the_resource_table_no_booking_covers_the_whole_rig_and_the_ceiling_still_serves(tmp_path, monkeypatch, capsys):
+    lease = tmp_path / "rig-lease"
+    now = _now()
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", now=now)
+    monkeypatch.setenv("RIG_LEASE_RESOURCES_TABLE", str(tmp_path / "none"))
+    assert not _admit(lease, RESTREAMER, "1", 6000, now, None).ok
+    assert "resource table unreadable" in capsys.readouterr().err
+    assert _admit(lease, RESTREAMER, "1", 4500, now, None).ok
 
 
 # --- the acquire ----------------------------------------------------------------------------------
@@ -178,7 +444,7 @@ def test_a_hold_over_the_ceiling_needs_a_booking_and_the_ask_is_recorded(tmp_pat
 
 def test_a_granted_booking_lets_the_long_hold_in_and_binds_to_that_run(tmp_path):
     lease = tmp_path / "rig-lease"
-    rlb.grant(str(lease), repo=RESTREAMER, max_hold_s=6000, reason="PR 451", valid_for_s=3600, now=_now())
+    _grant(str(lease), repo=RESTREAMER, max_hold_s=6000, reason="PR 451", valid_for_s=3600, now=_now())
     reply = rlw.acquire(str(lease), _body(max_hold_s=6000), 5400)
     assert reply.status == 200, reply.payload
     assert 5998 <= _span_s(_holder(lease)) <= 6001
@@ -255,7 +521,7 @@ def test_an_extend_lets_the_heartbeat_continue_under_the_new_hold(tmp_path):
     assert rlw.heartbeat(str(lease), {"lease_id": acq["lease_id"]}).status == 200
 
 
-def test_an_extend_past_the_ceiling_is_an_ask_until_camera_box_grants_it(tmp_path):
+def test_an_extend_past_the_ceiling_is_an_ask_until_it_is_granted(tmp_path):
     lease = tmp_path / "rig-lease"
     acq = rlw.acquire(str(lease), _body(max_hold_s=4000), 5400).payload
     before = (lease / "holder.json").read_text()
@@ -266,7 +532,7 @@ def test_an_extend_past_the_ceiling_is_an_ask_until_camera_box_grants_it(tmp_pat
     assert (lease / "holder.json").read_text() == before
     [ask] = rlb.view(str(lease), _now())["asks"]
     assert ask["kind"] == "extend" and ask["max_hold_s"] == 5400 and ask["reason"] == body["reason"]
-    rlb.grant(str(lease), repo=RESTREAMER, run_id="47863950221", max_hold_s=5400, reason="granted",
+    _grant(str(lease), repo=RESTREAMER, run_id="47863950221", max_hold_s=5400, reason="granted",
               valid_for_s=3600, now=_now())
     granted = rlw.extend(str(lease), body)
     assert granted.status == 200 and granted.payload["extended"] is True
@@ -324,14 +590,14 @@ def test_the_view_names_the_reason_the_declared_hold_and_the_line(tmp_path):
     rlw.acquire(str(lease), _body(), 5400)
     rlw.acquire(str(lease), _body(repo=SONGPLAYER, run_id="99", job="deploy-resolume", max_hold_s=900,
                                   reason="deploy-resolume"), 5400)
-    rlb.grant(str(lease), repo=RESTREAMER, max_hold_s=6000, reason="PR 452", valid_for_s=3600, now=_now())
+    _grant(str(lease), repo=RESTREAMER, max_hold_s=6000, reason="PR 452", valid_for_s=3600, now=_now())
     status, v = _get(lease)
     assert status == 200
     assert v["schema"] == 1 and v["held"] is True and v["holder"]["repo"] == RESTREAMER
     assert v["reason"].startswith("e2e-obs-youtube-test of PR 451") and v["declared_hold_s"] == 3900
     assert v["overdue"] is False
-    assert [(q["position"], q["repo"], q["run_id"], q["reason"], q["max_hold_s"], q["priority"])
-            for q in v["queue"]] == [(1, SONGPLAYER, "99", "deploy-resolume", 900, False)]
+    assert [(q["position"], q["repo"], q["run_id"], q["reason"], q["max_hold_s"])
+            for q in v["queue"]] == [(1, SONGPLAYER, "99", "deploy-resolume", 900)]
     assert [b["max_hold_s"] for b in v["bookings"]] == [6000]
     assert v["asks"] == []
     assert list(v)[:8] == list(rls.V1_KEYS)
@@ -397,7 +663,7 @@ def test_an_extend_is_judged_against_the_declared_hold_and_never_lowers_the_ceil
     acq = _longer_ceiling(lease)
     body = {"lease_id": acq["lease_id"], "max_hold_s": 5000, "reason": "the VOD wait ran long"}
     assert rlw.extend(str(lease), body).status == 403, "past the 4500 s ceiling it needs a booking"
-    rlb.grant(str(lease), repo=RESTREAMER, run_id="47863950221", max_hold_s=5000, reason="ok",
+    _grant(str(lease), repo=RESTREAMER, run_id="47863950221", max_hold_s=5000, reason="ok",
               valid_for_s=3600, now=_now())
     reply = rlw.extend(str(lease), body)
     assert reply.status == 200 and reply.payload["extended"] is True, reply.payload
@@ -408,31 +674,31 @@ def test_an_extend_is_judged_against_the_declared_hold_and_never_lowers_the_ceil
 
 def test_a_bookings_file_anyone_may_write_is_never_consent(tmp_path):
     lease = str(tmp_path / "rig-lease")
-    rlb.grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="PR 451", valid_for_s=3600, now=_now())
-    assert rlb.admit(lease, RESTREAMER, "1", 6000, _now()).ok
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="PR 451", valid_for_s=3600, now=_now())
+    assert _admit(lease, RESTREAMER, "1", 6000, _now()).ok
     os.chmod(rlb.bookings_path(lease), 0o666)
-    assert not rlb.admit(lease, RESTREAMER, "1", 6000, _now()).ok, "a group/world-writable file is refused"
+    assert not _admit(lease, RESTREAMER, "1", 6000, _now()).ok, "a group/world-writable file is refused"
 
 
 def test_a_symlinked_bookings_file_is_never_consent(tmp_path):
     lease = str(tmp_path / "rig-lease")
     elsewhere = tmp_path / "planted.json"
-    rlb.grant(str(tmp_path / "other"), repo=RESTREAMER, max_hold_s=6000, reason="x", valid_for_s=3600, now=_now())
+    _grant(str(tmp_path / "other"), repo=RESTREAMER, max_hold_s=6000, reason="x", valid_for_s=3600, now=_now())
     os.rename(rlb.bookings_path(str(tmp_path / "other")), elsewhere)
     os.symlink(elsewhere, rlb.bookings_path(lease))
-    assert not rlb.admit(lease, RESTREAMER, "1", 6000, _now()).ok
+    assert not _admit(lease, RESTREAMER, "1", 6000, _now()).ok
 
 
 def test_a_booking_longer_lived_than_any_grant_is_not_live(tmp_path):
     lease = str(tmp_path / "rig-lease")
-    rlb.grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", valid_for_s=3600, now=_now())
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", valid_for_s=3600, now=_now())
     path = rlb.bookings_path(lease)
     data = json.loads(open(path).read())
     data["bookings"][0]["expires_at"] = "2099-01-01T00:00:00Z"
     with open(path, "w") as f:
         json.dump(data, f)
     os.chmod(path, 0o600)
-    assert not rlb.admit(lease, RESTREAMER, "1", 6000, _now()).ok
+    assert not _admit(lease, RESTREAMER, "1", 6000, _now()).ok
 
 
 def test_a_refused_booking_leaves_the_line(tmp_path):

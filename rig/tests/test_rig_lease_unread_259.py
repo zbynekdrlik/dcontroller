@@ -205,7 +205,7 @@ def test_the_venues_leases_take_the_same_look_and_say_it_once(srv, tmp_path, cap
     both venues read free."""
     routes = rtr.Routes(report_dir=str(tmp_path / "reports"), token_file=str(tmp_path / "no-token"),
                         lease_dir=str(srv.lock))
-    assert routes.listing()["leases"]["pp"] == {"holders": []}
+    assert routes.listing()["leases"]["pp"] == {"holders": [], "next": []}
     _hold(srv.lock)
     srv.close(srv.parent, 0o400)
     for _ in range(3):

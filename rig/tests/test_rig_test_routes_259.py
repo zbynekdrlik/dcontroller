@@ -20,6 +20,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LEASE = ROOT / "rig" / "lease"
 sys.path.insert(0, str(LEASE))
+import rig_lease_booking as rlb  # noqa: E402
 import rig_test_routes as rtr  # noqa: E402
 import rig_test_store as store  # noqa: E402
 
@@ -442,7 +443,7 @@ def test_the_listing_of_an_empty_or_missing_dir_is_empty(tmp_path):
 
 # --- who holds a venue ------------------------------------------------------------------------------------
 
-FREE = {"pp": {"holders": []}, "snv": {"holders": []}}
+FREE = {"pp": {"holders": [], "next": []}, "snv": {"holders": [], "next": []}}
 PP = ["pp-cams", "strih-pp", "stream-pp", "resolume-pp"]
 SNV = ["snv-cams", "strih-snv", "stream-snv", "imag", "resolume-snv"]
 
@@ -481,6 +482,19 @@ def test_a_holder_of_the_whole_rig_holds_every_venue_whole(tmp_path):
         leases = s.listing()["leases"]
     assert [(v, h["repo"], h["resources"]) for v, e in leases.items() for h in e["holders"]] == [
         ("pp", "o/whole", PP), ("snv", "o/whole", SNV)]
+
+
+def test_each_venue_names_who_comes_next_on_its_parts(tmp_path):
+    """The bookings are the plan of the rig (dcontroller#445); the clock of the test is 18:00."""
+    with Server(tmp_path) as s:
+        rlb.grant(s.lease_dir, repo="o/night", max_hold_s=7200, reason="its release", atoms=["stream-pp", "stream-snv"],
+                  begins=datetime(2026, 12, 19, 22, 0, tzinfo=timezone.utc), now=s.clock[0])
+        leases = s.listing()["leases"]
+        s.clock[0] += timedelta(days=2)
+        assert s.listing()["leases"] == FREE, "a booking that expired is no plan"
+    night = {"repo": "o/night", "reason": "its release", "from": "2026-12-19T22:00:00Z", "until": "2026-12-20T00:00:00Z"}
+    assert leases == {"pp": {"holders": [], "next": [dict(night, resources=["stream-pp"])]},
+                      "snv": {"holders": [], "next": [dict(night, resources=["stream-snv"])]}}
 
 
 def test_a_holder_whose_run_died_is_stale_long_before_its_end(tmp_path):

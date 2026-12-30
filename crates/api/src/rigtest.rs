@@ -91,6 +91,9 @@ pub struct Tests {
     pub lease: Option<Vec<Holder>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_error: Option<String>,
+    /// Who comes next on the venue, the earliest first: the bookings of the
+    /// rig that are not in use yet. Empty too when the lease is not read.
+    pub next: Vec<Planned>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -118,6 +121,20 @@ pub struct Holder {
     /// It no longer beats: anybody may take the lease.
     pub stale: bool,
     /// The venue's resources it holds.
+    pub resources: Vec<String>,
+}
+
+/// A booking of the venue, or of a part of it: from then on it is meant for
+/// that project, which nobody has to wait for when it does not come.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Planned {
+    pub repo: Option<String>,
+    pub reason: Option<String>,
+    /// Unix seconds; `None` when the time did not read.
+    pub from: Option<i64>,
+    pub until: Option<i64>,
+    /// The venue's resources it is for.
     pub resources: Vec<String>,
 }
 

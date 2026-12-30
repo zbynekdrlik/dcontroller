@@ -312,6 +312,8 @@ fn the_lease_is_this_venues_holders_and_what_is_not_said_is_never_free() {
     for not_said in ["later", "nowhere"] {
         assert_eq!(lease_of(&mut list, not_said).unwrap_err(), NO_LEASE);
     }
+    // One that says no plan (before #445) has none.
+    assert_eq!(next_of(&mut list, "free"), []);
     // The rig server installed before it said the leases, and one that could
     // not read them.
     let mut old = list_of(answer(200, r#"{"running": [], "runs": []}"#)).unwrap();
@@ -322,6 +324,32 @@ fn the_lease_is_this_venues_holders_and_what_is_not_said_is_never_free() {
         lease_of(&mut unread, "pp").unwrap_err(),
         "could not read the lease"
     );
+}
+
+#[test]
+fn who_comes_next_is_this_venues_and_a_time_that_does_not_read_is_said_as_none() {
+    let body = r#"{"leases": {
+        "snv": {"holders": [], "next": [{"repo": "o/other", "resources": ["strih-snv"]}]},
+        "pp": {"holders": [], "next": [
+            {"repo": "o/restream", "reason": "its release", "from": "2026-12-18T17:00:00Z",
+             "until": "2026-12-18T17:11:00Z", "resources": ["strih-pp", "stream-pp"]},
+            {"repo": null, "reason": null, "from": "later", "until": null, "resources": []}]}}}"#;
+    let mut list = list_of(answer(200, body)).unwrap();
+    assert_eq!(
+        next_of(&mut list, "pp"),
+        [
+            rt::Planned {
+                repo: Some("o/restream".into()),
+                reason: Some("its release".into()),
+                from: Some(1_797_613_200),
+                until: Some(1_797_613_860),
+                resources: vec!["strih-pp".into(), "stream-pp".into()],
+            },
+            rt::Planned::default(),
+        ]
+    );
+    assert_eq!(next_of(&mut list, "nowhere"), []);
+    assert_eq!(lease_of(&mut list, "pp").unwrap(), [], "the holders stay");
 }
 
 #[test]

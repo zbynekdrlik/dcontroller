@@ -15,7 +15,7 @@ A hold is its repo, run and `acquired_at` (an extend keeps that), so once a sess
 reported again, also when it was extended and is past its time again. What is no longer listed is forgotten.
 
 Who is told (airuleset#1498): of a hold its own project, then dcontroller, the lease's manager, then the owner; of an
-ask camera-box, which grants the bookings, then dcontroller, never the owner.
+ask dcontroller alone, which allots the rig (owner 30.12.2026, #445), never the owner.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ on sys.path)
 import rig_lease_state as rls  # noqa: E402
 
-MANAGER, GRANTER = common.US, "mediabox"
+MANAGER = common.US
 OWNER_AFTER_S = 1800
 
 
@@ -131,18 +131,21 @@ def _hold(h: dict) -> Report:
 
 def _ask(a: dict) -> Report:
     run, kind, hold_s, at = _run(a), a.get("kind"), a.get("max_hold_s"), a.get("at")
-    wants = "extend its hold of the rig to" if kind == "extend" else "hold the rig for"
+    parts = a.get("resources")
+    parts = [str(p) for p in parts] if isinstance(parts, list) else None
+    what = ", ".join(parts) if parts else "the whole rig"
+    wants = f"extend its hold of {what} to" if kind == "extend" else f"hold {what} for"
     window = a.get("window")
     hours = f", only {window.split()[0]}" if isinstance(window, str) and window.strip() else ""
     facts = (f"Rig lease ask: {common.project_of(a) or 'an unknown project'} (run {a.get('run_id') or '?'}) wants to {wants} "
              f"{_minutes(hold_s)} (refused {_local(at)} local time; without a booking it may hold it for "
              f"{_minutes(a.get('ceiling_s'))}{hours}).")
+    own = f" --run-id {a.get('run_id') or '?'}" if kind == "extend" else ""   # it counts from that run's acquire
     # The repository as the ask says it: a booking is compared with that, not with the project's name of today (#427).
-    asks = {GRANTER: f"Please answer it: grant a booking (rig_lease_booking.py grant --repo {a.get('repo') or '?'} on dev1) or "
-                     "refuse it.",
-            MANAGER: f"You get this because it reached no session of {GRANTER}, which grants the bookings: please see that "
-                     "the ask gets an answer."}
-    return Report(f"ask:{run}:{kind}:{hold_s}", f"ask {run} to {kind} {hold_s} s at {at}",
+    asks = {MANAGER: f"You allot the rig: answer that project with its hours (rig_lease_booking.py grant --repo {a.get('repo') or '?'}"
+                     f"{own} --resources {','.join(parts) if parts else 'all'} --max-hold-s {hold_s} on dev1) or say why not "
+                     "now and when."}
+    return Report(f"ask:{run}:{kind}:{hold_s}", f"ask {run} to {kind} {what} {hold_s} s at {at}",
                   _messages(facts, a, asks, "asks"), None)
 
 

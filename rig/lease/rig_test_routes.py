@@ -18,7 +18,7 @@ rig test"):
                       decodes is in the way of another release test alone
        503 {error}    the report dir cannot be used, or the unit could not be started
   GET /rig-test.json  {running: [{id, venue, kind, minutes, started}], runs: [report, ...],
-                       leases: {venue: {holders: [holder, ...]}}}
+                       leases: {venue: {holders: [holder, ...], next: [plan, ...]}}}
        `kind` = "test", "check", "cameras" or "release" (a report without it is a test); `minutes` of all but a test is 0, a check's `pass` says
        nothing about the rig under load.
        `runs` = the last RUNS reports of each kind, newest first, a running test's partial one included; a report whose
@@ -29,7 +29,9 @@ rig test"):
        declared_hold_s, overdue, stale, resources}: text or null; `declared_hold_s` a whole number, null = it gave no
        end (its `expected_release_at` moves on with every beat); `overdue` (past that time) and `stale` (it no longer
        beats, anybody may take the lease) the lease's own words; `resources` the venue's resources it holds (a
-       holder of the whole rig holds them all). When the lease cannot be read,
+       holder of the whole rig holds them all). `next` = who comes next there, the earliest first: the bookings that say
+       their hours and are not in use (rig_lease_booking.plan), {repo, reason, from, until, resources}. When the lease
+       cannot be read,
        `leases_error` (words) stands in place of `leases`: never an empty list, which would read as free.
 
 The token file is `--rig-test-token-file` of the server (default $RIG_TEST_TOKEN_FILE or
@@ -53,6 +55,7 @@ from typing import Callable
 HERE = Path(os.path.realpath(__file__)).parent
 RELEASE = HERE.parent
 sys.path.insert(0, str(RELEASE / "bin"))
+import rig_lease_booking as rlb  # noqa: E402
 import rig_lease_resources as rlr  # noqa: E402
 import rig_lease_state as rls  # noqa: E402
 import rig_lease_write as rlw  # noqa: E402
@@ -250,8 +253,10 @@ class Routes:
         try:
             table = rlr.load_table()
             holders = rls.lease_view(self.lease_dir, self.now(), self.stale_secs, table=table)["holders"]
-            leases = {name: {"holders": _holders_of(rlr.resolve(rlr.split_names(v["lease"]), table), holders)}
-                      for name, v in self.venues().items()}
+            leases = {}
+            for name, v in self.venues().items():
+                atoms = rlr.resolve(rlr.split_names(v["lease"]), table)
+                leases[name] = {"holders": _holders_of(atoms, holders), "next": rlb.plan(self.lease_dir, atoms, holders, self.now())}
         except Exception as exc:  # noqa: BLE001 - a broken lease file must not take the reports with it
             self.read_log("the venues' leases", repr(exc))
             return {"leases_error": "the rig server could not read the lease"}

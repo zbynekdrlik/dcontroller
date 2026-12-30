@@ -20,7 +20,7 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           per-resource `resources` map and the `groups` (scripts/rig-lease-resources.txt).
                           issue 1580: + the holder's `reason`, `declared_hold_s` and `overdue` after
                           `lease_model`, and at the end the line: `queue` (scripts/rig_lease_queue.py),
-                          camera-box's `bookings` and the recent `asks` (scripts/rig_lease_booking.py).
+                          dcontroller's `bookings` and the recent `asks` (scripts/rig_lease_booking.py).
                           dcontroller#259: 503 {"error"} when the lockdir cannot be looked at (its parent
                           missing or closed to this account): an unread lease never reads as free. A scoped
                           read the same; logged once per change.
@@ -51,7 +51,7 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           AUTHENTICATED write routes a holder on another host (restreamer's stream-box
                           runner) uses to TAKE the lease; logic + contract in scripts/rig_lease_write.py,
                           the lock itself stays scripts/lib/rig-lease.sh. issue 1580 adds
-                          /rig-lease/extend (a longer declared hold, granted by camera-box's ceiling or
+                          /rig-lease/extend (a longer declared hold, granted by the repo's ceiling or a
                           booking). Any other POST path -> 404.
   POST /rig-test/start, GET /rig-test.json -> dcontroller#259 step 3: start a venue's rig test (bearer token of
                           --rig-test-token-file) and read the running tests, the last reports and who holds each
@@ -127,7 +127,7 @@ def _resources_scope(raw_path: str):
 
 
 def line_view(lease_dir: str, now: datetime) -> dict:
-    """issue 1580: who waits for the rig and what camera-box granted -- appended to every
+    """issue 1580: who waits for the rig and what dcontroller granted -- appended to every
     /rig-lease.json answer. A broken side file reads as empty (one log line), never a 500."""
     out = {"queue": [], "bookings": [], "asks": []}
     try:

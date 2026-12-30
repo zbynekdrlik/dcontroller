@@ -8,6 +8,7 @@ Web Dante controller, so Dante control does not depend on a Windows PC with Dant
 - Never write "needs the owner's approval/decision" into a ticket without asking it in the same turn (❓) or labelling the ticket `needs-answer` / `needs-owner-action`.
 - PP follows SNV (owner 27.12.2026, #347): a release or a setting that works at SNV goes to PP in the same go, outside PP's events, with no question. A change is finished when it is at both venues.
 - `camera-box` is called `mediabox` since 29.12.2026: repository, account and peer name (#427). Older texts here say camera-box; a message to that name reaches nobody.
+- dcontroller allots the rig (owner 30.12.2026, #445): it books every project's hours, keeps the order of the day and offers free hours to whoever waits; mediabox sets up the PCs and their services. Nobody gets a computer for days. How: `rig/README.md` "Who has the rig, and when".
 - Site specifics (which boxes, nodes and services, their addresses) live in each box's config, never hard-coded in the code.
 - Which number a release raises (owner 24.12.2026, #342): a fix the last, a new function the middle one (the last goes to 0), a big rebuild the first.
 - Bump the version with `tools/bump-version.sh <x.y.z>`: it also removes the older versions' build outputs, which filled dev1's disk (#327). A new integration test is a module of `crates/server/tests/it/main.rs`, never a file directly in `tests/`.
