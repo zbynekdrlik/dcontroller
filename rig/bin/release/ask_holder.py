@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "watch"))
 import rig_watch_common as common  # noqa: E402
 
 WORTH_S = 600  # a hold that ends sooner is over before a message has helped
+STOP_S = 300   # what a holder needs to stop: with less of the wait left it would stop for nothing
 AGAIN_S = 600  # after one that no session took
 
 
@@ -24,7 +25,7 @@ class Holders:
 
     def __init__(self, venue: str, caller: str, send=common.send, clock=time.time):
         self.venue, self.caller, self.send, self.clock = venue, caller, send, clock
-        self.since = clock()
+        self.since = clock()  # when the test was asked for
         self.told: set = set()
         self.tried: dict = {}  # {hold: when no session took the message}
 
@@ -32,13 +33,15 @@ class Holders:
         """The programs that hold the sets HELD, while the test waits LEFT_S seconds more -> the lines for the log. A person
         comes first and is asked by nobody, an event ends by the plan."""
         lines, now = [], self.clock()
-        for lock in held:
+        for lock in held if left_s >= STOP_S else []:
             of = lock["holder"] or {}
-            hold = (lock["id"], of.get("who"), of.get("since"))
-            if (lock["state"] != "program" or hold in self.told or now - self.tried.get(hold, now - AGAIN_S) < AGAIN_S
-                    or of["until"] - now < WORTH_S):
+            who, until = of.get("who"), of.get("until")
+            if lock["state"] != "program" or not isinstance(who, str) or not isinstance(until, int) or until - now < WORTH_S:
                 continue
-            to = common.project_of({"repo": of["who"]})
+            hold = (lock["id"], who, str(of.get("since")))
+            if hold in self.told or now - self.tried.get(hold, now - AGAIN_S) < AGAIN_S:
+                continue
+            to = common.project_of({"repo": who})
             try:
                 why = self.send(to, self.words(lock, now + left_s), over=True)
             except OSError as exc:
@@ -53,9 +56,9 @@ class Holders:
 
     def words(self, lock: dict, end: float) -> str:
         of = lock["holder"]
-        return (f"Automatic report from a program of dcontroller, not from its Claude session: the release test of "
-                f"{self.venue.upper()} for {self.caller} waits since {_at(self.since)} for {lock['name']} (`{lock['id']}`), which you "
-                f"hold until {_at(of['until'])} (\"{common.plain(of['reason'])}\"). Nothing else is in its way.\n"
+        return (f"The release test of {self.venue.upper()} for {self.caller}, asked for at {_at(self.since)}, now waits only for "
+                f"{lock['name']} (`{lock['id']}`), which you hold until {_at(of['until'])} (\"{common.plain(of.get('reason'))}\"). "
+                "Times are local.\n"
                 f"Please bring your work there to a safe point and give the lock back before {_at(end)}: then the wait ends and "
                 "nothing is measured. The test starts by itself within a minute and gives the lock back once its tones are off, as a "
                 "rule after 15 to 40 minutes; take it again then, not at once. If you cannot stop, go on: the test is asked for "
