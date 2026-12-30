@@ -22,17 +22,25 @@ use crate::common::{off, post_as_op, web};
 
 /// What a rig service on loopback answers by path (an external network
 /// service: a test double is allowed). A `PUT` with the right `If-Match`
-/// is what the path answers from then on.
+/// is what the path answers from then on, unless it changes more than
+/// [`LIVE`]: both OBS's service and streamer refuse that while they
+/// broadcast.
 #[derive(Clone, Default)]
-struct Double(Arc<Mutex<HashMap<String, Value>>>);
+struct Double {
+    answers: Arc<Mutex<HashMap<String, Value>>>,
+    /// Who sent each `PUT` (`x-client`).
+    clients: Arc<Mutex<Vec<String>>>,
+}
+
+const LIVE: &str = "program_audio_offset_ms";
 
 impl Double {
     fn set(&self, path: &str, v: Value) {
-        self.0.lock().unwrap().insert(path.to_owned(), v);
+        self.answers.lock().unwrap().insert(path.to_owned(), v);
     }
 
     fn at(&self, path: &str) -> Value {
-        self.0.lock().unwrap()[path].clone()
+        self.answers.lock().unwrap()[path].clone()
     }
 
     fn start(status: Value) -> (String, Self) {
@@ -46,6 +54,7 @@ impl Double {
                 let Ok(mut c) = c else { return };
                 let mut r = BufReader::new(c.try_clone().unwrap());
                 let (mut first, mut tag, mut len) = (String::new(), String::new(), 0);
+                let mut client = String::new();
                 r.read_line(&mut first).unwrap();
                 loop {
                     let mut line = String::new();
@@ -55,6 +64,7 @@ impl Double {
                     let (k, v) = line.split_once(':').unwrap();
                     match k.to_ascii_lowercase().as_str() {
                         "if-match" => tag = v.trim().to_owned(),
+                        "x-client" => client = v.trim().to_owned(),
                         "content-length" => len = v.trim().parse().unwrap(),
                         _ => {}
                     }
@@ -64,16 +74,28 @@ impl Double {
                 let etag = |v: &Value| format!("\"{}\"", v.to_string().len() + 7 * sum(v));
                 let mut body = vec![0; len];
                 r.read_exact(&mut body).unwrap();
-                let mut all = answers.0.lock().unwrap();
+                if method == "PUT" {
+                    answers.clients.lock().unwrap().push(client);
+                }
+                let mut all = answers.answers.lock().unwrap();
                 let (code, v) = match all.get(path).cloned() {
                     None => (404, Value::Null),
                     Some(now) if method == "PUT" && tag != etag(&now) => {
                         (412, json!({"error": "changed meanwhile"}))
                     }
-                    Some(_) if method == "PUT" => {
+                    Some(now) if method == "PUT" => {
                         let v: Value = serde_json::from_slice(&body).unwrap();
-                        all.insert(path.to_owned(), v.clone());
-                        (200, v)
+                        let mut rest = v.clone();
+                        rest[LIVE] = now[LIVE].clone();
+                        if rest == now {
+                            all.insert(path.to_owned(), v.clone());
+                            (200, v)
+                        } else {
+                            (
+                                400,
+                                json!({"error": "OBS streams: its inputs do not change now"}),
+                            )
+                        }
                     }
                     Some(now) => (200, now),
                 };
@@ -95,6 +117,17 @@ fn sum(v: &Value) -> usize {
     v.to_string().bytes().map(usize::from).sum()
 }
 
+/// OBS's schema; `live`: its service takes the offset while it streams (from
+/// 1.3.0 on).
+fn schema(live: bool) -> Value {
+    let mut offset = json!({"title": "Program audio offset", "type": "integer", "unit": "ms",
+        "minimum": -950, "maximum": 20_000});
+    if live {
+        offset["x-live"] = true.into();
+    }
+    json!({"type": "object", "properties": {"program_audio_offset_ms": offset}})
+}
+
 struct Rig {
     shared: Shared,
     lipsync: Double,
@@ -114,6 +147,7 @@ impl Rig {
             "/api/config",
             json!({"version": 1, "inputs": {"JXS PGM src": {"pin_ms": 163}}, "program_audio_offset_ms": 364}),
         );
+        obs.set("/api/schema", schema(true));
         let (measures, lipsync) = Double::start(json!({"app": "lipsync", "health": "ok"}));
         let cfg = Config::parse(&format!(
             "web_dir = \"d\"\n[[services]]\naddress = \"{restreamer}\"\n[[services]]\naddress = \"{obs_id}\"\n\
@@ -138,7 +172,7 @@ impl Rig {
     }
 
     /// The service measured `offset_ms` at `at`; read, and looked at then.
-    async fn measured(&self, at: i64, offset_ms: i64) -> api::Lipsync {
+    async fn measured(&self, at: i64, offset_ms: Option<i64>) -> api::Lipsync {
         self.lipsync.set(
             "/api/status",
             json!({"app": "lipsync", "health": "ok",
@@ -184,10 +218,13 @@ impl Rig {
 async fn a_late_sound_is_offered_its_change_and_the_confirmed_change_is_made_once() {
     let rig = Rig::start().await;
     assert_eq!(rig.get().await, api::Lipsync::default(), "no look yet");
-    let one = rig.measured(1_000, -80).await;
+    // On the air; what counts is read four minutes later.
+    let none = rig.measured(700, None).await;
+    assert_eq!(none.state, api::LipState::Measuring);
+    let one = rig.measured(1_000, Some(-80)).await;
     assert_eq!((one.state, one.late_ms), (api::LipState::Maybe, Some(80)));
     assert_eq!(one.fix, None);
-    let two = rig.measured(1_180, -80).await;
+    let two = rig.measured(1_180, Some(-80)).await;
     assert_eq!(
         (two.state, two.readings, two.at),
         (api::LipState::Off, 2, Some(1_180))
@@ -229,6 +266,9 @@ async fn a_late_sound_is_offered_its_change_and_the_confirmed_change_is_made_onc
     let mut now = config;
     now["program_audio_offset_ms"] = 284.into();
     assert_eq!(rig.obs.at("/api/config"), now, "only this one field");
+    // streamer takes everything of this name while it broadcasts, so only
+    // the button's save has it.
+    assert_eq!(*rig.obs.clients.lock().unwrap(), ["dcontroller-page"]);
     let after = rig.get().await;
     assert_eq!((after.state, after.fix), (api::LipState::Measuring, None));
     let again = rig.fix(&fix).await;
@@ -246,6 +286,63 @@ async fn a_late_sound_is_offered_its_change_and_the_confirmed_change_is_made_onc
     assert_eq!(made["name_before"], "program_audio_offset_ms: 364");
     assert_eq!(made["name_after"], "program_audio_offset_ms: 284");
     assert_eq!(made["ok"], true);
+}
+
+#[tokio::test]
+async fn a_program_that_would_refuse_it_gets_no_button_but_its_reason() {
+    let rig = Rig::start().await;
+    rig.obs.set("/api/schema", schema(false));
+    rig.measured(700, None).await;
+    rig.measured(1_000, Some(-80)).await;
+    let late = rig.measured(1_180, Some(-80)).await;
+    assert_eq!((late.state, late.fix), (api::LipState::Off, None));
+    let why = "obs · stream-pp takes no change while it broadcasts";
+    assert_eq!(late.why_not.as_deref(), Some(why));
+    // Pressed all the same, by a page of before.
+    let fix = api::LipFix {
+        service: rig.obs_id.clone(),
+        program: "obs · stream-pp".into(),
+        before_ms: 364,
+        after_ms: 284,
+        back: false,
+    };
+    assert!(!rig.fix(&fix).await.ok);
+    assert!(
+        rig.obs.clients.lock().unwrap().is_empty(),
+        "nothing was sent"
+    );
+}
+
+#[tokio::test]
+async fn every_other_save_of_a_service_goes_under_the_programs_own_name() {
+    let rig = Rig::start().await;
+    rig.measured(700, None).await;
+    let uri = format!("/api/services/{}/config", rig.obs_id);
+    let dir = web();
+    let res = app(dir.path(), rig.shared.clone())
+        .oneshot(Request::get(&uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let form: api::service::ServiceForm = serde_json::from_slice(&body).unwrap();
+    let mut config = form.config;
+    config["program_audio_offset_ms"] = 300.into();
+    let save = api::service::ServiceSave {
+        config,
+        etag: form.etag.unwrap(),
+    };
+    let res = app(dir.path(), rig.shared.clone())
+        .oneshot(
+            Request::put(&uri)
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_string(&save).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(rig.obs.at("/api/config")["program_audio_offset_ms"], 300);
+    assert_eq!(*rig.obs.clients.lock().unwrap(), ["dcontroller"]);
 }
 
 #[tokio::test]

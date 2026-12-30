@@ -31,8 +31,11 @@ pub struct Lipsync {
     /// The change that puts it right, while one is offered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<LipFix>,
-    /// The measuring service, by its id, while its newest word is a number:
-    /// what it calls wrong then is this, said better here.
+    /// Why none is offered for a sound that is off, in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why_not: Option<String>,
+    /// The measuring service, by its id, while its newest word is a lateness
+    /// beyond the band: what it calls wrong then is this, said better here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub covers: Option<String>,
 }
@@ -56,6 +59,8 @@ pub enum LipState {
     Quiet,
     /// On the air, no reading that counts yet.
     Measuring,
+    /// On the air, and the measuring service measures nothing any more.
+    Unmeasured,
     Fits,
     /// One reading beyond the band: said, nothing offered.
     Maybe,
@@ -87,33 +92,37 @@ pub struct LipFixed {
     pub message: String,
 }
 
-/// The verdict over `late`, each reading's lateness in ms, oldest first:
-/// the state and the median of the last [`COUNTED`].
+/// The verdict over `late`, each reading's lateness in ms, oldest first: the
+/// state and the lateness it says. SyncNet reads in steps of 40 ms, so a
+/// sound between two steps reads now as one, now as the other: beyond the
+/// band is what the newest reading says and the mean of the last
+/// [`COUNTED`] with it. The newest one within the band is a sound that fits,
+/// whatever was read before: something put it right.
 pub fn verdict(late: &[i64]) -> (LipState, Option<i64>) {
-    let mut last = late[late.len().saturating_sub(COUNTED)..].to_vec();
-    if last.is_empty() {
+    let last = &late[late.len().saturating_sub(COUNTED)..];
+    let Some(&newest) = last.last() else {
         return (LipState::Measuring, None);
-    }
-    last.sort_unstable();
-    let mid = last.len() / 2;
-    let median = if last.len() % 2 == 1 {
-        last[mid]
-    } else {
-        i64::midpoint(last[mid - 1], last[mid])
     };
-    if median.abs() <= BAND_MS {
-        return (LipState::Fits, Some(median));
+    let beyond = |m: i64| m.abs() > BAND_MS;
+    let n = i64::try_from(last.len()).unwrap_or(1);
+    let steady = beyond(last.iter().sum::<i64>() / n);
+    if !beyond(newest) || !steady && last.len() > SURE {
+        return (LipState::Fits, Some(newest));
     }
-    let beyond = last
-        .iter()
-        .filter(|m| m.abs() > BAND_MS && m.signum() == median.signum())
-        .count();
-    let state = if beyond >= SURE {
-        LipState::Off
+    let mut same: Vec<i64> = (last.iter().rev().copied())
+        .take_while(|&m| beyond(m) && m.signum() == newest.signum())
+        .collect();
+    if same.len() < SURE || !steady {
+        return (LipState::Maybe, Some(newest));
+    }
+    same.sort_unstable();
+    let mid = same.len() / 2;
+    let median = if same.len() % 2 == 1 {
+        same[mid]
     } else {
-        LipState::Maybe
+        i64::midpoint(same[mid - 1], same[mid])
     };
-    (state, Some(median))
+    (LipState::Off, Some(median))
 }
 
 #[cfg(test)]
@@ -129,16 +138,31 @@ mod tests {
         assert_eq!(v(&[80]), (LipState::Maybe, Some(80)));
         assert_eq!(v(&[80, 80]), (LipState::Off, Some(80)));
         assert_eq!(v(&[-80, -120]), (LipState::Off, Some(-100)));
-        // SyncNet reads in steps of 40 ms: between two steps is no fault, a
-        // steady step is.
-        assert_eq!(v(&[0, 40, 0, 40]), (LipState::Fits, Some(20)));
-        assert_eq!(v(&[40, 40]), (LipState::Off, Some(40)));
-        // Two that contradict each other say nothing sure.
-        assert_eq!(v(&[0, 80]), (LipState::Maybe, Some(40)));
+        // Two that contradict each other: what the newest one read.
+        assert_eq!(v(&[0, 80]), (LipState::Maybe, Some(80)));
+        assert_eq!(v(&[80, -80]), (LipState::Maybe, Some(-80)));
         // One stray reading among good ones.
         assert_eq!(v(&[0, 0, 80, 0]), (LipState::Fits, Some(0)));
-        // Only the last five count.
-        assert_eq!(v(&[80, 80, 80, 0, 0, 0, 0, 0]), (LipState::Fits, Some(0)));
+        assert_eq!(v(&[0, 0, 0, 80]).0, LipState::Fits);
+        // It goes late in the middle of a broadcast.
+        assert_eq!(v(&[0, 0, 0, 80, 80]), (LipState::Off, Some(80)));
+        assert_eq!(v(&[0, 0, 0, 0, 0, 0, 80, 80]), (LipState::Off, Some(80)));
+    }
+
+    #[test]
+    fn a_step_of_40_ms_is_a_fault_only_when_it_stays() {
+        // About 20 ms late reads as 0 and as 40.
+        for late in [&[0, 40, 0, 40][..], &[0, 40, 0, 40, 40], &[0, 0, 0, 40, 40]] {
+            assert_eq!(verdict(late).0, LipState::Fits, "{late:?}");
+        }
+        assert_eq!(verdict(&[40, 40]), (LipState::Off, Some(40)));
+        assert_eq!(verdict(&[0, 40, 40, 40, 40]), (LipState::Off, Some(40)));
+    }
+
+    #[test]
+    fn a_good_reading_after_late_ones_ends_the_offer_at_once() {
+        assert_eq!(verdict(&[80, 80, 80, 0]), (LipState::Fits, Some(0)));
+        assert_eq!(verdict(&[80, 80, 0, 0]), (LipState::Fits, Some(0)));
     }
 
     #[test]

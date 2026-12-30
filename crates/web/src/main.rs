@@ -164,7 +164,7 @@ fn App() -> impl IntoView {
     };
     provide_context(mp);
     // The broadcast's sound beside its picture (#457): the last fix's answer.
-    provide_context(lipsync::LipCtl::new());
+    provide_context(lipsync::LipCtl::new(mp));
     // A rig service's settings form (#197), kept across the detail's redraws.
     provide_context(svcpanel::SvcCtl::new());
     // A tally service's change dialog and last answer (#246).

@@ -19,9 +19,18 @@ pub struct LipCtl {
 }
 
 impl LipCtl {
-    pub fn new() -> Self {
+    /// The note goes once the sound was measured anew, or nothing is
+    /// broadcast any more: it is no word on the next one.
+    pub fn new(m: MapCtl) -> Self {
+        let note = RwSignal::new(None);
+        let state = Memo::new(move |_| m.lipsync.with(|l| l.state));
+        Effect::new(move |_| {
+            if !matches!(state.get(), LipState::Off | LipState::Measuring) {
+                note.set(None);
+            }
+        });
         LipCtl {
-            note: RwSignal::new(None),
+            note,
             busy: RwSignal::new(false),
         }
     }
@@ -38,6 +47,7 @@ pub fn words(l: &Lipsync) -> Option<(String, &'static str)> {
     Some(match l.state {
         LipState::Quiet => return None,
         LipState::Measuring => ("being measured".to_owned(), "idle"),
+        LipState::Unmeasured => ("not measured".to_owned(), "idle"),
         LipState::Fits => ("ok".to_owned(), "ok"),
         LipState::Maybe => (format!("{by}, measured once"), "warn"),
         LipState::Off => (by, "bad"),
@@ -79,6 +89,9 @@ async fn send(f: &LipFix) -> Result<LipFixed, String> {
 pub fn tile() -> Option<AnyView> {
     let m = expect_context::<MapCtl>();
     let c = expect_context::<LipCtl>();
+    // Two failed reads in a row and nothing is known of now (as of the event
+    // set, which is read in the same go).
+    m.ready.with(|r| r.shown().map(|_| ()))?;
     let l = m.lipsync.get();
     let (words, class) = words(&l)?;
     let button = l.fix.map(|f| {
@@ -98,8 +111,10 @@ pub fn tile() -> Option<AnyView> {
                         Err(e) => format!("its answer did not come: {e}"),
                     };
                     c.note.set(Some(said));
-                    c.busy.set(false);
+                    // The offer is the one after the press before the button
+                    // can be pressed again.
                     mappage::fetch_links(m).await;
+                    c.busy.set(false);
                 });
             }
         };
@@ -109,12 +124,12 @@ pub fn tile() -> Option<AnyView> {
             </button>
         }
     });
-    // A sound measured anew is the better answer.
-    let anew = matches!(l.state, LipState::Fits | LipState::Maybe);
     let note = move || {
-        (c.note.get().filter(|_| !anew))
+        (c.note.get())
             .map(|n| view! { <span class="muted small" data-testid="lipsync-note">{n}</span> })
     };
+    let why_not = (l.why_not)
+        .map(|w| view! { <span class="muted small" data-testid="lipsync-why-not">{w}</span> });
     Some(
         view! {
             <span class=format!("tile {class}") data-testid="tile-lipsync">
@@ -122,6 +137,7 @@ pub fn tile() -> Option<AnyView> {
                 <span class="tile-value">{words}</span>
             </span>
             {button}
+            {why_not}
             {note}
         }
         .into_any(),
@@ -151,6 +167,11 @@ mod tests {
             ..Lipsync::default()
         };
         assert_eq!(w(&measuring).unwrap(), "idle: being measured");
+        let stopped = Lipsync {
+            state: LipState::Unmeasured,
+            ..Lipsync::default()
+        };
+        assert_eq!(w(&stopped).unwrap(), "idle: not measured");
         assert_eq!(w(&at(LipState::Fits, 0)).unwrap(), "ok: ok");
         assert_eq!(w(&at(LipState::Fits, 20)).unwrap(), "ok: ok");
         assert_eq!(

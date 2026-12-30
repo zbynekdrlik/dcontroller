@@ -20,7 +20,9 @@ pub fn at_rest(g: &mut Graph, v: &VideoReport, services: &[Service], due: bool) 
     if due {
         return;
     }
-    for camera in v.nodes.iter().filter(|n| n.black == Some(true)) {
+    // One whose box does not answer says nothing of now (#345).
+    let now = |n: &&VideoNode| n.error.is_none() && n.black == Some(true);
+    for camera in v.nodes.iter().filter(now) {
         if let Some(i) = map::video_node_of(g, &camera.name) {
             g.nodes[i].capture = Some((OFF.to_owned(), State::Unknown));
         }
@@ -135,6 +137,27 @@ mod tests {
         let its = &g.nodes[map::service_node_of(&g, "10.0.0.61:8896").unwrap()];
         assert_eq!(its.health, Some(State::Unknown));
         assert_eq!(its.lines[1], OFF);
+    }
+
+    #[test]
+    fn a_box_that_does_not_answer_is_not_called_a_camera_that_is_off() {
+        let mut v = VideoReport {
+            nodes: vec![camera("cam1", "10.0.0.61", Some(true))],
+            ..VideoReport::default()
+        };
+        let word = |v: &VideoReport| {
+            let mut g = Graph::default();
+            g.nodes.push(map::Node::new(
+                "cam1",
+                map::NodeKind::Video,
+                [String::new(), String::new()],
+            ));
+            at_rest(&mut g, v, &[], false);
+            g.nodes[0].capture.take()
+        };
+        assert!(word(&v).is_some());
+        v.nodes[0].error = Some("no route to host".into());
+        assert_eq!(word(&v), None);
     }
 
     #[test]

@@ -113,11 +113,16 @@ impl Read {
             .collect()
     }
 
-    /// The one of them that runs now; `None` while neither says so, or both
-    /// do.
+    /// The one of them that runs now; `None` while neither says so, both do,
+    /// or one that was on a moment ago does not answer.
     pub fn program<'a>(&self, services: &'a [Service]) -> Option<&'a Service> {
-        let mut on = (self.streamers(services).into_iter()).filter(|s| heard(s) && !s.off());
-        on.next().filter(|_| on.next().is_none())
+        let lately = |s: &Service| {
+            let age = s.age_s.and_then(|a| u64::try_from(a).ok());
+            age.is_some_and(|a| a <= SILENT_AFTER_YES.as_secs())
+        };
+        let on = |s: &&Service| !s.off() && (heard(s) || lately(s));
+        let mut on = self.streamers(services).into_iter().filter(on);
+        (on.next().filter(|s| heard(s))).filter(|_| on.next().is_none())
     }
 
     /// What the service of the program that streams on its service's

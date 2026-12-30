@@ -15,9 +15,15 @@ import { nav, root, run } from "../env";
 
 type Status = Record<string, unknown>;
 
-/** A rig service: its status, and a config that takes a `PUT` with `If-Match`. */
+/**
+ * A rig service: its status, and a config that takes a `PUT` with `If-Match`
+ * which changes `live` and nothing else (as OBS's service and streamer do
+ * while they broadcast).
+ */
 class Double {
   puts: string[] = [];
+  live = "program_audio_offset_ms";
+  schema = { type: "object", properties: { [this.live]: { title: "Program audio offset", type: "integer", unit: "ms", minimum: -950, maximum: 20000, "x-live": true } } };
   private rev = 1;
   private server: Server;
   constructor(public status: Status, public config: Status | null = null) {
@@ -32,8 +38,11 @@ class Double {
         const at = `${req.method} ${req.url}`;
         if (at === "GET /api/status") return send(200, this.status);
         if (at === "GET /api/config" && this.config) return send(200, this.config);
+        if (at === "GET /api/schema" && this.config) return send(200, this.schema);
         if (at === "PUT /api/config" && this.config) {
           if (req.headers["if-match"] !== `"r${this.rev}"`) return send(412, { error: "changed since it was read" });
+          const rest = (c: Status) => JSON.stringify({ ...c, [this.live]: 0 });
+          if (rest(JSON.parse(raw)) !== rest(this.config)) return send(400, { error: "OBS streams: its inputs do not change now" });
           this.config = JSON.parse(raw);
           this.puts.push(raw);
           this.rev += 1;
@@ -54,6 +63,9 @@ class Double {
 }
 
 const now = () => Math.floor(Date.now() / 1000);
+// A clip counts from four minutes after the start of the broadcast or a
+// change of the setting on: its time says that much later than it is.
+const counts = () => now() + 239;
 const machine = { name: "stream-e2e", addresses: ["127.0.0.1"] };
 const service = (app: string, more: object = {}) => ({ app, version: "1.0.0", run_id: "1", health: "ok", problems: [], contract: 2, state: "on", machine, ...more });
 /** What the measurement says of a clip: the picture minus the sound. */
@@ -69,7 +81,7 @@ const clip = (epoch: number, offset: number | null) => {
 };
 
 test("a sound beside its picture is said in ms and put right by one confirmed press", async ({ page }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(420_000);
   const msgs: string[] = [];
   page.on("console", (m: ConsoleMessage) => {
     if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
@@ -108,19 +120,40 @@ test("a sound beside its picture is said in ms and put right by one confirmed pr
     await expect(tile).toHaveText("Lip syncbeing measured", slow);
     await expect(tile).toHaveClass(/\bidle\b/);
 
+    // The first look at the broadcast is a moment old: a clip four minutes
+    // later than it counts.
+    await page.waitForTimeout(3_000);
     // One clip beside the band: said, nothing offered.
-    measure.status = clip(now() - 5, -80);
+    measure.status = clip(counts(), -80);
     await expect(tile).toHaveText("Lip syncsound 80 ms late, measured once", slow);
     await expect(tile).toHaveClass(/\bwarn\b/);
     await expect(fix).toHaveCount(0);
     // A second one: sure, and said once in the head. The measurement's own
     // red word about it stands in the event set and not beside the tile.
-    measure.status = clip(now(), -80);
+    measure.status = clip(counts(), -80);
     await expect(tile).toHaveText("Lip syncsound 80 ms late", slow);
     await expect(tile).toHaveClass(/\bbad\b/);
     await expect(fix).toHaveText("Fix it…");
     expect((await get("/api/readiness")).items[0]).toMatchObject({ name: "lip-sync", state: "idle", why: "E2E: the sound is behind the picture" });
+    // Also as an alarm, which every other page says.
+    const alarm = async () => ((await get("/api/alarms")).open as { key: string }[]).map((a) => a.key);
+    await expect.poll(alarm, { timeout: 150_000, intervals: [2_000] }).toContain("event:lip-sync");
+    await nav(page, "network");
+    await expect(page.getByTestId("alarms")).toContainText("E2E: the sound is behind the picture", slow);
+    await nav(page, "map");
+    await expect(tile).toHaveText("Lip syncsound 80 ms late", slow);
+    await expect(head.getByText("E2E: the sound is behind the picture")).toHaveCount(0);
     await expect(head.getByText("lip-sync", { exact: true })).toHaveCount(0);
+
+    // OBS says that it takes no such change now: the reason in place of the
+    // button.
+    const takes = obs.schema;
+    obs.schema = { type: "object", properties: {} };
+    await expect(head.getByTestId("lipsync-why-not")).toHaveText("obs · stream-e2e takes no change while it broadcasts", slow);
+    await expect(fix).toHaveCount(0);
+    obs.schema = takes;
+    await expect(fix).toBeVisible(slow);
+    await expect(head.getByTestId("lipsync-why-not")).toHaveCount(0);
 
     // Asked first; a no sends nothing.
     const asked: string[] = [];
@@ -147,8 +180,11 @@ test("a sound beside its picture is said in ms and put right by one confirmed pr
     await expect(fix).toHaveCount(0);
 
     // The next clip that counts was made long enough after the change.
-    measure.status = clip(now() + 300, 0);
-    await expect(tile).toHaveText("Lip syncok", slow);
+    const measured = async () => {
+      measure.status = clip(counts(), 0);
+      return tile.textContent();
+    };
+    await expect.poll(measured, { timeout: 60_000, intervals: [5_000] }).toBe("Lip syncok");
     await expect(tile).toHaveClass(/\bok\b/);
     await expect(head.getByTestId("lipsync-note")).toHaveCount(0);
 

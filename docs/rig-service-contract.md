@@ -28,6 +28,7 @@ A reader ignores fields it does not know. A writer never changes the meaning of 
 
    A top-level `version` in the config is its shape. A scene in dcontroller holds a service's config and puts it back only while the `version` is the one it was saved with (#252), so raise it only when the config's meaning changes, never per release.
 3. `GET /api/schema` is the JSON Schema of the config: title, unit, min/max, enum. A field with `x-options: "<key>"` takes its picker list from `GET /api/sources[key]`. A key marked `readOnly: true` or `deprecated: true` (a retired key the service only tolerates) is no field in dcontroller's form: the save sends its value back as read, and a new item of a map never carries it (#267).
+   A field marked `x-live: true` may be saved by itself while the program is on the air, with its `minimum` and `maximum`; any other save may be refused then. dcontroller offers its Lip sync button only for such a field, and sends that one save as `x-client: dcontroller-page`, because a person pressed it; every other save of its is `x-client: dcontroller` (#457).
 4. `GET /api/sources` answers the picker lists plus `errors[]`.
 5. Optional: `GET /api/ws` pushes the status.
 6. Optional: `links` in the status, one entry per connection the service holds:

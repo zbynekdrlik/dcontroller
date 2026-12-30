@@ -7,9 +7,15 @@
 //! sound is read from the program that makes the broadcast: OBS or
 //! streamer, on the machine of the production's service.
 //!
-//! A reading says how things stood with the setting it was made under: a
-//! change of the setting, whoever made it, drops the readings before it and
-//! those made within [`SETTLE_S`] after it.
+//! A reading says how things stood with the settings it was made under: a
+//! change of the program's settings, whoever made it, drops the readings
+//! before it and those made within [`SETTLE_S`] after it. So does a start of
+//! mcontrol, which knows of no change before it.
+//!
+//! A change is offered only while the newest reading is late itself, this
+//! look sees which program makes the broadcast, and that program takes the
+//! change while it broadcasts: its schema says so of the field
+//! (`x-live: true`, the contract's §1), with its limits.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -35,8 +41,9 @@ pub const SETTLE_S: i64 = 240;
 /// A stream gone this long is over, s: a shorter hole is the same
 /// broadcast.
 pub const OVER_S: i64 = 60;
-/// How old the reading found at the start may be, s: two passes.
-const FIRST_S: i64 = 400;
+/// The measuring service makes a pass about every 3 minutes, also one that
+/// says nothing (no face): without one this long, s, it does not measure.
+pub const STALE_S: i64 = 900;
 
 /// `[lipsync]` in the box's config: who measures the broadcast of this
 /// venue. A site fact.
@@ -47,6 +54,11 @@ pub struct Config {
     pub service: String,
     /// This venue's name in its status (`/venues/<venue>`).
     pub venue: String,
+    /// The programs here that take the change while they broadcast and do
+    /// not say so in their schema yet, by their `app` (streamer up to
+    /// 0.15.1, where the hall's setup allows it, streamer issue 30).
+    #[serde(default)]
+    pub live: Vec<String>,
 }
 
 /// Refuses a config that could never say anything: its service has to be
@@ -68,30 +80,37 @@ pub fn check(c: &Config, services: &[String], on_air: bool) -> Result<(), String
 }
 
 impl Config {
-    /// The newest reading its service says: when it was made and how late
-    /// the sound came, ms. `None`: no answer, or a clip that says nothing
-    /// (no face, no stream).
-    fn reading(&self, services: &[Service]) -> Option<Reading> {
+    /// The newest pass its service says. `None`: it does not answer, or made
+    /// none.
+    fn pass(&self, services: &[Service]) -> Option<Pass> {
         let id = crate::services::address(&self.service).ok()?;
         let s = services.iter().find(|s| s.id.eq_ignore_ascii_case(&id))?;
         if s.error.is_some() {
             return None;
         }
         let v = s.status.pointer(&format!("/venues/{}", self.venue))?;
-        Some(Reading {
+        Some(Pass {
             at: v.get("epoch")?.as_i64()?,
             // The service's sign is picture minus sound.
-            late: -v.get("offset_ms")?.as_i64()?,
+            late: v.get("offset_ms").and_then(Value::as_i64).map(|ms| -ms),
         })
     }
 }
 
+/// One pass of the measurement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reading {
+pub struct Pass {
     /// Unix seconds.
     pub at: i64,
-    /// How late the sound came, ms.
-    pub late: i64,
+    /// How late the sound came, ms; `None`: the clip says nothing of it (no
+    /// face, no stream).
+    pub late: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reading {
+    at: i64,
+    late: i64,
 }
 
 /// The program that makes the broadcast, and how long it holds its sound.
@@ -99,8 +118,19 @@ pub struct Reading {
 pub struct Program {
     pub service: String,
     pub label: String,
-    /// `None`: not read now.
-    pub ms: Option<i64>,
+    /// Its settings as read now; `None`: not read.
+    pub set: Option<Set>,
+    /// The values the setting takes while it broadcasts; `None`: it takes
+    /// none then, or does not say so.
+    pub takes: Option<(i64, i64)>,
+}
+
+/// The program's settings: how long it holds its sound, and all the others
+/// (a picture that is held longer moves against the sound as well).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Set {
+    pub ms: i64,
+    pub rest: Value,
 }
 
 /// The setting of a program's config that holds its sound back, ms.
@@ -112,7 +142,23 @@ fn field(app: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// A change made here: what a worse sound after it goes back to.
+/// `config` with the setting taken out of it.
+fn set(mut config: Value, field: &str) -> Option<Set> {
+    let ms = config.as_object_mut()?.remove(field)?.as_i64()?;
+    Some(Set { ms, rest: config })
+}
+
+/// The limits `schema` says for `field`, when it says that the program takes
+/// it while it broadcasts, or the hall's config does (`live`).
+fn takes(schema: &Value, field: &str, live: bool) -> Option<(i64, i64)> {
+    let f = schema.get("properties")?.get(field)?;
+    let limit = |k: &str, none: i64| f.get(k).and_then(Value::as_i64).unwrap_or(none);
+    let says = f.get("x-live") == Some(&Value::Bool(true));
+    (live || says).then(|| (limit("minimum", i64::MIN), limit("maximum", i64::MAX)))
+}
+
+/// A change made here, until the sound fits: what one that is no better
+/// goes back to.
 #[derive(Debug, Clone)]
 struct Fixed {
     fix: api::LipFix,
@@ -125,25 +171,34 @@ struct Fixed {
 pub struct Watch {
     readings: Vec<Reading>,
     /// Readings made before this say nothing (unix s); `None` before the
-    /// first look on the air.
+    /// first look.
     since: Option<i64>,
+    /// The newest pass seen, unix s.
+    pass: Option<i64>,
     /// Off the air since (unix s).
     off: Option<i64>,
-    /// The program and its setting as last read.
+    /// The program and its settings as last read.
     program: Option<Program>,
     fixed: Option<Fixed>,
     said: api::Lipsync,
 }
 
 impl Watch {
-    /// One look at `now` (unix s).
+    /// One look at `now` (unix s). `program`: `None` while this look cannot
+    /// tell which one makes the broadcast.
     pub fn look(
         &mut self,
         on_air: bool,
-        reading: Option<Reading>,
+        pass: Option<Pass>,
         program: Option<Program>,
         now: i64,
     ) -> &api::Lipsync {
+        // A clock set back: no time of ours lies further ahead than this.
+        let ahead = now + SETTLE_S;
+        self.since = self.since.map(|t| t.min(ahead));
+        self.off = self.off.map(|t| t.min(now));
+        self.pass = self.pass.map(|t| t.min(now));
+        self.readings.retain(|r| r.at <= ahead);
         if !on_air {
             let off = *self.off.get_or_insert(now);
             if self.since.is_none() || now - off >= OVER_S {
@@ -159,71 +214,103 @@ impl Watch {
             return &self.said;
         }
         self.off = None;
-        let mut since = self.since.unwrap_or(now - FIRST_S);
+        let mut since = self.since.unwrap_or(ahead);
+        let told = program.is_some();
         if let Some(p) = program {
-            let other = self.program.as_ref().filter(|was| was.service != p.service);
-            let was = self.program.as_ref().and_then(|w| w.ms);
-            let moved = p.ms.is_some() && was.is_some() && p.ms != was;
-            if other.is_some() || moved {
-                since = now + SETTLE_S;
+            let was = self.program.take();
+            let same = was.as_ref().is_some_and(|w| w.service == p.service);
+            let before = was.as_ref().and_then(|w| w.set.clone()).filter(|_| same);
+            let moved = p.set.is_some() && before.is_some() && p.set != before;
+            if was.is_some() && !same || moved {
+                since = ahead;
                 self.readings.clear();
-                let ours = |f: &Fixed| f.fix.service == p.service && Some(f.fix.after_ms) == p.ms;
-                self.fixed = self.fixed.take().filter(ours);
+                self.fixed = None;
             }
-            // One that does not answer now keeps the value it was read with,
-            // so a change made meanwhile is seen.
-            let ms = p.ms.or(was.filter(|_| other.is_none()));
-            self.program = Some(Program { ms, ..p });
+            // One that does not answer now keeps the settings it was read
+            // with, so a change made meanwhile is seen.
+            let set = p.set.or(before);
+            self.program = Some(Program { set, ..p });
         }
         self.since = Some(since);
-        if let Some(r) = reading
-            && r.at >= since
-            && self.readings.last().is_none_or(|l| r.at > l.at)
-        {
-            self.readings.push(r);
-            let old = self.readings.len().saturating_sub(api::COUNTED);
-            self.readings.drain(..old);
+        if let Some(p) = pass {
+            self.pass = Some(p.at);
+            if let Some(late) = p.late
+                && p.at >= since
+                && self.readings.last().is_none_or(|l| p.at > l.at)
+            {
+                self.readings.push(Reading { at: p.at, late });
+                let old = self.readings.len().saturating_sub(api::COUNTED);
+                self.readings.drain(..old);
+            }
+        }
+        // From the first pass of this broadcast on, or from its beginning.
+        let last = self.pass.unwrap_or(i64::MIN).max(since - SETTLE_S);
+        if now - last > STALE_S {
+            self.said = api::Lipsync {
+                state: api::LipState::Unmeasured,
+                ..api::Lipsync::default()
+            };
+            return &self.said;
         }
         let late: Vec<i64> = self.readings.iter().map(|r| r.late).collect();
-        let (state, median) = api::verdict(&late);
+        let (state, says) = api::verdict(&late);
+        if state == api::LipState::Fits {
+            self.fixed = None;
+        }
+        let (fix, why_not) = match (state, says) {
+            (api::LipState::Off, Some(late)) if told => self.offer(late),
+            _ => (None, None),
+        };
         self.said = api::Lipsync {
             state,
-            late_ms: median,
+            late_ms: says,
             readings: late.len(),
             at: self.readings.last().map(|r| r.at),
-            fix: median
-                .filter(|_| state == api::LipState::Off)
-                .and_then(|late| self.offer(late)),
+            fix,
+            why_not,
             covers: None,
         };
         &self.said
     }
 
-    /// The change that puts a sound `late` ms late right.
-    fn offer(&self, late: i64) -> Option<api::LipFix> {
-        let p = self.program.as_ref()?;
-        let before = p.ms?;
-        let worse = |f: &&Fixed| late.abs() > f.late.abs();
-        let back = self.fixed.as_ref().filter(worse);
-        Some(api::LipFix {
+    /// The change that puts a sound `late` ms late right, or why there is
+    /// none.
+    fn offer(&self, late: i64) -> (Option<api::LipFix>, Option<String>) {
+        let Some((p, set)) = (self.program.as_ref()).and_then(|p| Some((p, p.set.as_ref()?)))
+        else {
+            return (None, None);
+        };
+        let Some((least, most)) = p.takes else {
+            let why = format!("{} takes no change while it broadcasts", p.label);
+            return (None, Some(why));
+        };
+        let no_better = |f: &&Fixed| late.abs() >= f.late.abs();
+        let back = self.fixed.as_ref().filter(no_better);
+        let after = back.map_or(set.ms - late, |f| f.fix.before_ms);
+        if !(least..=most).contains(&after) {
+            let end = if after < least { least } else { most };
+            let why = format!("{} is at {} ms and ends at {end} ms", p.label, set.ms);
+            return (None, Some(why));
+        }
+        let fix = api::LipFix {
             service: p.service.clone(),
             program: p.label.clone(),
-            before_ms: before,
-            after_ms: back.map_or(before - late, |f| f.fix.before_ms),
+            before_ms: set.ms,
+            after_ms: after,
             back: back.is_some(),
-        })
+        };
+        (Some(fix), None)
     }
 
-    /// `fix` was made at `now`: the readings up to here are of the setting
-    /// before it.
-    fn made(&mut self, fix: &api::LipFix, now: i64) {
-        let late = self.said.late_ms.unwrap_or(0);
+    /// `fix` was made at `now` for a sound `late` ms late: the readings up to
+    /// here are of the setting before it.
+    fn made(&mut self, fix: &api::LipFix, late: i64, now: i64) {
         self.fixed = (!fix.back).then(|| Fixed {
             fix: fix.clone(),
             late,
         });
-        if let Some(p) = &mut self.program {
-            p.ms = Some(fix.after_ms);
+        if let Some(set) = self.program.as_mut().and_then(|p| p.set.as_mut()) {
+            set.ms = fix.after_ms;
         }
         self.readings.clear();
         self.since = Some(now + SETTLE_S);
@@ -239,13 +326,16 @@ impl Watch {
 pub struct Lipsync {
     config: Option<Config>,
     watch: Mutex<Watch>,
+    /// Held over a whole look and over a whole fix: a look between a save
+    /// and its note would take the change for somebody else's.
+    turn: Mutex<()>,
 }
 
 impl Lipsync {
     pub fn new(config: Option<Config>) -> Self {
         Self {
             config,
-            watch: Mutex::default(),
+            ..Self::default()
         }
     }
 
@@ -258,8 +348,8 @@ impl Lipsync {
         self.watch().said.clone()
     }
 
-    /// One look at the live state at `unix`; the program's setting is asked
-    /// with no lock held.
+    /// One look at the live state at `unix`; the program's settings are
+    /// asked with the page's answer free.
     pub fn look(&self, s: &Shared, unix: i64) {
         let (Some(cfg), Some(production)) = (&self.config, s.alarms.production_read()) else {
             return;
@@ -269,36 +359,25 @@ impl Lipsync {
         if !production.asked(&services) {
             return;
         }
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         let on_air = production.on_air(&services) == Some(true);
         let program = on_air
             .then(|| production.program(&services))
             .flatten()
-            .and_then(|p| {
-                let field = field(p.app.as_deref())?;
-                let ms = match s.services.config_now(&p.id) {
-                    Ok((config, _)) => config.get(field).and_then(Value::as_i64),
-                    Err(e) => {
-                        tracing::debug!(service = %p.id, error = %e, "lip-sync: setting not read");
-                        None
-                    }
-                };
-                Some(Program {
-                    service: p.id.clone(),
-                    label: s.services.label(p),
-                    ms,
-                })
-            });
+            .and_then(|p| program_now(s, p, &cfg.live));
+        let pass = cfg.pass(&services);
         let mut watch = self.watch();
         let was = watch.said.clone();
-        let reading = cfg.reading(&services);
-        watch.look(on_air, reading, program, unix);
-        watch.said.covers = reading
-            .filter(|_| on_air)
+        watch.look(on_air, pass, program, unix);
+        // What the measuring service calls wrong now is the lateness.
+        let late = |p: &Pass| p.late.is_some_and(|ms| ms.abs() >= api::BAND_MS);
+        watch.said.covers = pass
+            .filter(|p| on_air && unix - p.at <= STALE_S && late(p))
             .and_then(|_| crate::services::address(&cfg.service).ok());
         let now = &watch.said;
-        if (now.state, now.late_ms) != (was.state, was.late_ms) {
+        if (now.state, now.late_ms, &now.why_not) != (was.state, was.late_ms, &was.why_not) {
             info!(state = ?now.state, late_ms = ?now.late_ms, readings = now.readings,
-                fix = ?now.fix, was = ?was.state, "lip-sync of the broadcast");
+                fix = ?now.fix, why_not = ?now.why_not, was = ?was.state, "lip-sync of the broadcast");
         }
     }
 
@@ -314,7 +393,9 @@ impl Lipsync {
                 message: message.to_owned(),
             }
         };
-        if self.now().fix.as_ref() != Some(fix) {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        let offered = self.now();
+        if offered.fix.as_ref() != Some(fix) {
             return refused("not sent: this change is no longer the one offered");
         }
         let app = s
@@ -338,17 +419,38 @@ impl Lipsync {
             config,
             etag: etag.unwrap_or_default(),
         };
-        let saved = s.services.save(&fix.service, &req, user, &s.changes);
+        let saved = s.services.save_live(&fix.service, &req, user, &s.changes);
         // Taken, even when it reads back other than asked: the next look
-        // reads what it holds.
+        // reads what it holds, and takes that for a change of its own.
         if saved.sent {
-            self.watch().made(fix, unix_now());
+            let late = offered.late_ms.unwrap_or(0);
+            self.watch().made(fix, late, unix_now());
         }
         api::LipFixed {
             ok: saved.ok,
             message: saved.message,
         }
     }
+}
+
+/// What `p`, the program that broadcasts, holds and takes now; `None` for a
+/// program whose sound has no such setting.
+fn program_now(s: &Shared, p: &Service, live: &[String]) -> Option<Program> {
+    let field = field(p.app.as_deref())?;
+    let live = live.iter().any(|a| p.app.as_ref() == Some(a));
+    let (set, takes) = match s.services.settings_now(&p.id) {
+        Ok((config, schema)) => (set(config, field), takes(&schema, field, live)),
+        Err(e) => {
+            tracing::debug!(service = %p.id, error = %e, "lip-sync: settings not read");
+            (None, None)
+        }
+    };
+    Some(Program {
+        service: p.id.clone(),
+        label: s.services.label(p),
+        set,
+        takes,
+    })
 }
 
 /// Starts the looks; nothing runs without `[lipsync]`.
