@@ -18,6 +18,8 @@ Group=mcontrol
 ExecStart=/opt/mcontrol/mcontrol /etc/mcontrol/config.toml
 Restart=on-failure
 RestartSec=2
+# A write that runs is finished and logged first; the longest, a service's switch, takes up to 93 s (#449).
+TimeoutStopSec=100
 Environment=RUST_LOG=info,tower_http=info
 # The changes log (every subscription change): /var/lib/mcontrol/changes.jsonl.
 StateDirectory=mcontrol

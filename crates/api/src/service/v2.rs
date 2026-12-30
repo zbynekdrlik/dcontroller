@@ -32,7 +32,8 @@ pub struct StateSet {
 #[serde(default)]
 pub struct StateReply {
     pub ok: bool,
-    /// The `PUT /api/state` went out and the service took it (a 2xx).
+    /// The `PUT /api/state` went out and the service took it: a 2xx, or no
+    /// answer and the state asked for read after it.
     pub sent: bool,
     pub message: String,
     /// The state as read back after the change (or as read before, when

@@ -415,9 +415,9 @@ pub struct Services {
     drivers_file: Option<std::path::PathBuf>,
     /// One write of that file at a time.
     writing_drivers: Mutex<()>,
-    /// Switches on or off (#260), one at a time: their own lock, never a
-    /// config save's.
-    switching: Mutex<()>,
+    /// The switch on or off that runs (#260), one at a time: a second one is
+    /// refused at once, never kept waiting (#449).
+    switching: Mutex<Option<state::Running>>,
     /// Each machine service's list as last taken in (#260), by
     /// `found::key`: a list taken again unchanged changes nothing and says
     /// nothing in the log.
@@ -464,7 +464,7 @@ impl Services {
             lists: Mutex::new(std::collections::BTreeMap::new()),
             said: Mutex::new(std::collections::BTreeMap::new()),
             machines_at: Mutex::new(None),
-            switching: Mutex::new(()),
+            switching: Mutex::new(None),
         }
     }
 
