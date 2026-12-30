@@ -560,7 +560,9 @@ pub fn row_word(g: &Graph, i: usize) -> (String, State) {
         State::Warn => ("warning".to_owned(), state),
         State::Bad => ("fault".to_owned(), state),
         // Its status says no health: said so, a hollow dot.
-        State::Unknown if n.kind == NodeKind::Service => ("unknown".to_owned(), state),
+        State::Unknown if n.kind == NodeKind::Service => {
+            (n.rests.unwrap_or("unknown").to_owned(), state)
+        }
         // A Dante device that is fine: nothing (its channels stand there).
         _ if n.kind == NodeKind::Device => (String::new(), State::Ok),
         _ => ("ok".to_owned(), State::Ok),

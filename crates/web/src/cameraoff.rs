@@ -39,9 +39,10 @@ pub fn at_rest(g: &mut Graph, v: &VideoReport, services: &[Service], due: bool) 
     }
 }
 
-fn rests(g: &mut Graph, s: &Service, word: &str) {
+fn rests(g: &mut Graph, s: &Service, word: &'static str) {
     if let Some(i) = map::service_node_of(g, &s.id) {
         g.nodes[i].health = Some(State::Unknown);
+        g.nodes[i].rests = Some(word);
         g.nodes[i].lines[1] = word.to_owned();
     }
 }
