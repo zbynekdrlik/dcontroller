@@ -615,20 +615,25 @@ pub fn video_chart_json(v: &mcontrol_api::VideoHistory, label: &str, height: u32
             late: v
                 .points
                 .iter()
-                .map(|p| p.lost + p.duplicated + p.skipped)
+                .map(|p| p.lost + p.nothing.unwrap_or(0) + p.duplicated + p.skipped)
                 .collect(),
             late_text: v
                 .points
                 .iter()
                 .map(|p| {
-                    if p.lost + p.duplicated + p.skipped == 0 {
-                        String::new()
-                    } else {
-                        format!(
-                            "damaged or lost {} · duplicated {} · skipped {}",
-                            p.lost, p.duplicated, p.skipped
-                        )
+                    let never = p.nothing.unwrap_or(0);
+                    if p.lost + never + p.duplicated + p.skipped == 0 {
+                        return String::new();
                     }
+                    let never = if never > 0 {
+                        format!(" · never arrived {never}")
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "damaged or lost {}{never} · duplicated {} · skipped {}",
+                        p.lost, p.duplicated, p.skipped
+                    )
                 })
                 .collect(),
         }],
@@ -762,6 +767,37 @@ mod tests {
                 "",
                 "damaged or lost 2 · duplicated 1 · skipped 0",
                 "damaged or lost 0 · duplicated 0 · skipped 3"
+            ])
+        );
+    }
+
+    #[test]
+    fn a_video_connections_chart_has_a_bar_for_pictures_that_never_arrived() {
+        use mcontrol_api::{VideoHistory, VideoPoint};
+        let v = VideoHistory {
+            points: vec![
+                VideoPoint {
+                    t: 10,
+                    nothing: Some(0),
+                    ..VideoPoint::default()
+                },
+                VideoPoint {
+                    t: 20,
+                    lost: 1,
+                    nothing: Some(3),
+                    ..VideoPoint::default()
+                },
+            ],
+            ..VideoHistory::default()
+        };
+        let j: serde_json::Value =
+            serde_json::from_str(&video_chart_json(&v, "cam4 → strih", 220)).unwrap();
+        assert_eq!(j["sources"][0]["late"], serde_json::json!([0, 4]));
+        assert_eq!(
+            j["sources"][0]["lateText"],
+            serde_json::json!([
+                "",
+                "damaged or lost 1 · never arrived 3 · duplicated 0 · skipped 0"
             ])
         );
     }

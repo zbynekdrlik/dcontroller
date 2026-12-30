@@ -156,6 +156,10 @@ pub(super) struct Camera {
     received: Value,
     damaged: Value,
     lost: Value,
+    /// Those of `lost` that the camera's box did not send itself, and
+    /// whether that box gets a picture from its camera (#452).
+    left_out: Value,
+    has_signal: Value,
     dropped: Value,
     /// Those of `dropped` whose slot has a newer one: the camera sends
     /// more than the program takes (zbynekdrlik/vswitcher#50).
@@ -260,7 +264,9 @@ pub(super) fn line(
         kind: kind.to_owned(),
         direction: "in".to_owned(),
         latency_ms: c.latency_ms.as_f64().filter(|_| measured),
-        frames_lost: count(&c.lost),
+        frames_lost: count(&c.lost).saturating_sub(count(&c.left_out)),
+        jxs_frames_skipped: c.left_out,
+        dark: c.has_signal == json!(false),
         slices_concealed: count(&c.damaged),
         frames_duplicated: count(&c.repeated),
         jxs_dropped_unread: late,
@@ -288,7 +294,7 @@ pub(super) fn line(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Counters, Quality, delta};
+    use super::super::{Counters, Quality, delta, delta_pictures};
     use super::*;
     use mcontrol_api::service::ServiceMachine;
 
@@ -457,6 +463,69 @@ mod tests {
         assert_eq!(ms, [None, None, None, Some(70.0)]);
         let ok = |i: usize| r.connections[i].quality_health == json!("ok");
         assert_eq!((ok(1), ok(3)), (false, true));
+    }
+
+    #[test]
+    fn what_a_cameras_box_left_out_without_a_signal_is_no_loss() {
+        let at = |lost: u64, left_out: u64, signal: Value| {
+            let body = json!([{"camera": "cam4", "way": "jpeg-xs", "signal": "ok",
+                "received": 9, "damaged": 0, "lost": lost, "leftOut": left_out,
+                "hasSignal": signal}])
+            .to_string();
+            let r = read(&body, "", "strih-b", &vswitcher("on"), &["cam4"], 0).unwrap();
+            Counters::of(&r.run_id, &r.connections[0])
+        };
+        // Lost on the way, and never arrived.
+        let added =
+            |a: &Counters, z: &Counters| (delta(Some(a), z).0, delta_pictures(Some(a), z).1);
+        let (dark, lit) = (json!(false), json!(true));
+        // PP, 30.12.2026, 17:43 CET: cam4 was switched on (#452).
+        let on = [
+            at(0, 0, dark.clone()),
+            at(3, 3, dark.clone()),
+            at(4, 4, lit.clone()),
+            at(4, 4, lit.clone()),
+        ];
+        for w in on.windows(2) {
+            assert_eq!(added(&w[0], &w[1]), (0, Some(0)));
+        }
+        // 16:36: the box of a camera that is off was started anew, and did
+        // not say for a moment whether it has a signal.
+        let anew = added(&at(0, 0, Value::Null), &at(7, 7, dark.clone()));
+        assert_eq!(anew, (0, Some(0)));
+        // With a signal they count, as never arrived and not as lost.
+        assert_eq!(added(&on[3], &at(9, 7, lit)), (2, Some(3)));
+        // What is lost on the way counts in the dark too.
+        assert_eq!(added(&on[1], &at(5, 3, dark)), (2, Some(0)));
+    }
+
+    #[test]
+    fn what_a_box_leaves_out_just_after_its_camera_came_is_no_loss_either() {
+        // PP's cam4, 30.12.2026 (#452): the signal was there for good from
+        // 17:46:28 CET, its box left out pictures until 17:47:47.
+        let reads = [
+            (0, 8, false),
+            (10, 10, true),
+            (20, 15, true),
+            (80, 18, true),
+            (90, 18, true),
+            (200, 21, true),
+        ];
+        let mut before: Option<Counters> = None;
+        let mut counted = Vec::new();
+        for (s, left_out, signal) in reads {
+            let body = json!([{"camera": "cam4", "way": "jpeg-xs", "signal": "ok",
+                "received": 9, "damaged": 0, "lost": left_out, "leftOut": left_out,
+                "hasSignal": signal}])
+            .to_string();
+            let r = read(&body, "", "strih-b", &vswitcher("on"), &["cam4"], 0).unwrap();
+            let now = Counters::of(&r.run_id, &r.connections[0]);
+            let now = now.in_run(before.as_ref(), Some(1), 10_000 + s);
+            counted.push(delta_pictures(before.as_ref(), &now).1);
+            before = Some(now);
+        }
+        let none = Some(0);
+        assert_eq!(counted, [none, none, none, none, none, Some(3)]);
     }
 
     /// The answer of vswitcher's docs/API.md.
