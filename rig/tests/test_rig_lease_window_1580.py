@@ -3,7 +3,7 @@
 ROZHODNUTÉ on camera-box#1580 (owner, 15.12.2026): "stale ked sme pri rigu a chceme nieco robit tak
 napises ze nemozme lebo restreamer prave nieco dlhe hodiny musi riesit". The lease refuses a
 restreamer hold that starts outside 00:00-07:00 Europe/Bratislava or would end after 07:00, unless
-camera-box granted a booking; the 403 names the window. conftest.py opens every hour for the other
+it has a booking; the 403 names the window. conftest.py opens every hour for the other
 tests (RIG_LEASE_WINDOWS={}); these tests take the built-in table back.
 """
 from __future__ import annotations
@@ -97,7 +97,8 @@ def test_a_daytime_acquire_answers_403_with_the_window_and_records_the_ask(tmp_p
     lease = tmp_path / "rig-lease"
     reply = rlw.acquire(str(lease), _body(), 5400, now=_at(18, 30))
     assert reply.status == 403
-    assert reply.payload == {"acquired": False, "error": "booking_required", "ask": "dcontroller", "ceiling_s": 4500,
+    assert reply.payload == {"acquired": False, "error": "booking_required", "ask": "dcontroller", "resources": None, "from": None,
+                             "ceiling_s": 4500,
                              "window": WINDOW, "max_hold_s": 3600}
     assert not (lease / "holder.json").exists(), "nothing held"
     asks = json.loads(pathlib.Path(rlb.bookings_path(str(lease))).read_text())["asks"]

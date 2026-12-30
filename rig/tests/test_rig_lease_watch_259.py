@@ -96,7 +96,7 @@ class Rig:
 
     def ask(self, run_id="77", hold=5400, at=None):
         rlb.record_ask(self.lease, repo="o/asker", run_id=run_id, job="e2e", kind="acquire", max_hold_s=hold,
-                       reason="a longer soak", now=at)
+                       reason="a longer soak", atoms=["stream-snv", "strih-snv"], now=at)
 
     def env(self):
         return dict(RIG_LEASE_WATCH_URL=self.url, RIG_LEASE_WATCH_STATE=str(self.state), RIG_WATCH_PACE=str(self.pace),
@@ -219,7 +219,7 @@ def test_a_run_that_keeps_asking_is_told_once_and_a_longer_ask_again(known):
         known.ask(at=now - timedelta(minutes=minutes))
         assert known.check().returncode == 0
     [(to, text)] = known.told()
-    assert to == "dcontroller" and text.startswith("Rig lease ask: asker (run 77) wants to hold the rig for 90 min ")
+    assert to == "dcontroller" and text.startswith("Rig lease ask: asker (run 77) wants to hold stream-snv, strih-snv for 90 min ")
     assert "without a booking it may hold it for 15 min" in text and 'Its reason: "a longer soak".' in text
     known.ask(hold=7200)
     assert known.check().returncode == 0
@@ -230,7 +230,7 @@ def test_an_answered_ask_is_forgotten_so_the_runs_next_one_is_told(known):
     known.sessions("dcontroller")
     known.ask()
     known.check()
-    rlb.grant(known.lease, repo="o/asker", max_hold_s=5400, reason="ok", atoms=["stream-snv"])  # the grant takes the ask away
+    rlb.grant(known.lease, repo="o/asker", max_hold_s=5400, reason="ok", atoms=["stream-snv", "strih-snv"])  # the grant takes the ask away
     assert known.check().returncode == 0
     known.ask(at=datetime.now(timezone.utc) + timedelta(seconds=30))
     known.check()
@@ -624,13 +624,14 @@ def test_a_hold_extended_after_its_report_is_not_reported_again():
 
 def test_an_extend_outside_a_repos_hours_names_both():
     ask = {"repo": "o/asker", "run_id": "7", "kind": "extend", "max_hold_s": 7200, "ceiling_s": 4500, "reason": "r",
-           "window": "00:00-07:00 Europe/Bratislava", "at": "2026-12-20T03:30:00Z"}
+           "window": "00:00-07:00 Europe/Bratislava", "at": "2026-12-20T03:30:00Z", "resources": ["stream-snv"]}
     [r] = decision.decide({"schema": 1, "held": False, "asks": [ask]}, set()).reports
-    facts = ("Rig lease ask: asker (run 7) wants to extend its hold of the rig to 120 min (refused 20.12. 04:30 local "
+    facts = ("Rig lease ask: asker (run 7) wants to extend its hold of stream-snv to 120 min (refused 20.12. 04:30 local "
              "time; without a booking it may hold it for 75 min, only 00:00-07:00). Its reason: \"r\".")
     look = LOOK.replace("holders", "asks")
     assert r.messages == (("dcontroller", facts + " You allot the rig: answer that project with its hours (rig_lease_booking.py "
-                                                  "grant --repo o/asker on dev1) or say why not now and when." + look),)
+                                                  "grant --repo o/asker --run-id 7 --resources stream-snv --max-hold-s "
+                                                  "7200 on dev1) or say why not now and when." + look),)
     assert r.owner is None
 
 
@@ -641,7 +642,8 @@ def test_an_ask_under_a_projects_old_name_says_the_repository_a_booking_has_to_n
     [r] = decision.decide({"schema": 1, "held": False, "asks": [ask]}, set()).reports
     to, text = r.messages[0]
     assert to == "dcontroller" and text.startswith("Rig lease ask: mediabox (run 7) ")
-    assert " grant --repo zbynekdrlik/camera-box on dev1" in text
+    assert " grant --repo zbynekdrlik/camera-box --resources all --max-hold-s 7200 on dev1" in text, "no run: it is no longer hold"
+    assert "wants to hold the whole rig for 120 min" in text
 
 
 def test_a_holders_words_cannot_break_a_command_or_the_journal():

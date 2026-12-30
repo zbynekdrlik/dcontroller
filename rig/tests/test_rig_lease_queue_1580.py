@@ -1,9 +1,9 @@
-"""issue 1580 (owner 7.12.2026): camera-box manages the rig -- a waiting camera-box run is first in line.
+"""issue 1580 (owner 7.12.2026): who asked first is first in line (dcontroller#445; mediabox's runs went ahead before).
 
 7.12.2026: twice a foreign HTTP holder (restreamer 19:39:09, then restreamer 21:02:31) took the rig
 seconds after it went free, while camera-box's release E2E had been waiting 10-30 min; both E2E runs
 timed out without a test. The gate now keeps a queue ticket beside the lease while it waits, and the
-HTTP acquire refuses every other repo while that ticket is fresh.
+HTTP acquire refuses who asked after it while that ticket is fresh.
 """
 import json
 import os

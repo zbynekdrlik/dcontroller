@@ -434,6 +434,11 @@ test("the venue's lease: free, held with its reason and end, amber once overdue 
     await expect(row).toHaveCount(1);
     await expect(lease).toHaveAttribute("data-state", "held");
     expect((await planned.first().boundingBox())!.y).toBeGreaterThan((await row.boundingBox())!.y);
+    // Nobody is there yet: the venue is free, and who comes next is said.
+    await say({ leases: { [RIG.venue]: { holders: [], next: [night] } } });
+    await page.reload();
+    await expect(lease).toHaveText("Leasefreenextnightits release20. 12. 2026 22:00:00 – 21. 12. 2026 0:30:00stream-e2e", { timeout: 30_000 });
+    await expect(lease).toHaveAttribute("data-state", "free");
 
     // A rig server that does not say the leases (installed before them), or
     // could not read them: said, never free, the page whole otherwise.

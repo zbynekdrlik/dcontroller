@@ -131,16 +131,21 @@ def _hold(h: dict) -> Report:
 
 def _ask(a: dict) -> Report:
     run, kind, hold_s, at = _run(a), a.get("kind"), a.get("max_hold_s"), a.get("at")
-    wants = "extend its hold of the rig to" if kind == "extend" else "hold the rig for"
+    parts = a.get("resources")
+    parts = [str(p) for p in parts] if isinstance(parts, list) else None
+    what = ", ".join(parts) if parts else "the whole rig"
+    wants = f"extend its hold of {what} to" if kind == "extend" else f"hold {what} for"
     window = a.get("window")
     hours = f", only {window.split()[0]}" if isinstance(window, str) and window.strip() else ""
     facts = (f"Rig lease ask: {common.project_of(a) or 'an unknown project'} (run {a.get('run_id') or '?'}) wants to {wants} "
              f"{_minutes(hold_s)} (refused {_local(at)} local time; without a booking it may hold it for "
              f"{_minutes(a.get('ceiling_s'))}{hours}).")
+    own = f" --run-id {a.get('run_id') or '?'}" if kind == "extend" else ""   # it counts from that run's acquire
     # The repository as the ask says it: a booking is compared with that, not with the project's name of today (#427).
-    asks = {MANAGER: f"You allot the rig: answer that project with its hours (rig_lease_booking.py grant --repo {a.get('repo') or '?'} "
-                     "on dev1) or say why not now and when."}
-    return Report(f"ask:{run}:{kind}:{hold_s}", f"ask {run} to {kind} {hold_s} s at {at}",
+    asks = {MANAGER: f"You allot the rig: answer that project with its hours (rig_lease_booking.py grant --repo {a.get('repo') or '?'}"
+                     f"{own} --resources {','.join(parts) if parts else 'all'} --max-hold-s {hold_s} on dev1) or say why not "
+                     "now and when."}
+    return Report(f"ask:{run}:{kind}:{hold_s}", f"ask {run} to {kind} {what} {hold_s} s at {at}",
                   _messages(facts, a, asks, "asks"), None)
 
 

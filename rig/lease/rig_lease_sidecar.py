@@ -9,8 +9,8 @@ the same directory + `os.replace`, so a reader without the lock (the GET view) s
 complete file, never a torn one. Never inside the lease dir: its mere existence reads held=true.
 
 dcontroller#259 step 2: they sit beside the lockdir in dev1's `/var/lib/rig-lease`, which two accounts
-share through a per-uid ACL (airuleset#1485): camera-box's gate and booking CLI write as newlevel, the
-lease server as dcontroller. So a file is trusted by `rig_lease_trust` (this account's, root's, or the
+share through a per-uid ACL (airuleset#1485): mediabox's gate writes as newlevel, the
+lease server and the booking CLI as dcontroller. So a file is trusted by `rig_lease_trust` (this account's, root's, or the
 other account's in a dir no outsider can write), never by its uid alone; a symlink, a non-regular file
 or a world-writable file is never trusted (refused, one stderr line), and in sticky `/var/tmp` (the old
 place, where dev1 runs other accounts' CI runners) another account's file stays refused. Under a

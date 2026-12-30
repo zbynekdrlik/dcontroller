@@ -223,7 +223,7 @@ def test_everything_the_writers_create_in_the_shared_parent_is_usable_by_the_oth
     # the keep-alive replaces holder.json through a temp file (rig_lease_refresh.py)
     r = _bash(lease, 'rig_lease_refresh_if_mine "zbynekdrlik/restreamer" "run-2" 86400')
     assert r.returncode == 0 and "refreshed" in r.stdout, r.stdout + r.stderr
-    # the side files: the line and camera-box's bookings, each with its .lock
+    # the side files: the line and the bookings, each with its .lock
     rlq.beat(str(lease), "zbynekdrlik/camera-box", "run-3", "https://x/3", "full-path", now=NOW)
     rlb.grant(str(lease), repo="zbynekdrlik/restreamer", max_hold_s=6000, atoms=["stream-snv"], reason="PR 451",
               valid_for_s=3600, now=NOW)

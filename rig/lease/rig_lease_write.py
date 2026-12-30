@@ -18,8 +18,9 @@ three POST routes on scripts/rig-lease-server.py:
        holder.json, `resources: null` in the reply); an unknown, empty or non-string value = 400.
        409 {acquired: false, holder, heartbeat_age_s, queue_position, queue[, queued]}
                              (someone else holds a live lease, or another acquirer is ahead in line)
-       403 {acquired: false, error: "booking_required", ask, ceiling_s, window, max_hold_s}   (issue 1580; `ask` = whose
-           session gives a booking, by its name on the peer channel)
+       403 {acquired: false, error: "booking_required", ask, resources, from, ceiling_s, window, max_hold_s}
+           (issue 1580; `ask` = whose session gives a booking, by its name on the peer channel; `resources` = the
+           parts it needs, null the whole rig; `from` = when a booking of its own begins, null without one)
   POST /rig-lease/heartbeat  {lease_id}    every 30 s
        200 {refreshed: true, expected_release_at}  -- the declared release, never moved (issue 1580)
        404 {error: "not_holder"}   409 {error: "over_hold"}   503 {error: "lease_io"}
@@ -28,7 +29,7 @@ three POST routes on scripts/rig-lease-server.py:
 
   POST /rig-lease/extend     {lease_id, max_hold_s, reason}    (issue 1580)
        200 {extended: true|false, expected_release_at, max_hold_s}
-       403 {extended: false, error: "extend_not_granted", ask, ceiling_s, window, max_hold_s}   (an ask, recorded)
+       403 {extended: false, error: "extend_not_granted", ask, resources, from, ceiling_s, window, max_hold_s}   (an ask, recorded)
        404 {error: "not_holder"}
 
   400 on bad input, 401 without a valid `Authorization: Bearer <token>`.
@@ -38,7 +39,7 @@ known duration and a reason; problem fixes have priority):
   - The acquire DECLARES its hold: `max_hold_s` (60..14400) + `reason` (one printable line). Up to the
     repo's ceiling (scripts/rig_lease_booking.py: restreamer 4500, songplayer 1800, else 900) that is
     the standing consent; past it the acquire needs a booking that has begun and is for all the parts it asks
-    for, else 403 {acquired: false, error: "booking_required", ask, ceiling_s, window, max_hold_s}, recorded as an ask.
+    for, else 403 {acquired: false, error: "booking_required", ...}, recorded as an ask unless a booking begins later.
   - An acquire without either is a 400 (the old `expected_secs` alone was let in clamped until both peers
     declared their holds; removed with v0.1.198, dcontroller#259).
   - The declared release = now + the hold, written as `declared_hold_s` + `reason` + `max_hold_s` in
@@ -213,16 +214,6 @@ def _resources(body: dict):
     return ",".join(names), atoms
 
 
-def _asked(atoms) -> list:
-    """What a booking has to cover: ATOMS, for a hold of the whole rig all there are."""
-    if atoms is not None:
-        return list(atoms)
-    try:
-        return list(rlr.load_table().atoms)
-    except rlr.TableError as exc:
-        raise Reply(503, {"error": "lease_io", "detail": "resource table: %s" % exc})
-
-
 def _bash(lease_dir: str, script: str, args: list, extra_env: dict | None = None):
     env = dict(os.environ, RIG_LEASE_DIR=lease_dir)
     env.update(extra_env or {})
@@ -260,7 +251,7 @@ def _clear_ticket(lease_dir: str, repo: str, run_id: str) -> None:
         print(f"[rig-lease] queue ticket for {repo}#{run_id} not cleared: {exc}", file=sys.stderr)
 
 
-def _bind(lease_dir: str, repo: str, run_id: str, hold: int, now: datetime, atoms: list) -> None:
+def _bind(lease_dir: str, repo: str, run_id: str, hold: int, now: datetime, atoms: list | None) -> None:
     """Mark the booking that admitted this hold as used; the hold is already taken, so a failure here
     is logged and never turns the answer into an error."""
     try:
@@ -312,6 +303,12 @@ def _refused(lease_dir: str, stale_secs: int, line: list, repo: str, run_id: str
     return Reply(409, payload)
 
 
+def _no_consent(what: dict, repo: str, admission, hold: int, atoms, note: str) -> Reply:
+    """The 403: whom to ask, for what; `from` when a booking of this hold is there and has not begun (then it is no ask)."""
+    return Reply(403, {**what, "ask": rlb.ALLOTS, "resources": atoms, "from": admission.begins, "ceiling_s": admission.ceiling_s,
+                       "window": rlb.window_text(repo), "max_hold_s": hold}, note)
+
+
 def acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None = None) -> Reply:
     """POST /rig-lease/acquire -> its Reply (a bad field is a 400 Reply, never an exception)."""
     try:
@@ -329,13 +326,12 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
     resources, atoms = _resources(body)
     now = now or datetime.now(timezone.utc)
     note = f"by {repo}#{run_id} hold={hold}s"
-    asked = _asked(atoms)
-    admission = rlb.admit(lease_dir, repo, run_id, hold, now, atoms=asked)
+    admission = rlb.admit(lease_dir, repo, run_id, hold, now, atoms=atoms)
     if not admission.ok:
-        _ask(lease_dir, repo=repo, run_id=run_id, job=job, kind="acquire", max_hold_s=hold, reason=reason, now=now)
+        if admission.begins is None:
+            _ask(lease_dir, repo=repo, run_id=run_id, job=job, kind="acquire", max_hold_s=hold, reason=reason, atoms=atoms, now=now)
         _clear_ticket(lease_dir, repo, run_id)  # a peer stops on a 403: its place must not block the line
-        return Reply(403, {"acquired": False, "error": "booking_required", "ask": rlb.ALLOTS, "ceiling_s": admission.ceiling_s,
-                           "window": rlb.window_text(repo), "max_hold_s": hold}, note)
+        return _no_consent({"acquired": False, "error": "booking_required"}, repo, admission, hold, atoms, note)
     line = _line(lease_dir, repo, run_id, run_url, job, hold, reason, now, atoms)
     ahead = _waiter_ahead(line, repo, run_id, atoms)
     if ahead is not None:
@@ -365,7 +361,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
     if r.returncode == 0 and holder is not None:
         _clear_ticket(lease_dir, repo, run_id)
         if admission.booking is not None:
-            _bind(lease_dir, repo, run_id, hold, now, asked)
+            _bind(lease_dir, repo, run_id, hold, now, atoms)
         return Reply(200, {
             "acquired": True,
             "lease_id": lease_id,
@@ -443,21 +439,20 @@ def _extend(lease_dir: str, body: dict, now: datetime | None) -> Reply:
         return Reply(200, {"extended": False, "expected_release_at": holder.get("expected_release_at"),
                            "max_hold_s": current}, note)
     now = now or datetime.now(timezone.utc)
-    held = holder.get("resources")
-    asked = _asked(held if isinstance(held, list) else None)
-    admission = rlb.admit(lease_dir, repo, run_id, hold, now, start=rls.parse_ts(holder.get("acquired_at")), atoms=asked)
+    atoms = rlho.atoms_of(holder)
+    admission = rlb.admit(lease_dir, repo, run_id, hold, now, start=rls.parse_ts(holder.get("acquired_at")), atoms=atoms)
     if not admission.ok:
-        _ask(lease_dir, repo=repo, run_id=run_id, job=str(holder.get("job", "")), kind="extend",
-             max_hold_s=hold, reason=reason, now=now)
-        return Reply(403, {"extended": False, "error": "extend_not_granted", "ask": rlb.ALLOTS, "ceiling_s": admission.ceiling_s,
-                           "window": rlb.window_text(repo), "max_hold_s": hold}, note)
+        if admission.begins is None:
+            _ask(lease_dir, repo=repo, run_id=run_id, job=str(holder.get("job", "")), kind="extend",
+                 max_hold_s=hold, reason=reason, atoms=atoms, now=now)
+        return _no_consent({"extended": False, "error": "extend_not_granted"}, repo, admission, hold, atoms, note)
     rc, status = rlh.set_hold(lease_dir, repo, run_id, hold, lease_id=str(holder.get("lease_id", "")))
     if rc == rlh.RC_NOT_OURS:
         return Reply(404, {"error": "not_holder"}, note)
     if rc != rlh.RC_REFRESHED:
         raise Reply(503, {"error": "lease_io", "detail": "extend %s" % status}, note)
     if admission.booking is not None:
-        _bind(lease_dir, repo, run_id, hold, now, asked)
+        _bind(lease_dir, repo, run_id, hold, now, atoms)
     after = rlho.record_by_lease_id(lease_dir, str(holder.get("lease_id", ""))) or {}
     return Reply(200, {"extended": True, "expected_release_at": after.get("expected_release_at"),
                        "max_hold_s": hold}, note)

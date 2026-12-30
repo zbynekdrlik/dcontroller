@@ -256,7 +256,7 @@ class Routes:
             leases = {}
             for name, v in self.venues().items():
                 atoms = rlr.resolve(rlr.split_names(v["lease"]), table)
-                leases[name] = {"holders": _holders_of(atoms, holders), "next": rlb.plan(self.lease_dir, atoms, self.now())}
+                leases[name] = {"holders": _holders_of(atoms, holders), "next": rlb.plan(self.lease_dir, atoms, holders, self.now())}
         except Exception as exc:  # noqa: BLE001 - a broken lease file must not take the reports with it
             self.read_log("the venues' leases", repr(exc))
             return {"leases_error": "the rig server could not read the lease"}
