@@ -202,13 +202,13 @@ def test_each_overdue_holder_is_told_once_and_the_one_in_time_is_not(known):
 
 
 def test_a_next_hold_of_the_same_run_is_a_new_report(known):
-    known.sessions("late")
+    known.sessions("late", "dcontroller")
     known.hold("o/late", "2", PAST)
     assert known.check().returncode == 0
     holder = pathlib.Path(known.lease, "holder.json")
     holder.write_text(json.dumps(dict(json.loads(holder.read_text()), acquired_at="2026-01-05T09:30:00Z")))
     assert known.check().returncode == 0
-    (_, one), (_, two) = known.told()
+    (_, one), (_, two) = [t for t in known.told() if "overdue" in t[1]]   # the second is longer than given, too
     assert one.startswith("Rig lease overdue: late (run 2) holds the whole rig since ") and "It gave no reason." in one
     assert "since 5.1. 10:30 " in two
 
@@ -697,7 +697,7 @@ CLIENT = {"repo": "mediabox", "run_id": "heat", "acquired_at": "2026-12-30T11:56
           "expected_release_at": "2026-12-30T13:35:00Z", "resources": ["stream-snv"], "stale": False, "heartbeat_age_s": 18,
           "reason": None, "declared_hold_s": None}
 BOOKED = {"id": "b", "repo": "zbynekdrlik/mediabox", "run_id": None, "resources": ["stream-snv"], "from": "2026-12-30T11:35:00Z",
-          "max_hold_s": 2700, "used_by": None}
+          "max_hold_s": 2700, "used_by": None, "expires_at": "2026-12-30T15:35:00Z"}
 
 
 def _after(minutes, holder=(), bookings=(BOOKED,), taken=(), /, **doc):
@@ -735,11 +735,16 @@ def test_a_hold_longer_than_its_booking_is_told_to_dcontroller_once():
     ({}, [dict(BOOKED, repo="zbynekdrlik/smixer")], 15),
     ({}, [dict(BOOKED, **{"from": "2026-12-30T21:00:00Z"})], 15),  # tonight's
     ({}, [dict(BOOKED, max_hold_s="long")], 15),
+    ({}, [dict(BOOKED, expires_at="2026-12-30T12:10:00Z")], 45),   # over in the middle of the hold
+    ({}, [dict(BOOKED, expires_at="2026-12-30T11:56:24Z")], 15),   # over before it
+    ({"overdue": True}, [], 30),                                  # late: its own project's first, for 15 minutes
+    ({"overdue": True}, [BOOKED], 60),
     ({"repo": "zbynekdrlik/mediabox"}, [BOOKED], 45),
     ({"repo": "zbynekdrlik/songplayer"}, [], 30),
 ])
 def test_how_long_a_hold_may_last(holder, bookings, minutes):
-    assert [len(_after(m, holder, bookings).reports) for m in (minutes + 1, minutes + 1.1)] == [0, 1]
+    told = [[r for r in _after(m, holder, bookings).reports if r.id.startswith("longer:")] for m in (minutes + 1, minutes + 1.1)]
+    assert [len(t) for t in told] == [0, 1]
 
 
 @pytest.mark.parametrize("hour, minutes", [("00", 75), ("12", 0)])
@@ -758,13 +763,20 @@ def test_restreamer_may_only_at_night(monkeypatch, hour, minutes):
     ({"repo": "zbynekdrlik/dcontroller"}, {}),        # its own tests
     ({"repo": None}, {}),
     ({"acquired_at": None}, {}),
-    ({"overdue": True}, {}),                          # told as late, to its project first
     ({}, {"now": None}),
     ({}, {"bookings": None}),
 ])
 def test_what_is_not_judged_by_its_length(holder, doc):
     reports = _after(300, holder, [], **doc).reports
     assert [r for r in reports if r.id.startswith("longer:")] == []
+
+
+def test_a_hold_that_is_late_in_between_is_told_once():
+    """A beat every 20 minutes that moves its end by 15: in time and late by turns."""
+    [r] = _after(17, (), []).reports
+    late = _after(20, {"overdue": True}, [], [r.id])
+    assert [x.id for x in late.reports if x.id == r.id] == [] and r.id in late.kept
+    assert _after(21, (), [], late.kept).reports == []
 
 
 def test_a_server_without_its_resource_table_forgets_nothing():

@@ -305,20 +305,29 @@ def test_a_holder_without_the_account_in_its_name_is_the_same_project(tmp_path):
     assert [len(rlb.plan(str(tmp_path / "l"), ALL, [_held_by(who)], now)) for who in ("mediabox", "box", "o/mediabox")] == [0, 1, 0]
 
 
-def test_a_used_booking_is_listed_for_as_long_as_its_hold_can_last_but_admits_nothing_more(tmp_path):
-    """The watch reads from it how long the hold was given (#447)."""
+def test_a_booking_is_listed_for_as_long_as_a_hold_under_it_can_last_and_is_nothing_else_by_then(tmp_path):
+    """The watch reads from it how long a hold was given (#447); the client that took it binds nothing."""
     now = _now()
     lease = str(tmp_path / "l")
-    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", valid_for_s=600, now=now)
-    _grant(lease, repo=SONGPLAYER, max_hold_s=6000, reason="unused", valid_for_s=600, begins=now + timedelta(hours=2), now=now)
-    at = now + timedelta(seconds=599)
-    for _ in range(2):
-        assert rlb.bind(lease, RESTREAMER, "7", 6000, at, ALL)
-        end = at + timedelta(seconds=6060)
-        assert RESTREAMER in [b["repo"] for b in rlb.view(lease, end - timedelta(seconds=1))["bookings"]]
-        assert RESTREAMER not in [b["repo"] for b in rlb.view(lease, end)["bookings"]]
-        at -= timedelta(seconds=300)   # a second job of the run: counted from its own start
-    assert not _admit(lease, RESTREAMER, "7", 6000, now + timedelta(seconds=600)).ok, "past its expiry"
+    b = _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", valid_for_s=600, now=now)
+    over = now + timedelta(seconds=600)
+    ends = over + timedelta(seconds=6060)
+    assert [len(rlb.view(lease, t)["bookings"]) for t in (over, ends - timedelta(seconds=1), ends)] == [1, 1, 0]
+    assert rlb.plan(lease, ALL, [], over) == []
+    assert not _admit(lease, RESTREAMER, "7", 6000, over).ok and not rlb.bind(lease, RESTREAMER, "7", 6000, over, ALL)
+    _grant(lease, repo=SONGPLAYER, max_hold_s=600, reason="the hours of one that never came", now=over)
+    began = {"run_id": "7", "resources": ["stream-snv"]}
+    assert [rlb.serves_hold(b, dict(began, acquired_at=rls.format_ts(t)), over) for t in (over - timedelta(seconds=1), over)] == [True, False]
+    assert not rlb.serves_hold(b, dict(began, acquired_at=None), over)
+
+
+def test_a_used_booking_blocks_only_the_parts_its_run_holds_now(tmp_path):
+    lease = tmp_path / "rig-lease"
+    _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["strih-snv", "stream-snv"])
+    assert rlw.acquire(str(lease), _body(max_hold_s=6000, resources=["stream-snv"]), 5400).status == 200
+    _grant(lease, repo=SONGPLAYER, max_hold_s=600, reason="x", atoms=["strih-snv"])
+    with pytest.raises(ValueError, match=f"{RESTREAMER} has it"):
+        _grant(lease, repo=SONGPLAYER, max_hold_s=600, reason="x", atoms=["stream-snv"])
 
 
 def test_a_longer_hold_of_a_client_that_leaves_the_account_out_counts_from_its_acquire(tmp_path):
