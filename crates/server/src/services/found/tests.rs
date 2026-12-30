@@ -1591,3 +1591,44 @@ fn a_machine_that_says_no_problems_at_all_lets_no_service_stand_aside() {
         );
     }
 }
+
+/// stream-pp's machine service, 30.12.2026, 18:32 CET (#454): the units
+/// of both programs are user units, whose `enabled` it cannot read.
+const STREAM_PP: &str = r#"{"app": "machine", "version": "2.1.5", "health": "ok",
+    "problems": [], "contract": 2, "state": "on",
+    "machine": {"name": "stream-pp", "addresses": ["10.77.8.204"]}, "services": [
+    {"id": "obs", "app": "obs", "status_url": "http://10.77.8.204:8899/api/status",
+     "active": "active", "state": "on", "health": "warn",
+     "units": [{"name": "strih-obs.service", "load": "unknown", "enabled": "unknown",
+                "active": "active"}]},
+    {"id": "streamer", "app": "streamer",
+     "status_url": "http://10.77.8.204:8785/api/status",
+     "active": "inactive", "state": null, "health": null,
+     "units": [{"name": "streamer-engine.service", "load": "unknown", "enabled": "unknown",
+                "active": "inactive"}]}]}"#;
+
+#[test]
+fn the_program_whose_place_obs_has_stands_aside_and_is_asked_when_obs_is_off() {
+    let (machine, streamer) = ("10.77.8.204:8893", "10.77.8.204:8785");
+    let shown = |body: &str| {
+        let services = Services::new(&[machine.to_owned()]);
+        for _ in 0..2 * MISSES {
+            says(&services, machine, body);
+            services.find_listed();
+            if ids(&services).contains(&streamer.to_owned()) {
+                refuses(&services, streamer);
+            }
+        }
+        ids(&services).contains(&streamer.to_owned())
+    };
+    assert!(!shown(STREAM_PP));
+    // Neither runs: nobody has the place, and that is a trouble.
+    let off = with_entry(STREAM_PP, "obs", |e| e["state"] = "off".into());
+    assert!(shown(&off));
+    // It died, or its machine names it: it says so itself, or the machine.
+    let died = with_entry(STREAM_PP, "streamer", |e| e["active"] = "failed".into());
+    assert!(shown(&died));
+    // Another service that stands still without a word is asked as before.
+    let other = with_entry(STREAM_PP, "streamer", |e| e["app"] = "restreamer".into());
+    assert!(shown(&other));
+}

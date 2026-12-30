@@ -14,6 +14,7 @@ fn item(name: &str, state: ReadyState, why: &str, kind: ReadKind, target: &str) 
             target: target.into(),
             pointer: None,
         },
+        part_of: None,
     }
 }
 
@@ -975,4 +976,42 @@ fn a_lone_boxs_hover_says_what_it_is_and_its_entrys_whole_why() {
         hover(&g, Layer::Video, "cam1"),
         "cam1 · video · cambox\ncam1: not read: timed out"
     );
+}
+
+#[test]
+fn what_hangs_on_an_entry_that_is_not_ok_is_named_nowhere_but_in_the_hover() {
+    // PP, 30.12.2026 (#454): cam1 and cam4 were off, and so was their
+    // shading control, which the strih's service answers for.
+    let camera = |name| {
+        let why = "health bad: the picture is black";
+        item(name, ReadyState::Idle, why, ReadKind::Service, "cam4:8896")
+    };
+    let mut control = item(
+        "cam4 shading control",
+        ReadyState::Idle,
+        "/cameras/cam4/control is \"no-camera-link\", wanted \"ok\"",
+        ReadKind::Service,
+        "strih-pp:8770",
+    );
+    control.part_of = Some("cam4".into());
+    let t = tile(&set(vec![camera("cam4"), control.clone()])).unwrap();
+    assert_eq!(t.words, "cam4 not working");
+    assert!(
+        t.hover
+            .contains("cam4 shading control not working: /cameras")
+    );
+    let week = Readiness {
+        due: false,
+        ..set(vec![camera("cam4"), control.clone()])
+    };
+    assert_eq!(tile(&week).unwrap().words, "1 not ready");
+    // On its service's box: only a control whose camera gives a picture.
+    control.read.target = "10.0.7.21:9000".into();
+    let named = |c: &ReadyItem| {
+        let g = rig_with(std::slice::from_ref(c));
+        g.nodes.iter().filter(|n| !n.ready.is_empty()).count()
+    };
+    assert_eq!(named(&control), 0);
+    control.part_of = None;
+    assert_eq!(named(&control), 1);
 }

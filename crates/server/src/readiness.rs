@@ -94,6 +94,11 @@ pub struct Entry {
     /// The speed that link must run at, Mbit/s.
     #[serde(default)]
     pub mbit: Option<u32>,
+    /// The entry this one hangs on, by its name: while that one is not ok,
+    /// this one not working is its part and no trouble of its own (#454: a
+    /// camera that is off has no shading control either).
+    #[serde(default)]
+    pub part_of: Option<String>,
 }
 
 impl Entry {
@@ -235,6 +240,7 @@ pub fn judge(
                 state,
                 why,
                 read,
+                part_of: None,
             }
         })
         .collect()
