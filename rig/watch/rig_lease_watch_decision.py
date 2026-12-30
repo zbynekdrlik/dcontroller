@@ -15,7 +15,7 @@ A hold is its repo, run and `acquired_at` (an extend keeps that), so once a sess
 reported again, also when it was extended and is past its time again. What is no longer listed is forgotten.
 
 Who is told (airuleset#1498): of a hold its own project, then dcontroller, the lease's manager, then the owner; of an
-ask camera-box, which grants the bookings, then dcontroller, never the owner.
+ask dcontroller alone, which allots the rig (owner 30.12.2026, #445), never the owner.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ on sys.path)
 import rig_lease_state as rls  # noqa: E402
 
-MANAGER, GRANTER = common.US, "mediabox"
+MANAGER = common.US
 OWNER_AFTER_S = 1800
 
 
@@ -138,10 +138,8 @@ def _ask(a: dict) -> Report:
              f"{_minutes(hold_s)} (refused {_local(at)} local time; without a booking it may hold it for "
              f"{_minutes(a.get('ceiling_s'))}{hours}).")
     # The repository as the ask says it: a booking is compared with that, not with the project's name of today (#427).
-    asks = {GRANTER: f"Please answer it: grant a booking (rig_lease_booking.py grant --repo {a.get('repo') or '?'} on dev1) or "
-                     "refuse it.",
-            MANAGER: f"You get this because it reached no session of {GRANTER}, which grants the bookings: please see that "
-                     "the ask gets an answer."}
+    asks = {MANAGER: f"You allot the rig: answer that project with its hours (rig_lease_booking.py grant --repo {a.get('repo') or '?'} "
+                     "on dev1) or say why not now and when."}
     return Report(f"ask:{run}:{kind}:{hold_s}", f"ask {run} to {kind} {hold_s} s at {at}",
                   _messages(facts, a, asks, "asks"), None)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""issue 1580 (owner 7.12.2026) -- camera-box manages the rig: the FIFO line for the rig lease.
+"""issue 1580 (owner 7.12.2026) -- the FIFO line for the rig lease.
 
 On 7.12.2026 restreamer's HTTP acquire took the free rig twice within seconds while camera-box's
 release E2E had been waiting 10-30 min; both E2E runs timed out without a test. Whoever polled first
@@ -7,22 +7,22 @@ won the rig.
 
 Every acquirer that waits holds ONE ticket in `<lease dir>-queue.json` (beside the lease, never inside
 it: the dir's mere existence reads held=true):
-  - `rig-busy-gate.sh` beats its ticket before every wait sleep (a camera-box ticket = `priority`);
+  - `rig-busy-gate.sh` beats its ticket before every wait sleep;
   - `rig_lease_write.acquire` (the HTTP route restreamer and songplayer use) beats the acquirer's own
     ticket on every attempt, so a peer's 30 s retries keep it fresh.
 A ticket is FRESH for FRESH_S (three missed gate polls, six missed peer retries) after its last beat;
 a stale one is dropped at the next write, and a beat more than SKEW_S in the future is not fresh.
-The line's order: camera-box tickets first, then each group by its first ask (`since`), ties in
-arrival order. The HTTP acquire lets only the HEAD through; the winner's ticket is removed, and an
+The line's order: by the first ask (`since`), ties in arrival order; no project goes ahead of another
+(mediabox's gates did until dcontroller#445: who comes first is said by a booking). The HTTP acquire lets only the HEAD through; the winner's ticket is removed, and an
 empty line removes the file. dcontroller#259: a ticket carries the atoms its acquirer declared
-(`resources`; absent = the whole rig, as every camera-box ticket), and the HTTP acquire lets a waiter
+(`resources`; absent = the whole rig, as every ticket of a gate), and the HTTP acquire lets a waiter
 through whose atoms overlap no earlier waiter's (scripts/rig_lease_write.py); among overlapping ones the
-order above holds. Between two waiting camera-box gates the order is display only: a gate
+order above holds. Between two waiting gates the order is display only: a gate
 takes the lockdir directly (rig_lease_acquire), so they race by poll.
 
 The file: `{"tickets": [...], <the head ticket's repo, run_id, run_url, job, since, beat>}`. The
 top-level fields keep the 7.12 single-ticket shape for a reader still on that code; a 7.12 file (no
-`tickets`) reads as one camera-box ticket. Writes go through scripts/rig_lease_sidecar.py (flock +
+`tickets`) reads as one ticket. Writes go through scripts/rig_lease_sidecar.py (flock +
 atomic replace).
 
 CLI (called by rig-busy-gate.sh):
@@ -54,14 +54,14 @@ def _utcnow() -> datetime:
 
 
 def _tickets(data) -> list:
-    """The stored tickets in stored order; a 7.12 single-ticket file is one camera-box ticket."""
+    """The stored tickets in stored order; a 7.12 single-ticket file is one ticket."""
     if not isinstance(data, dict):
         return []
     stored = data.get("tickets")
     if isinstance(stored, list):
         return [t for t in stored if isinstance(t, dict) and t.get("repo") and t.get("run_id")]
     if data.get("repo") and data.get("run_id"):
-        return [dict({k: data.get(k) for k in _FIELDS}, priority=True)]
+        return [{k: data.get(k) for k in _FIELDS}]
     return []
 
 
@@ -71,11 +71,10 @@ def _fresh(ticket: dict, now: datetime) -> bool:
 
 
 def ordered(tickets: list, now: datetime) -> list:
-    """The fresh tickets in admission order: camera-box (priority) first, then by first ask; a stable
-    sort keeps arrival order between tickets of the same second."""
+    """The fresh tickets in admission order, by first ask; a stable sort keeps arrival order between
+    tickets of the same second."""
     def key(t):
-        since = rls.parse_ts(t.get("since")) or rls.parse_ts(t.get("beat")) or now
-        return (0 if t.get("priority") is True else 1, since)
+        return rls.parse_ts(t.get("since")) or rls.parse_ts(t.get("beat")) or now
     return sorted((t for t in tickets if _fresh(t, now)), key=key)
 
 
@@ -100,7 +99,7 @@ def _atoms(value):
 
 
 def beat(lease_dir: str, repo: str, run_id: str, run_url: str, job: str, now: datetime | None = None, *,
-         priority: bool = True, reason: str = "", max_hold_s: int | None = None,
+         reason: str = "", max_hold_s: int | None = None,
          resources: list | None = None) -> None:
     """Write (or refresh) this run's ticket; the first `since` of the same run stays, and so does its
     place among tickets of the same second. RESOURCES: the acquirer's atoms (None = the whole rig)."""
@@ -109,7 +108,7 @@ def beat(lease_dir: str, repo: str, run_id: str, run_url: str, job: str, now: da
     with rsc.locked(path):
         tickets = _tickets(rsc.read_json(path, "queue ticket"))
         ticket = {"repo": repo, "run_id": run_id, "run_url": run_url, "job": job,
-                  "since": rls.format_ts(now), "beat": rls.format_ts(now), "priority": bool(priority)}
+                  "since": rls.format_ts(now), "beat": rls.format_ts(now)}
         if reason:
             ticket["reason"] = reason
         if isinstance(max_hold_s, int) and not isinstance(max_hold_s, bool) and max_hold_s > 0:
@@ -139,13 +138,12 @@ def clear(lease_dir: str, run_id: str, repo: str | None = None, now: datetime | 
 def _entry(position: int, t: dict) -> dict:
     e = {"position": position}
     e.update({k: t.get(k) for k in _FIELDS})
-    e.update({"priority": t.get("priority") is True, "reason": t.get("reason"), "max_hold_s": t.get("max_hold_s"),
-              "resources": _atoms(t.get("resources"))})
+    e.update({"reason": t.get("reason"), "max_hold_s": t.get("max_hold_s"), "resources": _atoms(t.get("resources"))})
     return e
 
 
 def queue(lease_dir: str, now: datetime | None = None) -> list:
-    """The fresh line, head first: [{position, repo, run_id, run_url, job, since, beat, priority,
+    """The fresh line, head first: [{position, repo, run_id, run_url, job, since, beat,
     reason, max_hold_s, resources}]. Read without the lock (the file is only ever replaced whole)."""
     now = now or _utcnow()
     line = ordered(_tickets(rsc.read_json(queue_path(lease_dir), "queue ticket")), now)

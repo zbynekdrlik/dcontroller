@@ -37,6 +37,15 @@ The lease is held per resource (the atoms of `lease/rig-lease-resources.txt`): t
 
 A holder whose measurement must not be disturbed at all asks for `no_copies` (#400): `"no_copies": true` in `POST /rig-lease/acquire`, or `RIG_LEASE_HOLDER_NO_COPIES=1` for one that takes the lease through `lib/rig-lease.sh`. The answer then says `resources.<name>.no_copies: true`, and the remoteos gateway lets no background copy of a file through on that box (zbynekdrlik/remoteos-mcp#212); without it slow copies are let through while the box is held. A booking says nothing of it: the acquire does. The rig test and the release test ask for it.
 
+## Who has the rig, and when (#445)
+
+dcontroller allots the rig (owner 30.12.2026): which project works on which part of it, from when and for how long. mediabox says how a computer is set up and what must not be touched there, and asks for its own hours like every project. A project asks dcontroller's session: which part, from when, how long, the ticket.
+
+- **Up to 15 minutes** (restreamer 75 between 00:00 and 07:00, songplayer 30) nobody has to ask: the acquire goes by who asked first.
+- **Longer needs a booking**: `python3 /opt/rig-live/current/lease/rig_lease_booking.py grant --repo OWNER/NAME --resources stream-snv --from "2027-01-01 05:00" --max-hold-s 9000 --reason "..."`, by dcontroller's account alone (the CLI refuses every other; so does it a booking that overlaps another project's on the same part). `--from` is local time, left out = now; it stays usable for a day from then (`--valid-for-s`), because the one before may run late.
+- **The bookings are the plan**: `bookings` in `http://dev1.lan:8890/rig-lease.json`, and per venue under "Next" in the panel "Lease" of dcontroller's page "Rig test". A booking keeps nobody out: a part whose project is late or does not come is free for the others.
+- **Nobody gets a computer for days.** What runs beside others for long (a trial) is a guest: it holds no lease, runs while nobody needs the computer and goes off within five minutes when somebody does.
+
 ## The lease's shared parent
 
 The lease server runs as the dcontroller account; camera-box's scripts take the same lease locally as newlevel. Both write in dev1's `/var/lib/rig-lease`, which airuleset made with a per-uid ACL (airuleset#1485): `root:root 0770`, `user:newlevel:rwx`, `user:dcontroller:rwx`, the same as default entries, nothing for other accounts. The lockdir is `/var/lib/rig-lease/lock`, the queue and bookings sit beside it (`lock-queue.json`, `lock-bookings.json`), the marker file the server serves sits in `/run/rig-lease/serve` (tmpfs with the same per-uid ACL, made at boot by airuleset's `tmpfiles.d` entry: the mirror rewrites a few MB every 10 s), the write routes' token is `~/.secrets/rig-lease-token` (overridable: `RIG_LEASE_DIR`, `RIG_LEASE_SERVE_DIR`, `RIG_LEASE_TOKEN_FILE`).
@@ -53,7 +62,7 @@ A lease the server cannot look at (the parent missing or closed to its account, 
 | What | Asked in this order |
 |---|---|
 | a hold past its declared time: every entry of `holders` (the whole rig's holder and each scoped one) with its own `overdue`; for a holder that declared no hold (its end rolls with every beat) that its beats stopped. A hold is its repo, run and `acquired_at` | the holder's project (its repo's name), `dcontroller`, after 30 minutes the owner |
-| a new ask (a refused acquire or extend waiting for a booking): its repo, run, kind and length. An ask answered by a booking or an hour old is forgotten, so the run's next one is new | `mediabox` (it grants the bookings), `dcontroller`; never the owner |
+| a new ask (a refused acquire or extend waiting for a booking): its repo, run, kind and length. An ask answered by a booking or an hour old is forgotten, so the run's next one is new | `dcontroller` (it allots the rig); never the owner |
 
 - **A session**: `python3 -I ~/devel/airuleset/peer_channel.py send --project dcontroller --to <project>`, the text on stdin, at most 30 s. Exit 0 = a live session took it; anything else (no session, no link, a hung one) = the next receiver, and so is one that was asked 3 times in 10 minutes already (below). The text is the ask, in English: who holds what, since when, how long over, why, what the receiver should do, where to look.
 - **Once**: a report a session took is never sent again, also when the hold is extended and late again. Until then every check tries it again.

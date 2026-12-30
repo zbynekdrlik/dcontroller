@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """issue 1580 -- the small JSON files that live BESIDE the rig lease dir: one lock, one atomic write.
 
-The FIFO line (`<lease dir>-queue.json`, scripts/rig_lease_queue.py) and camera-box's bookings
+The FIFO line (`<lease dir>-queue.json`, scripts/rig_lease_queue.py) and dcontroller's bookings
 (`<lease dir>-bookings.json`, scripts/rig_lease_booking.py) are written by more than one process:
 rig-busy-gate.sh's queue CLI, the dev1 rig-lease-server's write routes and the booking CLI. Each
 read-modify-write takes an exclusive `fcntl.flock` on `<file>.lock`, and every write is a temp file in

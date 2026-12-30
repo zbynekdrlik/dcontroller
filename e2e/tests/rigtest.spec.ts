@@ -417,6 +417,24 @@ test("the venue's lease: free, held with its reason and end, amber once overdue 
     );
     expect(await row.evaluateAll((r) => r.map((e) => e.getAttribute("data-state")))).toEqual(["held", "silent", "held", "silent"]);
 
+    // Who comes next, under who has it now: who, why, from when to when (local
+    // time) and for which part; another venue's never shows.
+    const night = { repo: "o/night", reason: "its release", from: "2026-12-20T21:00:00Z", until: "2026-12-20T23:30:00Z", resources: ["stream-e2e"] };
+    const planned = lease.getByTestId("rigtest-lease-next");
+    await expect(planned).toHaveCount(0);
+    await say({ leases: { [RIG.venue]: { holders: [soak], next: [night, { ...night, repo: "o/later", resources: ["strih-e2e"] }] }, [RIG.other]: { holders: [], next: [{ ...night, repo: "o/far" }] } } });
+    await page.reload();
+    await expect(planned).toHaveText(
+      [
+        "nextnightits release20. 12. 2026 22:00:00 – 21. 12. 2026 0:30:00stream-e2e",
+        "nextlaterits release20. 12. 2026 22:00:00 – 21. 12. 2026 0:30:00strih-e2e",
+      ],
+      { timeout: 30_000 },
+    );
+    await expect(row).toHaveCount(1);
+    await expect(lease).toHaveAttribute("data-state", "held");
+    expect((await planned.first().boundingBox())!.y).toBeGreaterThan((await row.boundingBox())!.y);
+
     // A rig server that does not say the leases (installed before them), or
     // could not read them: said, never free, the page whole otherwise.
     for (const [body, words] of [

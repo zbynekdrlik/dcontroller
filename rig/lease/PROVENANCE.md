@@ -170,3 +170,13 @@ The view answered `held: false` whenever `os.path.isdir(<lockdir>)` was false, a
 | `rig/lease/rig-lease-server.py` | `GET /rig-lease.json` (scoped too) is 503 `{"error"}` on `LeaseUnread`; the marker route 503 when its dir is missing or its dir or file is closed (404 stays for an absent or untrusted file, a link, a directory in its place); both logged once per change |
 | `rig/lease/rig_serve_files.py` | `ReadLog`, the once-per-change log; `read_mirror` raises when the file's dir is missing |
 | `rig/tests/test_rig_lease_unread_259.py` | new |
+
+## Allotted by dcontroller (dcontroller#445, owner 30.12.2026)
+
+| File | Change |
+|---|---|
+| `rig/lease/rig_lease_booking.py` | a booking says `from` and `resources` and admits a hold only from then on and for these parts; `grant` refuses one that overlaps another repo's on the same part; `plan` lists a venue's next ones; `grant` / `revoke` run only for the account that owns `/opt/rig-live` (`RIG_LIVE_ROOT` in the tests). One without the two fields serves as before |
+| `rig/lease/rig_lease_write.py` | the parts asked for (an extend: the parts held) go to the booking; both 403s carry `ask`, whose session gives a booking |
+| `rig/lease/rig_lease_queue.py` | no `priority`: the line goes by who asked first, mediabox's gates too |
+| `rig/lease/rig_test_routes.py` | each venue's `next` beside its `holders` |
+| `rig/watch/rig_lease_watch_decision.py` | an ask goes to dcontroller alone |

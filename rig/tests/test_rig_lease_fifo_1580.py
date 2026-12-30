@@ -3,7 +3,7 @@
 7.12.2026 19:39:09: restreamer's HTTP acquire took the rig the second songplayer released it, ahead of
 a camera-box run that had waited since ~19:29 -- whoever polled first won. Now every acquirer that
 cannot take the rig holds a ticket in `<lease dir>-queue.json` (beaten by its own retries, stale after
-FRESH_S), a camera-box gate ticket goes to the head, and the HTTP acquire lets only the head through.
+FRESH_S), the line goes by who asked first, and the HTTP acquire lets only the head through.
 """
 from __future__ import annotations
 
@@ -77,23 +77,23 @@ def test_two_waiting_acquirers_get_the_rig_in_the_order_they_asked(tmp_path):
     assert rlw.acquire(str(lease), _body(*SP), 5400).status == 409
 
 
-def test_a_waiting_camera_box_run_goes_to_the_head_of_the_line(tmp_path):
+def test_no_project_goes_ahead_of_one_that_asked_before_it(tmp_path):
+    """mediabox's gates went to the head until dcontroller#445 (owner 30.12.2026: dcontroller allots the rig)."""
     lease = tmp_path / "rig-lease"
     _hold_by_camera_box(lease)
     assert rlw.acquire(str(lease), _body(*RS), 5400).status == 409
     rlq.beat(str(lease), now=_now() + timedelta(seconds=5), **CB)
     line = rlq.queue(str(lease), _now() + timedelta(seconds=5))
-    assert [(q["repo"], q["priority"]) for q in line] == [(CB["repo"], True), (RS[0], False)]
+    assert [(q["position"], q["repo"]) for q in line] == [(1, RS[0]), (2, CB["repo"])]
     _free(lease)
-    refused = rlw.acquire(str(lease), _body(*RS), 5400)
-    assert refused.status == 409 and refused.payload["queued"]["repo"] == CB["repo"]
+    assert rlw.acquire(str(lease), _body(*RS), 5400).status == 200
 
 
 def test_a_head_that_stopped_asking_loses_its_place(tmp_path):
     lease = tmp_path / "rig-lease"
     t0 = _now()
-    rlq.beat(str(lease), *RS, "https://x", "e2e", now=t0 - timedelta(seconds=rlq.FRESH_S + 5), priority=False)
-    rlq.beat(str(lease), *SP, "https://y", "deploy", now=t0, priority=False)
+    rlq.beat(str(lease), *RS, "https://x", "e2e", now=t0 - timedelta(seconds=rlq.FRESH_S + 5))
+    rlq.beat(str(lease), *SP, "https://y", "deploy", now=t0)
     assert [q["repo"] for q in rlq.queue(str(lease), t0)] == [SP[0]]
     assert rlw.acquire(str(lease), _body(*SP), 5400).status == 200
 
@@ -108,13 +108,13 @@ def test_the_winner_leaves_the_line_and_an_empty_line_leaves_no_file(tmp_path):
     assert not os.path.exists(rlq.queue_path(str(lease)))
 
 
-def test_the_7_12_single_ticket_file_is_read_as_a_camera_box_ticket(tmp_path):
+def test_the_7_12_single_ticket_file_is_read_as_a_ticket(tmp_path):
     lease = str(tmp_path / "rig-lease")
     now = _now()
     with open(rlq.queue_path(lease), "w") as f:
         json.dump(dict(CB, since=rls.format_ts(now), beat=rls.format_ts(now)), f)
     [head] = rlq.queue(lease, now)
-    assert head["repo"] == CB["repo"] and head["priority"] is True
+    assert head["repo"] == CB["repo"]
     assert rlw.acquire(lease, _body(*RS), 5400).status == 409
 
 
@@ -122,12 +122,11 @@ def test_the_file_s_top_level_mirrors_the_head_for_an_old_reader(tmp_path):
     """A lease server still on the 7.12 code reads only the top-level ticket fields."""
     lease = str(tmp_path / "rig-lease")
     now = _now()
-    rlq.beat(lease, *RS, "https://x", "e2e", now=now, priority=False)
+    rlq.beat(lease, *RS, "https://x", "e2e", now=now)
     rlq.beat(lease, now=now + timedelta(seconds=1), **CB)
     data = json.loads(open(rlq.queue_path(lease)).read())
-    assert (data["repo"], data["run_id"]) == (CB["repo"], CB["run_id"])
-    assert data["beat"] == rls.format_ts(now + timedelta(seconds=1))
-    assert [t["repo"] for t in data["tickets"]] == [CB["repo"], RS[0]]
+    assert (data["repo"], data["run_id"], data["beat"]) == (*RS[:2], rls.format_ts(now))
+    assert [t["repo"] for t in data["tickets"]] == [RS[0], CB["repo"]]
 
 
 def test_two_camera_box_waiters_keep_both_tickets(tmp_path):
@@ -146,15 +145,15 @@ def test_the_cli_takes_a_reason_and_a_hold_and_lists_the_line(tmp_path):
     subprocess.run(cli + ["beat", lease, CB["repo"], CB["run_id"], CB["run_url"], CB["job"],
                           "camera-box full-path E2E", "5400"], check=True)
     out = json.loads(subprocess.run(cli + ["list", lease], check=True, capture_output=True, text=True).stdout)
-    assert [(q["repo"], q["reason"], q["max_hold_s"], q["priority"]) for q in out] == \
-        [(CB["repo"], "camera-box full-path E2E", 5400, True)]
+    assert [(q["repo"], q["reason"], q["max_hold_s"]) for q in out] == \
+        [(CB["repo"], "camera-box full-path E2E", 5400)]
     assert subprocess.run(cli + ["beat", lease, "only", "three"], capture_output=True).returncode == 2
 
 
 def test_a_ticket_beaten_in_the_future_is_not_fresh_for_ever(tmp_path):
     lease = str(tmp_path / "rig-lease")
     now = _now()
-    rlq.beat(lease, *RS, "https://x", "e2e", now=now + timedelta(days=365), priority=False)
+    rlq.beat(lease, *RS, "https://x", "e2e", now=now + timedelta(days=365))
     assert rlq.queue(lease, now) == []
 
 

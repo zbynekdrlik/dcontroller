@@ -76,12 +76,12 @@ def test_other_repos_have_no_window(tmp_path):
     assert rlb.admit(str(tmp_path / "rig-lease"), SONGPLAYER, "1", 1800, _at(14)).ok
 
 
-def test_a_camera_box_booking_lets_restreamer_in_by_day(tmp_path):
+def test_a_booking_lets_restreamer_in_by_day(tmp_path):
     lease = str(tmp_path / "rig-lease")
     now = _at(14)
     rlb.grant(lease, repo=RESTREAMER, max_hold_s=3600, reason="release 0.29.80 by day, owner OK",
-              valid_for_s=7200, now=now)
-    adm = rlb.admit(lease, RESTREAMER, "1", 3600, now)
+              atoms=["stream-snv"], valid_for_s=7200, now=now)
+    adm = rlb.admit(lease, RESTREAMER, "1", 3600, now, atoms=["stream-snv"])
     assert adm.ok and adm.booking is not None
 
 
@@ -97,7 +97,7 @@ def test_a_daytime_acquire_answers_403_with_the_window_and_records_the_ask(tmp_p
     lease = tmp_path / "rig-lease"
     reply = rlw.acquire(str(lease), _body(), 5400, now=_at(18, 30))
     assert reply.status == 403
-    assert reply.payload == {"acquired": False, "error": "booking_required", "ceiling_s": 4500,
+    assert reply.payload == {"acquired": False, "error": "booking_required", "ask": "dcontroller", "ceiling_s": 4500,
                              "window": WINDOW, "max_hold_s": 3600}
     assert not (lease / "holder.json").exists(), "nothing held"
     asks = json.loads(pathlib.Path(rlb.bookings_path(str(lease))).read_text())["asks"]
