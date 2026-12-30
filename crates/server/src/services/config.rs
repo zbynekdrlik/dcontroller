@@ -111,6 +111,12 @@ impl Services {
         }
     }
 
+    /// `id`'s config alone as it is now, with its ETag: for a reader that
+    /// asks again and again and says a failure itself (#457).
+    pub(crate) fn config_now(&self, id: &str) -> Result<(Value, Option<String>), String> {
+        json_of("config", self.get(id, "/api/config", CONFIG_WAIT))
+    }
+
     /// Whether `id` serving no settings (`none`) is news for the log: true
     /// the first time it serves none; a read that finds settings (or an
     /// error) forgets it, so a later absence is said again.

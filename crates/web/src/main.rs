@@ -29,6 +29,7 @@ mod hist;
 mod lamps;
 mod lat;
 mod leg;
+mod lipsync;
 mod locks;
 mod losing;
 mod machine;
@@ -156,10 +157,13 @@ fn App() -> impl IntoView {
         machine_note: RwSignal::new(None),
         services: RwSignal::new(None),
         ready: RwSignal::new(readiness::Now::default()),
+        lipsync: RwSignal::new(mcontrol_api::Lipsync::default()),
         addresses: RwSignal::new(mcontrol_api::Addresses::default()),
         losing: RwSignal::new(Vec::new()),
     };
     provide_context(mp);
+    // The broadcast's sound beside its picture (#457): the last fix's answer.
+    provide_context(lipsync::LipCtl::new());
     // A rig service's settings form (#197), kept across the detail's redraws.
     provide_context(svcpanel::SvcCtl::new());
     // A tally service's change dialog and last answer (#246).

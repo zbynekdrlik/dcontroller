@@ -9,6 +9,7 @@ mod http_alarms;
 mod http_carry;
 mod http_channel;
 mod http_leader;
+mod http_lipsync;
 mod http_locks;
 mod http_machine;
 mod http_ports;

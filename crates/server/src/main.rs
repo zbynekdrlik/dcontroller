@@ -266,10 +266,13 @@ async fn serve(path: PathBuf) -> anyhow::Result<()> {
             cfg.alarms.clone(),
             cfg.video_nodes_url.as_deref(),
         )),
+        lipsync: Arc::new(mcontrol::lipsync::Lipsync::new(cfg.lipsync.clone())),
         locks: Arc::new(cfg.lock.clone()),
     };
     // The venue's alarms (#259 step 5): judged from the readers above.
     mcontrol::alarms::start(shared.clone(), Arc::clone(&stop));
+    // Whether the broadcast's sound fits its picture (#457).
+    mcontrol::lipsync::start(shared.clone(), Arc::clone(&stop));
     // The boxes' names and pages (#345).
     mcontrol::addresses::start(shared.clone(), Arc::clone(&stop));
     let router = mcontrol::address::one_address(app(&cfg.web_dir, shared), cfg.tls.as_ref());

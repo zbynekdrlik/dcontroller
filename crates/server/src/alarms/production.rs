@@ -87,22 +87,45 @@ impl Read {
         Some(of.is_some() && self.streams(services) == Some(true))
     }
 
+    /// Whether its service answered since the start.
+    pub fn asked(&self, services: &[Service]) -> bool {
+        self.of(services).is_some_and(|s| s.age_s.is_some())
+    }
+
+    /// The services of the programs that can stream, on its service's
+    /// machine: OBS and streamer, installed beside each other.
+    fn streamers<'a>(&self, services: &'a [Service]) -> Vec<&'a Service> {
+        let Some(of) = self.of(services) else {
+            return Vec::new();
+        };
+        let machine = |s: &Service| s.machine.as_ref().map(|m| m.name.to_ascii_lowercase());
+        (services.iter())
+            .filter(|s| {
+                matches!(
+                    s.app.as_deref(),
+                    Some(mcontrol_api::OBS | mcontrol_api::STREAMER)
+                )
+            })
+            .filter(|s| {
+                s.host.eq_ignore_ascii_case(&of.host)
+                    || machine(s).is_some_and(|m| Some(m) == machine(of))
+            })
+            .collect()
+    }
+
+    /// The one of them that runs now; `None` while neither says so, or both
+    /// do.
+    pub fn program<'a>(&self, services: &'a [Service]) -> Option<&'a Service> {
+        let mut on = (self.streamers(services).into_iter()).filter(|s| heard(s) && !s.off());
+        on.next().filter(|_| on.next().is_none())
+    }
+
     /// What the service of the program that streams on its service's
     /// machine says: OBS's own (`app: obs`), or streamer (#434). Of the two,
     /// installed beside each other, the one that runs has the word.
     pub fn obs(&self, services: &[Service]) -> Obs {
-        let Some(of) = self.of(services) else {
-            return Obs::Untold;
-        };
-        let machine = |s: &Service| s.machine.as_ref().map(|m| m.name.to_ascii_lowercase());
-        let there = |s: &&Service| {
-            s.host.eq_ignore_ascii_case(&of.host)
-                || machine(s).is_some_and(|m| Some(m) == machine(of))
-        };
-        let of = |app: &str| {
-            let mut there = services.iter().filter(there);
-            there.find(|s| s.app.as_deref() == Some(app))
-        };
+        let there = self.streamers(services);
+        let of = |app: &str| (there.iter()).find(|s| s.app.as_deref() == Some(app));
         let obs = of(mcontrol_api::OBS).map(|s| match s.health.as_deref() {
             Some("ok") if heard(s) && s.off() => Obs::Off,
             Some("ok") if heard(s) => Obs::Runs,

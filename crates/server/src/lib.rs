@@ -19,6 +19,7 @@ pub mod history;
 pub mod infopoll;
 pub mod known;
 pub mod latency;
+pub mod lipsync;
 pub mod locks;
 pub mod losses;
 pub mod machine;
@@ -177,6 +178,11 @@ pub struct Config {
     /// judged.
     #[serde(default)]
     pub alarms: Option<alarms::Config>,
+    /// Who measures whether the broadcast's sound fits its picture (#457):
+    /// `[lipsync] service, venue`. Site facts: in the box's config. Without
+    /// it the Map says nothing of it.
+    #[serde(default)]
+    pub lipsync: Option<lipsync::Config>,
     /// What only one works in at a time (#406): `[[lock]] id, name,
     /// machine`, a set of the hall's sound computer. Site facts: in the
     /// box's config. Without one there is nothing to lock.
@@ -215,6 +221,10 @@ impl Config {
             a.production
                 .check(&service_ids)
                 .map_err(anyhow::Error::msg)?;
+        }
+        if let Some(l) = &cfg.lipsync {
+            let on_air = (cfg.alarms.as_ref()).is_some_and(|a| a.production.on_air.is_some());
+            lipsync::check(l, &service_ids, on_air).map_err(anyhow::Error::msg)?;
         }
         mcontrol_api::check_locks(&cfg.lock).map_err(anyhow::Error::msg)?;
         dstackver::check(&cfg.dstack_pins).map_err(anyhow::Error::msg)?;
@@ -333,6 +343,8 @@ pub struct Shared {
     pub rigtest: std::sync::Arc<rigtest::RigTest>,
     /// The venue's alarms as the box judges them (#259 step 5).
     pub alarms: std::sync::Arc<alarms::Alarms>,
+    /// Whether the broadcast's sound fits its picture (#457).
+    pub lipsync: std::sync::Arc<lipsync::Lipsync>,
     /// What only one works in at a time (#406, config `[[lock]]`).
     pub locks: std::sync::Arc<Vec<mcontrol_api::LockSpec>>,
 }
@@ -1300,6 +1312,8 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/far", get(far_report).post(far_action))
         .route("/api/services", get(services_now))
         .route("/api/readiness", get(readiness::route))
+        .route("/api/lipsync", get(lipsync::route))
+        .route("/api/lipsync/fix", axum::routing::post(lipsync::fix))
         .route("/api/addresses", get(addresses::route))
         .route("/api/alarms", get(alarms::route))
         // The plan of the venue's events (#386).

@@ -1,0 +1,191 @@
+//! Whether the broadcast's sound fits its picture (#457): the readings the
+//! lip-sync service makes of the running broadcast, judged together, and
+//! the one change that puts a sound beside its picture right. The server
+//! judges (`lipsync.rs`); `GET /api/lipsync` gives it, the Map's head says
+//! it, `POST /api/lipsync/fix` makes the confirmed change.
+
+use serde::{Deserialize, Serialize};
+
+/// How far the sound may be from the picture either way, ms (the owner's
+/// ruling of 17.9.2026: one tolerance everywhere).
+pub const BAND_MS: i64 = 30;
+/// The newest readings a verdict comes from.
+pub const COUNTED: usize = 5;
+/// From how many readings beyond the band on a change is offered.
+pub const SURE: usize = 2;
+
+/// `GET /api/lipsync`: nothing (`Quiet`) while nothing is broadcast.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lipsync {
+    pub state: LipState,
+    /// How late the sound comes after its picture, ms; negative: too early.
+    /// `None` before the first reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late_ms: Option<i64>,
+    /// How many readings it comes from.
+    pub readings: usize,
+    /// The newest one's time, unix seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+    /// The change that puts it right, while one is offered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<LipFix>,
+    /// The measuring service, by its id, while its newest word is a number:
+    /// what it calls wrong then is this, said better here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub covers: Option<String>,
+}
+
+impl Lipsync {
+    /// The event's entry `item` says only that the measuring service calls
+    /// the lateness said here wrong.
+    pub fn says(&self, item: &crate::ReadyItem) -> bool {
+        let of = |id: &String| item.read.target.eq_ignore_ascii_case(id);
+        matches!(self.state, LipState::Fits | LipState::Maybe | LipState::Off)
+            && self.covers.as_ref().is_some_and(of)
+            && (item.read.pointer.as_deref()).is_some_and(|p| p.starts_with("/venues/"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LipState {
+    /// Nothing is broadcast, or nothing measures it here.
+    #[default]
+    Quiet,
+    /// On the air, no reading that counts yet.
+    Measuring,
+    Fits,
+    /// One reading beyond the band: said, nothing offered.
+    Maybe,
+    /// Beyond the band, reading after reading.
+    Off,
+}
+
+/// How long the program that makes the broadcast holds its sound: as it is
+/// and as it should be. The page sends back what it showed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LipFix {
+    /// The program's service, by its id.
+    pub service: String,
+    /// The program and its machine, for the eye.
+    pub program: String,
+    pub before_ms: i64,
+    pub after_ms: i64,
+    /// The last change made it worse: this one takes it back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub back: bool,
+}
+
+/// The answer to a fix: `ok: false` with the reason in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LipFixed {
+    pub ok: bool,
+    pub message: String,
+}
+
+/// The verdict over `late`, each reading's lateness in ms, oldest first:
+/// the state and the median of the last [`COUNTED`].
+pub fn verdict(late: &[i64]) -> (LipState, Option<i64>) {
+    let mut last = late[late.len().saturating_sub(COUNTED)..].to_vec();
+    if last.is_empty() {
+        return (LipState::Measuring, None);
+    }
+    last.sort_unstable();
+    let mid = last.len() / 2;
+    let median = if last.len() % 2 == 1 {
+        last[mid]
+    } else {
+        i64::midpoint(last[mid - 1], last[mid])
+    };
+    if median.abs() <= BAND_MS {
+        return (LipState::Fits, Some(median));
+    }
+    let beyond = last
+        .iter()
+        .filter(|m| m.abs() > BAND_MS && m.signum() == median.signum())
+        .count();
+    let state = if beyond >= SURE {
+        LipState::Off
+    } else {
+        LipState::Maybe
+    };
+    (state, Some(median))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_reading_beside_the_band_is_said_and_two_offer_the_change() {
+        let v = |late: &[i64]| verdict(late);
+        assert_eq!(v(&[]), (LipState::Measuring, None));
+        assert_eq!(v(&[0]), (LipState::Fits, Some(0)));
+        // Poprad, 30.12.2026, 18:27 and 18:30.
+        assert_eq!(v(&[80]), (LipState::Maybe, Some(80)));
+        assert_eq!(v(&[80, 80]), (LipState::Off, Some(80)));
+        assert_eq!(v(&[-80, -120]), (LipState::Off, Some(-100)));
+        // SyncNet reads in steps of 40 ms: between two steps is no fault, a
+        // steady step is.
+        assert_eq!(v(&[0, 40, 0, 40]), (LipState::Fits, Some(20)));
+        assert_eq!(v(&[40, 40]), (LipState::Off, Some(40)));
+        // Two that contradict each other say nothing sure.
+        assert_eq!(v(&[0, 80]), (LipState::Maybe, Some(40)));
+        // One stray reading among good ones.
+        assert_eq!(v(&[0, 0, 80, 0]), (LipState::Fits, Some(0)));
+        // Only the last five count.
+        assert_eq!(v(&[80, 80, 80, 0, 0, 0, 0, 0]), (LipState::Fits, Some(0)));
+    }
+
+    #[test]
+    fn the_measuring_services_own_red_word_is_said_here_only_while_it_is_the_lateness() {
+        let item = |target: &str, pointer: Option<&str>| crate::ReadyItem {
+            name: "lip-sync".into(),
+            read: crate::ReadyRead {
+                target: target.into(),
+                pointer: pointer.map(Into::into),
+                ..crate::ReadyRead::default()
+            },
+            ..crate::ReadyItem::default()
+        };
+        let lip = item("10.0.0.12:9898", Some("/venues/pp/health"));
+        let l = Lipsync {
+            state: LipState::Off,
+            covers: Some("10.0.0.12:9898".into()),
+            ..Lipsync::default()
+        };
+        assert!(l.says(&lip));
+        assert!(!l.says(&item("10.0.0.13:8780", Some("/venues/pp/health"))));
+        assert!(!l.says(&item("10.0.0.12:9898", None)), "it does not answer");
+        // Its newest word is another one: no sound in the broadcast.
+        assert!(
+            !Lipsync {
+                covers: None,
+                ..l.clone()
+            }
+            .says(&lip)
+        );
+        // Nothing is said here yet.
+        for state in [LipState::Quiet, LipState::Measuring] {
+            assert!(!Lipsync { state, ..l.clone() }.says(&lip));
+        }
+    }
+
+    #[test]
+    fn a_page_reads_an_answer_that_says_nothing_as_quiet() {
+        let l: Lipsync = serde_json::from_str("{}").unwrap();
+        assert_eq!(l, Lipsync::default());
+        assert_eq!(l.state, LipState::Quiet);
+        let l: Lipsync = serde_json::from_str(
+            r#"{"state": "off", "late_ms": 80, "readings": 2, "at": 5,
+                "fix": {"service": "a:1", "program": "obs", "before_ms": 364, "after_ms": 284}}"#,
+        )
+        .unwrap();
+        assert_eq!((l.state, l.late_ms), (LipState::Off, Some(80)));
+        assert!(!l.fix.unwrap().back);
+    }
+}

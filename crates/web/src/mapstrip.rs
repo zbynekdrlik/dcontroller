@@ -219,13 +219,23 @@ pub fn strip(
 ) -> AnyView {
     let ctl = expect_context::<Ctl>();
     let m = expect_context::<MapCtl>();
-    let alarms = expect_context::<crate::alarms::Open>().0.get();
+    let mut alarms = expect_context::<crate::alarms::Open>().0.get();
     // The venue's event set (#294): each trouble by itself while it is due,
-    // else one grey count.
+    // else one grey count. What the sound's own tile says is not said again
+    // (#457).
     let event = m.ready.with(|now| {
-        let r = now.shown();
-        r.map(|r| all.with(|g| crate::readiness::due(r, g)))
-            .unwrap_or_default()
+        let Some(r) = now.shown() else {
+            return Vec::new();
+        };
+        let told = m.lipsync.with(|l| {
+            alarms.items.retain(|a| {
+                !r.items
+                    .iter()
+                    .any(|i| a.of("event") == Some(i.name.as_str()) && l.says(i))
+            });
+            crate::lipsync::without_repeats(r, l)
+        });
+        all.with(|g| crate::readiness::due(&told, g))
     });
     let count = m.ready.with(crate::readiness::Now::tile);
     let mut rig = ctl.devices.with(|d| {
@@ -286,7 +296,7 @@ pub fn strip(
     });
     view! {
         <section class="tiles" data-testid="map-tiles-top">
-            {on_air}{list}{count.map(Tile::view)}{rest}{good}
+            {on_air}{crate::lipsync::tile()}{list}{count.map(Tile::view)}{rest}{good}
         </section>
     }
     .into_any()
