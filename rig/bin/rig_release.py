@@ -59,6 +59,7 @@ sys.path.insert(0, str(HERE))
 import rig_links_check  # noqa: E402
 import rig_test as rt  # noqa: E402
 import rig_test_store as store  # noqa: E402
+import streamer  # noqa: E402
 import vswitcher  # noqa: E402
 from release import box, broadcast, cuts, decode, judge, live_lock, painter, stream_obs, tones  # noqa: E402
 
@@ -399,6 +400,8 @@ class RigRelease(rt.RigTest):
     def _still_ours(self, step: str) -> None:
         if self._event_live()[0] is True:
             self.need(rt.Step(step, False, [f"{rt.RESTREAMER}: an event went live: the test ends"]), error=True)
+        if self.stream_app == streamer.APP and self.marker:
+            self._test_on_air(step)
         if self.sent_since is not None:
             self._alone(step)
         try:
@@ -413,6 +416,17 @@ class RigRelease(rt.RigTest):
                 raise cuts.NotDone(f"somebody put {cuts.graphic(*now['over'])} over the program")
             if self.strih.file and (gone := self.strih.records(now)):
                 raise cuts.NotDone(gone)
+
+    def _test_on_air(self, step: str) -> None:
+        """What a person puts on the air in TEST's place has no marker, and streamer lets a tool end its own recording and
+        broadcast only under TEST: so the test ends at once, and says what still runs."""
+        try:
+            on = self.ports.http_json(f"{streamer.api(self.boxes['stream'])}/state", rt.READ_TIMEOUT_S)["program"]
+        except cuts.NOT_READ as exc:
+            print(f"rig-release: {self.obs_name} was not read: {_why(exc)}", file=sys.stderr)
+            return
+        if on != streamer.TEST:
+            self.need(rt.Step(step, False, [f"{self.obs_name}: somebody put '{on}' on the air: the test ends"]), error=True)
 
     def _viewers(self) -> dict:
         of = super()._viewers()

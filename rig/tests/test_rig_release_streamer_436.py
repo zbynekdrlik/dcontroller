@@ -57,7 +57,7 @@ def test_without_test_on_the_air_there_is_no_marker(streamer, do):  # noqa: F811
 
 def test_a_streamer_that_is_too_old_for_this_test_is_said(streamer, do):  # noqa: F811
     streamer(**ON_AIR, version="0.8.0", broadcast={"on": False, "state": "off"})
-    assert do("burn") == (2, "stream-obs: streamer 0.8.0 does not say where it sends: this test needs 0.9.0 or a newer one")
+    assert do("burn") == (2, "stream-obs: streamer 0.8.0 does not say where it sends (`broadcast.to`, from 0.9.0 on)")
 
 
 # --- the recording -----------------------------------------------------------------------------------------
@@ -102,7 +102,17 @@ def test_what_runs_already_is_somebody_elses(streamer, do, command, output):  # 
 def test_a_begin_that_streamer_refuses_changed_nothing(streamer, do, command, output):  # noqa: F811
     stand = streamer(program="pro", preview="post")
     assert do(command) == (2, f"stream-obs: streamer refused the {output}: this client is a tool")
-    assert stand.state[output]["on"] is False
+    assert stand.state[output]["on"] is False and not do.state.exists(), "a service that begins then is none of the clean-up's"
+
+
+@pytest.mark.parametrize("command, output", [("record", "recording"), ("send", "broadcast")])
+def test_somebody_who_was_faster_is_not_taken_for_this_test(streamer, do, command, output):  # noqa: F811
+    """The command changes nothing then, and is not refused."""
+    stand = streamer(**ON_AIR)
+    stand.during = lambda name: stand.switch(output, True, "page")
+    rc, why = do(command)
+    assert rc == 2 and why == f"stream-obs: streamer {'records' if output == 'recording' else 'broadcasts'} already, for page"
+    assert stand.state[output]["by"] == "page" and not do.state.exists()
 
 
 def test_a_recording_that_writes_nothing_is_not_done_and_is_ended(program, tmp_path, monkeypatch):
@@ -111,27 +121,51 @@ def test_a_recording_that_writes_nothing_is_not_done_and_is_ended(program, tmp_p
     monkeypatch.setattr(stream_streamer, "WRITES_S", 0.3)
     with pytest.raises(outcome.NotDone, match=r"^streamer was asked to record and writes no file in 0.3 s$"):
         stream_streamer.record(there, tmp_path / "state")
-    assert stream_streamer.stop(there, tmp_path / "state", 0.5) == ("the recording is stopped, streamer wrote no file then", None)
+    assert stream_streamer.stop(there, tmp_path / "state", 0.5) == ("the recording is stopped, streamer wrote no file", None)
     assert stand.state["recording"]["on"] is False
 
 
-def test_a_begin_whose_answer_was_lost_is_ended(streamer, do):  # noqa: F811
+def test_writing_without_a_name_is_no_file_yet(program, tmp_path, monkeypatch):
+    stand, there = program
+    monkeypatch.setattr(stream_streamer, "WRITES_S", 0.3)
+    switch = stand.switch
+    monkeypatch.setattr(stand, "switch", lambda *a: (switch(*a), stand.state["recording"].pop("file", None)))
+    with pytest.raises(outcome.NotDone, match="writes no file"):
+        stream_streamer.record(there, tmp_path / "state")
+
+
+@pytest.mark.parametrize("begin, end, output", [("record", "stop", "recording"), ("send", "quiet", "broadcast")])
+def test_a_begin_whose_answer_was_lost_is_ended(streamer, do, begin, end, output):  # noqa: F811
     stand = streamer(**ON_AIR)
     stand.breaks = 503
-    assert do("record")[0] == 1 and stand.state["recording"]["on"] is True
+    assert do(begin)[0] == 1 and stand.state[output]["on"] is True and do.state.read_text() == ""
     stand.breaks = None
-    assert do("stop", "--ran", "1")[1] == {"said": "the recording is stopped", "path": FILE, "at": None}
+    stand.state[output]["sinceMs"] -= 60_000
+    rc, said = do(end, "--ran", "1")
+    assert rc == 1 and said["said"].endswith("not since this test asked for it 1 s ago: left on, check who started it")
+    stand.state[output]["sinceMs"] += 60_000
+    assert do(end, "--ran", "1")[0] == 0 and stand.state[output]["on"] is False
 
 
-def test_a_recording_in_two_files_is_none_to_judge(streamer, do):  # noqa: F811
+def test_a_file_that_never_becomes_complete_is_said(program, tmp_path, monkeypatch):
+    stand, there = program
+    stand.closing = 10**6
+    monkeypatch.setattr(stream_streamer, "CLOSES_S", 0.3)
+    stream_streamer.record(there, tmp_path / "state")
+    with pytest.raises(outcome.NotDone, match=r"^the recording is stopped, its file '2026-12-30 01-21-40.mkv' is not complete after 0.3 s$"):
+        stream_streamer.stop(there, tmp_path / "state", 0.5)
+
+
+@pytest.mark.parametrize("then, said", [("2026-12-30 01-25-00.mkv", "'2026-12-30 01-25-00.mkv'"), (None, "no file")])
+def test_a_recording_that_broke_off_is_none_to_judge(streamer, do, then, said):  # noqa: F811
     """Its disk failed for a moment, or the program that writes was started anew: streamer goes on in a new file."""
     stand = streamer(**ON_AIR)
     do("record")
-    stand.file = "/recordings/2026-12-30 01-25-00.mkv"
-    stand.state["recording"]["file"] = "2026-12-30 01-25-00.mkv"
+    stand.state["recording"].update({"state": "writing", "file": then} if then else {"state": "failed"})
+    if then is None:
+        del stand.state["recording"]["file"]
     assert do("stop", "--ran", "1") == (0, {
-        "said": "the recording is stopped, it broke off: '2026-12-30 01-21-40.mkv' and '2026-12-30 01-25-00.mkv'", "path": None,
-        "at": None})
+        "said": f"the recording is stopped, it broke off: '2026-12-30 01-21-40.mkv', then {said}", "path": None, "at": None})
     assert stand.state["recording"]["on"] is False
 
 
@@ -187,10 +221,9 @@ def test_only_what_this_test_began_is_ended(streamer, do, begin, end, output):  
     assert do(end, "--ran", "1")[1] == {"said": f"streamer did not {does[:-1]} any more", "path": None, "at": None}
     stand.switch(output, True, "page")
     assert do(end, "--ran", "1") == (1, {"said": f"streamer {does} for page, not for this test: left on", "path": None, "at": None})
-    stand.switch(output, True, "dcontroller")  # another run of ours, or somebody's rig test
-    stand.state[output]["sinceMs"] -= 60_000
-    rc, said = do(end, "--ran", "1")
-    assert rc == 1 and said["said"].endswith("not since this test asked for it 1 s ago: left on, check who started it")
+    stand.switch(output, True, "dcontroller")  # another run of ours
+    assert do(end, "--ran", "1") == (1, {"said": f"streamer {does} for dcontroller, but it was begun anew since this test asked for "
+                                                 "it: left on, check who started it", "path": None, "at": None})
     assert stand.state[output]["on"] is True and [a for a in stand.asked if a[1] == {"on": False}] == []
 
 
@@ -202,6 +235,37 @@ def test_an_end_that_streamer_refuses_is_named(streamer, do, begin, end, output)
     stand.state.update(program="pro", preview="test")
     assert do(end, "--ran", "1") == (1, {"said": f"streamer refused to end the {output}: this client is a tool", "path": None,
                                          "at": None})
+
+
+@pytest.mark.parametrize("begin, end, output", ENDS)
+def test_an_end_waits_for_a_streamer_that_is_started_anew(program, tmp_path, monkeypatch, begin, end, output):
+    """It goes on then with what was wanted."""
+    stand, there = program
+    monkeypatch.setattr(stream_streamer, "AGAIN_S", 0.01)
+    getattr(stream_streamer, begin)(there, tmp_path / "state")
+    stand.away = 5
+    said, _ = getattr(stream_streamer, end)(there, tmp_path / "state", 0.5)
+    assert said == ("the recording is stopped" if end == "stop" else "the broadcast is ended") and stand.state[output]["on"] is False
+
+
+def test_an_end_does_not_wait_for_ever(program, tmp_path, monkeypatch):
+    stand, there = program
+    monkeypatch.setattr(stream_streamer, "AGAIN_S", 0.01)
+    monkeypatch.setattr(stream_streamer, "ANSWERS_S", 0.2)
+    stream_streamer.record(there, tmp_path / "state")
+    stand.away = 10**6
+    with pytest.raises(stream_streamer.NO_ANSWER):
+        stream_streamer.stop(there, tmp_path / "state", 0.5)
+
+
+@pytest.mark.parametrize("begin, end, output", ENDS)
+def test_an_end_whose_answer_was_lost_is_done(program, tmp_path, monkeypatch, begin, end, output):
+    stand, there = program
+    monkeypatch.setattr(stream_streamer, "AGAIN_S", 0.01)
+    getattr(stream_streamer, begin)(there, tmp_path / "state")
+    stand.breaks = 503
+    said, _ = getattr(stream_streamer, end)(there, tmp_path / "state", 0.5)
+    assert said == ("the recording is stopped" if end == "stop" else "the broadcast is ended") and stand.state[output]["on"] is False
 
 
 # --- whole runs -------------------------------------------------------------------------------------------
@@ -252,6 +316,45 @@ def test_a_streamer_that_cannot_do_this_test_ends_it_before_anything_is_recorded
     assert left(ports) == {} and _on(ports.stand) == ("post", "pre")
 
 
+def test_somebody_who_takes_test_off_the_air_ends_the_test_at_once(ports, tmp_path):
+    """streamer lets a tool end nothing then, not even its own: the report says what a person has to end."""
+    _in_the_cuts(ports, lambda: ports.stand.state.update(program="pre", preview="test"))
+    rc, report = release(ports, tmp_path, "--youtube")
+    assert rc == 2 and lines(report, "cuts") == [f"{NAME}: somebody put 'pre' on the air: the test ends"]
+    assert sum(what == "program" for what, _ in ports.vsw.told) == 5, "the first camera, three windows and the way back"
+    assert left(ports) == {"stream PC records": True, "stream PC streams": True} and _on(ports.stand) == ("pre", "test")
+    back = lines(report, "clean-up")
+    assert f"FAIL: {NAME}: it may still record: streamer refused to end the recording: this client is a tool" in back
+    assert f"FAIL: {NAME}: it may still stream to YouTube: streamer refused to end the broadcast: this client is a tool" in back
+
+
+def test_a_streamer_that_does_not_answer_for_a_moment_ends_no_test(ports, tmp_path, monkeypatch):
+    get = ports.stand._get
+    gone = []
+
+    def once(path):
+        if ports.recorded_at and not gone:
+            gone.append(1)
+            raise OSError("timed out")
+        return get(path)
+    monkeypatch.setattr(ports.stand, "_get", once)
+    assert release(ports, tmp_path)[0] == 0 and gone
+
+
+@pytest.mark.parametrize("has", ["obs", "streamer"])
+def test_the_stream_pcs_program_has_to_say_its_version(tmp_path, monkeypatch, streamer, has):  # noqa: F811
+    ports = ReleasePorts(tmp_path, monkeypatch)
+    if has == "streamer":
+        stand = streamer(program="post", preview="pre")
+        ports.has_streamer(stand)
+        stand.status = (200, '{"app": "streamer", "state": "on"}')
+    else:
+        monkeypatch.setattr(ports, "versions", lambda host: {k: v for k, v in ReleasePorts.versions(ports, host).items() if k != "obs"})
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and [ln for ln in lines(report, "versions") if ln.startswith("FAIL")] == [
+        f"FAIL: stream: dsync 1.35.29; not read: {has}"]
+
+
 def test_an_operators_recording_ends_the_test_and_stays(ports, tmp_path):
     done = []
 
@@ -278,6 +381,9 @@ def test_the_stand_in_answers_as_streamers_simulator(streamer):  # noqa: F811
     there.command("recording", on=True)
     now = there.state()["recording"]
     assert set(now) == {"on", "by", "sinceMs", "state", "file", "fitsHours"} and now["state"] == "writing"
+    began = there.state()["atMs"]
+    time.sleep(0.01)
+    assert there.state()["atMs"] == began, "when the state began, not when it was read"
     there.command("recording", on=False)
     assert there.state()["recording"] == {"on": False, "by": "dcontroller", "state": "off", "fitsHours": 40, "finished": FILE}
     assert isinstance(stand, Stand)

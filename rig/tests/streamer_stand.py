@@ -68,6 +68,8 @@ class Stand:
         self.on = state
         self.inputs, self.grows = copy.deepcopy(INPUTS), {}  # GROWS: what each read of the counts adds {part: {field: n}}
         self.closed_in = None
+        self.known, self.since = None, 0  # the state as it was read last, and since when it is so
+        self.away = 0  # so many requests get no answer: it is being started anew
         self.starts = {"broadcast": "live", "recording": "writing"}  # what an output is once it was asked for
         self.slow_s = 0  # how long its status takes
         self.status = None  # (code, text) it answers for its status instead
@@ -97,13 +99,16 @@ class Stand:
         self.state[name] = now
 
     def _said(self) -> dict:
-        """The state as a read gets it: a file is complete a moment after its recording."""
+        """The state as a read gets it: a file is complete a moment after its recording. `atMs` is when this state began,
+        never the time of the read."""
         if self.closed_in is not None:
             if self.closed_in <= 0:
                 self.state["recording"]["finished"], self.closed_in = self.file, None
             else:
                 self.closed_in -= 1
-        return dict(self.state, atMs=self.now_ms())
+        if self.state != self.known:
+            self.known, self.since = copy.deepcopy(self.state), self.now_ms()
+        return dict(self.state, atMs=self.since)
 
     def _command(self, name: str, args: dict, client: str) -> None:
         """Its rules for a tool."""
@@ -149,6 +154,11 @@ class Stand:
             def _answer(self, code: int, body) -> None:
                 self._raw(code, json.dumps(body).encode())
 
+            def _is_away(self) -> bool:
+                stand.away, away = max(0, stand.away - 1), stand.away > 0
+                self.close_connection = away
+                return away
+
             def _raw(self, code: int, raw: bytes) -> None:
                 self.send_response(code)
                 self.send_header("Content-Length", str(len(raw)))
@@ -156,6 +166,8 @@ class Stand:
                 self.wfile.write(raw)
 
             def do_GET(self):
+                if self._is_away():
+                    return None
                 if stand.status and self.path == "/api/status":
                     return self._raw(stand.status[0], stand.status[1].encode())
                 got = stand._get(self.path)
@@ -163,6 +175,8 @@ class Stand:
 
             def do_POST(self):
                 args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self._is_away():
+                    return None
                 name = self.path.rsplit("/", 1)[1]
                 stand.during(name)
                 stand.clients.add(self.headers["x-client"])
