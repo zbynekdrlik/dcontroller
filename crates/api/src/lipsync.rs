@@ -96,8 +96,8 @@ pub struct LipFixed {
 /// The verdict over `late`, each reading's lateness in ms, oldest first: the
 /// state and the lateness it says. A sound between two of SyncNet's steps
 /// reads now as one, now as the other, so one step ([`STEP_MS`]) is beyond
-/// the band only when the mean of the last [`COUNTED`] is too; more than a
-/// step twice in a row needs no mean. The newest one within the band is a
+/// the band only when the mean of the last [`COUNTED`] is too, or when it is
+/// read twice in a row with more than a step among the two. The newest one within the band is a
 /// sound that fits, whatever was read before: something put it right.
 pub fn verdict(late: &[i64]) -> (LipState, Option<i64>) {
     let last = &late[late.len().saturating_sub(COUNTED)..];
@@ -106,9 +106,11 @@ pub fn verdict(late: &[i64]) -> (LipState, Option<i64>) {
     };
     let beyond = |m: i64| m.abs() > BAND_MS;
     let n = i64::try_from(last.len()).unwrap_or(1);
-    let far = |m: &i64| m.abs() > STEP_MS && m.signum() == newest.signum();
-    let steady = beyond(last.iter().sum::<i64>() / n)
-        || last.len() >= SURE && last[last.len() - SURE..].iter().all(far);
+    let twice = &last[last.len().saturating_sub(SURE)..];
+    let off = twice.len() == SURE
+        && (twice.iter()).all(|&m| beyond(m) && m.signum() == newest.signum())
+        && twice.iter().any(|m| m.abs() > STEP_MS);
+    let steady = beyond(last.iter().sum::<i64>() / n) || off;
     if !beyond(newest) || !steady && last.len() > SURE {
         return (LipState::Fits, Some(newest));
     }
@@ -150,6 +152,10 @@ mod tests {
         // It goes late in the middle of a broadcast.
         assert_eq!(v(&[0, 0, 0, 80, 80]), (LipState::Off, Some(80)));
         assert_eq!(v(&[0, 0, 0, 0, 0, 0, 80, 80]), (LipState::Off, Some(80)));
+        // About 60 ms late reads as two steps and as one in turn.
+        assert_eq!(v(&[0, 0, 0, 80, 40]), (LipState::Off, Some(60)));
+        assert_eq!(v(&[-40, -40, 80, 40, 80]), (LipState::Off, Some(80)));
+        assert_eq!(v(&[0, 0, 0, 40, 40]), (LipState::Fits, Some(40)));
         // Earlier readings on the other side take nothing from it (SNV,
         // 20.12.2026, read from +40 to -80 in one service).
         for before in [&[-40, 0, 0][..], &[-40, -40, -40], &[-80, -80, 80]] {

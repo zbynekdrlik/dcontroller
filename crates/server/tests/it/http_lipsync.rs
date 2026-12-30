@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,8 +31,11 @@ struct Double {
     answers: Arc<Mutex<HashMap<String, Value>>>,
     /// Who sent each `PUT` (`x-client`).
     clients: Arc<Mutex<Vec<String>>>,
-    /// The schema is answered only when this is free.
+    /// Every request, as "GET /api/config".
+    asked: Arc<Mutex<Vec<String>>>,
+    /// The schema, and a `PUT`, is answered only when this is free.
     schema: Arc<Mutex<()>>,
+    put: Arc<Mutex<()>>,
 }
 
 /// What OBS's service and streamer take while they broadcast.
@@ -83,8 +87,12 @@ impl Double {
                     if method == "PUT" {
                         answers.clients.lock().unwrap().push(client);
                     }
-                    if path == "/api/schema" {
-                        drop(answers.schema.lock().unwrap());
+                    let ask = format!("{method} {path}");
+                    answers.asked.lock().unwrap().push(ask.clone());
+                    match ask.as_str() {
+                        "GET /api/schema" => drop(answers.schema.lock().unwrap()),
+                        "PUT /api/config" => drop(answers.put.lock().unwrap()),
+                        _ => {}
                     }
                     let mut all = answers.answers.lock().unwrap();
                     let (code, v) = match all.get(path).cloned() {
@@ -121,6 +129,24 @@ impl Double {
             }
         });
         (addr, double)
+    }
+}
+
+impl Double {
+    /// Waits until `ask` came once more than `before` times.
+    fn until(&self, ask: &str, before: usize) {
+        for _ in 0..200 {
+            if self.count(ask) > before {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("{ask} never came");
+    }
+
+    fn count(&self, ask: &str) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|a| *a == ask).count()
     }
 }
 
@@ -194,7 +220,7 @@ impl Rig {
             json!({"app": "lipsync", "health": "ok",
                 "venues": {"pp": {"epoch": at, "offset_ms": offset_ms, "confidence": 5.7}}}),
         );
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         mcontrol::services::start(Arc::clone(&self.shared.services), Arc::clone(&stop));
         let there = |s: &api::service::Service| {
             s.app.as_deref() != Some("lipsync") || s.status["venues"]["pp"]["epoch"] == at
@@ -206,7 +232,7 @@ impl Rig {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
         self.shared.lipsync.look(&self.shared, || at);
         self.get().await
     }
@@ -379,9 +405,10 @@ async fn a_look_and_a_fix_wait_for_each_other() {
     // only after it, else it would read as somebody else's.
     let slow = Arc::clone(&rig.obs.schema);
     let held = slow.lock().unwrap();
+    let before = rig.obs.count("GET /api/schema");
     let shared = rig.shared.clone();
     let look = std::thread::spawn(move || shared.lipsync.look(&shared, || 1_190));
-    std::thread::sleep(Duration::from_millis(300));
+    rig.obs.until("GET /api/schema", before);
     let (shared, body) = (rig.shared.clone(), serde_json::to_string(&fix).unwrap());
     let press = tokio::spawn(async move { post_as_op(shared, "/api/lipsync/fix", &body).await });
     std::thread::sleep(Duration::from_millis(600));
@@ -396,7 +423,28 @@ async fn a_look_and_a_fix_wait_for_each_other() {
     // It is known as our own: one that did not help is taken back.
     rig.measured(2_000, None).await;
     rig.measured(2_300, Some(-80)).await;
-    assert!(rig.measured(2_480, Some(-80)).await.fix.unwrap().back);
+    let back = rig.measured(2_480, Some(-80)).await.fix.unwrap();
+    assert!(back.back);
+    // A look that finds a change being made takes its time only after it.
+    let slow = Arc::clone(&rig.obs.put);
+    let held = slow.lock().unwrap();
+    let before = rig.obs.count("PUT /api/config");
+    let (shared, body) = (rig.shared.clone(), serde_json::to_string(&back).unwrap());
+    let press = tokio::spawn(async move { post_as_op(shared, "/api/lipsync/fix", &body).await });
+    rig.obs.until("PUT /api/config", before);
+    let timed = Arc::new(AtomicBool::new(false));
+    let (shared, now) = (rig.shared.clone(), Arc::clone(&timed));
+    let look = std::thread::spawn(move || {
+        shared.lipsync.look(&shared, || {
+            now.store(true, Ordering::Relaxed);
+            2_490
+        });
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!timed.load(Ordering::Relaxed));
+    drop(held);
+    look.join().unwrap();
+    assert!(press.await.unwrap().1.contains("\"ok\":true"));
 }
 
 #[tokio::test]

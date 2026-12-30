@@ -206,6 +206,11 @@ fn what_moves_no_sound_starts_no_reading_anew() {
         set(&json!({"soundMs": 147}), "program_audio_offset_ms"),
         None
     );
+    // OBS's: the sound, and each picture's own delay.
+    let inputs = json!({"JXS PGM src": {"pin_ms": 163}});
+    let obs = json!({"version": 1, "inputs": inputs, "program_audio_offset_ms": 364});
+    let read = set(&obs, "program_audio_offset_ms").unwrap();
+    assert_eq!((read.ms, read.pictures), (364, inputs));
 }
 
 #[test]
@@ -245,6 +250,19 @@ fn nothing_is_offered_while_it_is_not_known_who_broadcasts() {
     assert_eq!(said(&l), (Off, Some(80), None));
     let why = "the settings of streamer · stream-snv not read";
     assert_eq!(l.why_not.as_deref(), Some(why));
+}
+
+#[test]
+fn what_the_program_takes_is_asked_once_and_while_the_sound_is_late() {
+    let unread = obs(364).map(|p| Program { takes: None, ..p });
+    let mut w = Watch::default();
+    assert!(w.asks(), "nothing known yet");
+    w.look(true, None, unread, -SETTLE_S);
+    assert!(w.asks(), "its schema did not come");
+    w.look(true, r(0, 0), obs(364), 0);
+    assert!(!w.asks());
+    w.look(true, r(3 * M, 80), obs(364), 3 * M);
+    assert!(w.asks());
 }
 
 #[test]
@@ -368,6 +386,12 @@ fn what_the_measuring_service_calls_wrong_is_said_once() {
     w.look(true, r(3 * M, 80), obs(284), 5 * M);
     assert_eq!(w.said.state, Measuring);
     assert!(w.covers(late(3 * M), 5 * M), "read before the change");
+    // So it is after a change somebody else made.
+    let mut other = on_air(obs(364));
+    twice(&mut other, 80, &obs(364), 3 * M);
+    other.look(true, r(3 * M, 80), obs(284), 4 * M);
+    assert_eq!(other.said.state, Measuring);
+    assert!(other.covers(late(3 * M), 4 * M));
     // The broadcast ended.
     w.look(false, None, None, 6 * M);
     assert!(!w.covers(late(3 * M), 6 * M));

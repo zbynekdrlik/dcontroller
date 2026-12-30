@@ -364,6 +364,12 @@ impl Watch {
         };
     }
 
+    /// Whether the next look needs to know what the program takes.
+    fn asks(&self) -> bool {
+        let known = (self.program.as_ref()).is_some_and(|p| p.takes.is_some());
+        !known || matches!(self.said.state, api::LipState::Maybe | api::LipState::Off)
+    }
+
     /// Whether what the measuring service calls wrong with `pass` is what is
     /// said here: the lateness, or one it read before the last change, which
     /// is no news.
@@ -419,9 +425,8 @@ impl Lipsync {
             return;
         }
         let on_air = production.on_air(&services) == Some(true);
-        // What it takes is asked while a change may be needed.
-        let state = self.now().state;
-        let late = matches!(state, api::LipState::Maybe | api::LipState::Off);
+        // What it takes is asked once, and while a change may be needed.
+        let late = self.watch().asks();
         let program = on_air
             .then(|| production.program(&services))
             .flatten()
