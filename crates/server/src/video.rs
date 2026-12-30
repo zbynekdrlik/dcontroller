@@ -1214,7 +1214,8 @@ fn run(
                         let (slices, resend) = delta_jxs(counters.get(&c.id), &now);
                         let (late, nothing) = delta_pictures(counters.get(&c.id), &now);
                         let before = counters.get(&c.id);
-                        if unlit(before, &now) && before.is_some_and(|b| b.nothing < now.nothing) {
+                        let grew = |b: &Counters| b.nothing.unwrap_or(0) < now.nothing.unwrap_or(0);
+                        if unlit(before, &now) && before.is_some_and(grew) {
                             info!(conn = %c.id, left_out = ?now.nothing, before = ?before.and_then(|b| b.nothing),
                                 "video: left out by a box whose camera gave no signal or was just switched on, not counted");
                         }
