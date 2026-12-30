@@ -687,3 +687,77 @@ def test_the_timer_runs_the_one_check_every_minute_and_only_it_is_enabled():
     worst = common.READ_TIMEOUT_S + 4 * common.PEER_TIMEOUT_S + common.NOTIFY_TIMEOUT_S
     assert int(service["Service"]["TimeoutStartSec"]) > worst
     assert service["Service"]["ExecStart"].endswith("/opt/rig-live/current/watch/rig_lease_watch.py")
+
+
+# --- a hold nobody gave (#447) ----------------------------------------------------------------------------
+
+SCOPED = {"repo": "mediabox", "run_id": "heat", "acquired_at": "2026-12-30T11:56:24Z", "overdue": False, "ttl_s": 5866,
+          "expected_release_at": "2026-12-30T13:35:00Z", "resources": ["stream-snv"], "stale": False, "heartbeat_age_s": 18,
+          "reason": None, "declared_hold_s": None}
+BOOKED = {"id": "b", "repo": "zbynekdrlik/mediabox", "run_id": None, "resources": ["stream-snv"], "from": "2026-12-30T11:35:00Z",
+          "max_hold_s": 6000, "used_by": None}
+
+
+def _long(holder=(), *bookings, taken=(), **doc):
+    return decision.decide(_doc(holders=[dict(SCOPED, **dict(holder))], bookings=list(bookings), **doc), set(taken))
+
+
+def test_a_hold_longer_than_its_booking_is_told_to_dcontroller():
+    """mediabox on 30.12.2026: 99 minutes with a booking for 45, taken with the shared client, which asks nobody."""
+    [r] = _long((), dict(BOOKED, max_hold_s=2700)).reports
+    assert r.messages == ((
+        "dcontroller", "Rig lease not given: mediabox (run heat) holds stream-snv from 30.12. 12:56 to 30.12. 14:35 (98 min, local "
+        "time). Without a booking it may hold it for 15 min; the longest it has for that is 45 min. It gave no reason. You allot "
+        "the rig: have it given back in time, or grant the rest (rig_lease_booking.py grant --repo zbynekdrlik/mediabox --run-id heat "
+        "--resources stream-snv --max-hold-s 5916 on dev1). Look at `holders` in http://dev1:8890/rig-lease.json (the rig "
+        "server)."),)
+    assert r.owner is None
+    assert _long((), dict(BOOKED, max_hold_s=2700), taken=[r.id]).reports == [], "once"
+
+
+@pytest.mark.parametrize("holder, bookings, told", [
+    ({}, [BOOKED], False),
+    ({}, [], True),
+    ({}, [dict(BOOKED, max_hold_s=5916 - 60)], False),            # a minute of slack
+    ({}, [dict(BOOKED, max_hold_s=5916 - 61)], True),
+    ({}, [dict(BOOKED, resources=["stream-pp"])], True),
+    ({}, [dict(BOOKED, run_id="heat")], False),
+    ({}, [dict(BOOKED, run_id="other")], True),
+    ({}, [dict(BOOKED, used_by="other")], True),
+    ({}, [dict(BOOKED, repo="zbynekdrlik/smixer")], True),
+    ({"resources": None}, [BOOKED], True),                          # the whole rig
+    ({"repo": "zbynekdrlik/mediabox"}, [BOOKED], False),
+    ({"repo": "zbynekdrlik/dcontroller"}, [], False),               # its own tests
+    ({"declared_hold_s": 960}, [], False),                          # what it declared counts: 15 min and the slack
+    ({"declared_hold_s": 961}, [], True),
+    ({"repo": "restreamer", "declared_hold_s": 4500}, [], False),   # the standing consent of each project
+    ({"repo": "zbynekdrlik/restreamer", "declared_hold_s": 4561}, [], True),
+    ({"acquired_at": None}, [], False),                             # nothing to measure
+])
+def test_what_a_hold_needs_to_be_given(holder, bookings, told):
+    assert len(_long(holder, *bookings).reports) == told
+
+
+def test_a_hold_found_given_stays_so_when_its_booking_is_over_and_a_longer_one_is_judged_anew():
+    first = _long({"declared_hold_s": 5916}, BOOKED)
+    assert first.reports == [] and len(first.kept) == 1
+    assert _long({"declared_hold_s": 5916}, taken=first.kept).reports == []
+    assert len(_long({"declared_hold_s": 9000}, taken=first.kept).reports) == 1
+
+
+def test_bookings_that_were_not_served_accuse_nobody():
+    assert decision.decide(_doc(holders=[SCOPED]), set()).reports == []
+
+
+def test_a_hold_that_is_late_and_was_not_given_is_told_as_both():
+    kinds = [r.messages[0][1].split(":")[0] for r in _long({"overdue": True, "declared_hold_s": 5916, "ttl_s": -600}).reports]
+    assert kinds == ["Rig lease overdue", "Rig lease not given"]
+
+
+def test_a_hold_taken_with_the_client_is_told_once(known):
+    known.sessions("dcontroller", "late")
+    known.hold("late", "2", AHEAD, resources="stream-snv", declared="")
+    for _ in range(2):
+        assert known.check().returncode == 0
+    [(to, text)] = known.told()
+    assert to == "dcontroller" and text.startswith("Rig lease not given: late (run 2) holds stream-snv ")

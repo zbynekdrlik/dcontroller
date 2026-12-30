@@ -298,6 +298,13 @@ def test_a_booking_named_for_a_run_is_next_until_that_run_is_there(tmp_path):
     assert [len(rlb.plan(str(tmp_path / "l"), ALL, [_held_by(RESTREAMER, run)], now)) for run in ("8", "7")] == [1, 0]
 
 
+def test_a_holder_without_the_account_in_its_name_is_the_same_project(tmp_path):
+    """mediabox's scripts write `mediabox` (#447)."""
+    now = _now()
+    _grant(tmp_path / "l", repo="zbynekdrlik/mediabox", max_hold_s=6000, reason="x", now=now)
+    assert [len(rlb.plan(str(tmp_path / "l"), ALL, [_held_by(who)], now)) for who in ("mediabox", "box", "o/Mediabox")] == [0, 1, 0]
+
+
 def test_a_used_booking_keeps_its_hours_only_while_its_run_holds_the_lease(tmp_path):
     """Hours a project gave back early go to whoever waits."""
     lease = tmp_path / "rig-lease"
