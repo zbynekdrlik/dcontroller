@@ -462,6 +462,38 @@ mod tests {
     }
 
     #[test]
+    fn the_program_that_broadcasts_is_named_only_when_it_is_the_only_one() {
+        let read: Read =
+            toml::from_str("service = \"stream.lan:8910\"\npointer = \"/event_live\"").unwrap();
+        let own = service("stream.lan:8910", "restreamer", "stream-snv", "on", "ok");
+        let on_pc = |app: &str, state: &str| service(app, app, "stream-snv", state, "ok");
+        let named = |obs: &Service, streamer: &Service| {
+            let all = [own.clone(), obs.clone(), streamer.clone()];
+            read.program(&all).map(|s| s.id.clone())
+        };
+        let (obs, streamer) = (on_pc("obs", "on"), on_pc("streamer", "on"));
+        let off = |app: &str| on_pc(app, "off");
+        assert_eq!(named(&obs, &off("streamer")).as_deref(), Some("obs"));
+        assert_eq!(named(&off("obs"), &streamer).as_deref(), Some("streamer"));
+        assert_eq!(named(&off("obs"), &off("streamer")), None);
+        assert_eq!(named(&obs, &streamer), None, "both are on");
+        // One that was on fell silent `age` ago: it may broadcast still.
+        let silent = |s: &Service, age: i64| {
+            let mut s = s.clone();
+            (s.error, s.age_s) = (Some("timed out".into()), Some(age));
+            s
+        };
+        assert_eq!(named(&silent(&obs, 30), &streamer), None);
+        assert_eq!(named(&obs, &silent(&streamer, 30)), None);
+        assert_eq!(named(&silent(&obs, 30), &off("streamer")), None);
+        let long = silent(&obs, 601);
+        assert_eq!(named(&long, &streamer).as_deref(), Some("streamer"));
+        // It was off when it fell silent.
+        let gone = silent(&off("obs"), 30);
+        assert_eq!(named(&gone, &streamer).as_deref(), Some("streamer"));
+    }
+
+    #[test]
     fn of_obs_and_streamer_on_one_pc_the_one_that_runs_has_the_word() {
         // #434: OBS stays installed as the way back.
         let read: Read =

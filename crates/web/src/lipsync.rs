@@ -49,15 +49,16 @@ pub fn words(l: &Lipsync) -> Option<(String, &'static str)> {
         LipState::Measuring => ("being measured".to_owned(), "idle"),
         LipState::Unmeasured => ("not measured".to_owned(), "idle"),
         LipState::Fits => ("ok".to_owned(), "ok"),
-        LipState::Maybe => (format!("{by}, measured once"), "warn"),
+        LipState::Maybe => (format!("{by}, being checked"), "warn"),
         LipState::Off => (by, "bad"),
     })
 }
 
-/// The confirm's question.
-pub fn question(f: &LipFix) -> String {
+/// The confirm's question; `read`: the clock of the reading it comes from,
+/// which may be long ago (only a speaking face can be measured).
+pub fn question(f: &LipFix, read: &str) -> String {
     format!(
-        "{} the broadcast's sound on {}: {} ms → {} ms?",
+        "{} the broadcast's sound on {}: {} ms → {} ms? Measured at {read}.",
         if f.back { "Put back" } else { "Move" },
         f.program,
         f.before_ms,
@@ -94,11 +95,13 @@ pub fn tile() -> Option<AnyView> {
     m.ready.with(|r| r.shown().map(|_| ()))?;
     let l = m.lipsync.get();
     let (words, class) = words(&l)?;
+    let read = l.at;
     let button = l.fix.map(|f| {
         let click = {
             let f = f.clone();
+            let clock = read.map_or_else(String::new, |t| crate::swpage::day_clock(t).1);
             move |_| {
-                let ok = window().confirm_with_message(&question(&f));
+                let ok = window().confirm_with_message(&question(&f, &clock));
                 if !ok.unwrap_or(false) {
                     return;
                 }
@@ -176,7 +179,7 @@ mod tests {
         assert_eq!(w(&at(LipState::Fits, 20)).unwrap(), "ok: ok");
         assert_eq!(
             w(&at(LipState::Maybe, 80)).unwrap(),
-            "warn: sound 80 ms late, measured once"
+            "warn: sound 80 ms late, being checked"
         );
         assert_eq!(w(&at(LipState::Off, 80)).unwrap(), "bad: sound 80 ms late");
         assert_eq!(
@@ -195,11 +198,11 @@ mod tests {
             back: false,
         };
         assert_eq!(
-            question(&f),
-            "Move the broadcast's sound on obs · stream-pp: 364 ms → 284 ms?"
+            question(&f, "18:32"),
+            "Move the broadcast's sound on obs · stream-pp: 364 ms → 284 ms? Measured at 18:32."
         );
         f.back = true;
-        assert!(question(&f).starts_with("Put back the broadcast's sound"));
+        assert!(question(&f, "").starts_with("Put back the broadcast's sound"));
     }
 
     #[test]

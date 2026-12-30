@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 /// How far the sound may be from the picture either way, ms (the owner's
 /// ruling of 17.9.2026: one tolerance everywhere).
 pub const BAND_MS: i64 = 30;
+/// The step SyncNet reads in, ms (a picture of its 25 a second).
+pub const STEP_MS: i64 = 40;
 /// The newest readings a verdict comes from.
 pub const COUNTED: usize = 5;
 /// From how many readings beyond the band on a change is offered.
@@ -34,8 +36,8 @@ pub struct Lipsync {
     /// Why none is offered for a sound that is off, in words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why_not: Option<String>,
-    /// The measuring service, by its id, while its newest word is a lateness
-    /// beyond the band: what it calls wrong then is this, said better here.
+    /// The measuring service, by its id, while what it calls wrong is the
+    /// lateness said here, or one from before the last change.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub covers: Option<String>,
 }
@@ -45,8 +47,7 @@ impl Lipsync {
     /// the lateness said here wrong.
     pub fn says(&self, item: &crate::ReadyItem) -> bool {
         let of = |id: &String| item.read.target.eq_ignore_ascii_case(id);
-        matches!(self.state, LipState::Fits | LipState::Maybe | LipState::Off)
-            && self.covers.as_ref().is_some_and(of)
+        self.covers.as_ref().is_some_and(of)
             && (item.read.pointer.as_deref()).is_some_and(|p| p.starts_with("/venues/"))
     }
 }
@@ -93,11 +94,11 @@ pub struct LipFixed {
 }
 
 /// The verdict over `late`, each reading's lateness in ms, oldest first: the
-/// state and the lateness it says. SyncNet reads in steps of 40 ms, so a
-/// sound between two steps reads now as one, now as the other: beyond the
-/// band is what the newest reading says and the mean of the last
-/// [`COUNTED`] with it. The newest one within the band is a sound that fits,
-/// whatever was read before: something put it right.
+/// state and the lateness it says. A sound between two of SyncNet's steps
+/// reads now as one, now as the other, so one step ([`STEP_MS`]) is beyond
+/// the band only when the mean of the last [`COUNTED`] is too; more than a
+/// step twice in a row needs no mean. The newest one within the band is a
+/// sound that fits, whatever was read before: something put it right.
 pub fn verdict(late: &[i64]) -> (LipState, Option<i64>) {
     let last = &late[late.len().saturating_sub(COUNTED)..];
     let Some(&newest) = last.last() else {
@@ -105,7 +106,9 @@ pub fn verdict(late: &[i64]) -> (LipState, Option<i64>) {
     };
     let beyond = |m: i64| m.abs() > BAND_MS;
     let n = i64::try_from(last.len()).unwrap_or(1);
-    let steady = beyond(last.iter().sum::<i64>() / n);
+    let far = |m: &i64| m.abs() > STEP_MS && m.signum() == newest.signum();
+    let steady = beyond(last.iter().sum::<i64>() / n)
+        || last.len() >= SURE && last[last.len() - SURE..].iter().all(far);
     if !beyond(newest) || !steady && last.len() > SURE {
         return (LipState::Fits, Some(newest));
     }
@@ -147,6 +150,12 @@ mod tests {
         // It goes late in the middle of a broadcast.
         assert_eq!(v(&[0, 0, 0, 80, 80]), (LipState::Off, Some(80)));
         assert_eq!(v(&[0, 0, 0, 0, 0, 0, 80, 80]), (LipState::Off, Some(80)));
+        // Earlier readings on the other side take nothing from it (SNV,
+        // 20.12.2026, read from +40 to -80 in one service).
+        for before in [&[-40, 0, 0][..], &[-40, -40, -40], &[-80, -80, 80]] {
+            let late = [before, &[80, 80]].concat();
+            assert_eq!(v(&late), (LipState::Off, Some(80)), "{late:?}");
+        }
     }
 
     #[test]
@@ -193,10 +202,6 @@ mod tests {
             }
             .says(&lip)
         );
-        // Nothing is said here yet.
-        for state in [LipState::Quiet, LipState::Measuring] {
-            assert!(!Lipsync { state, ..l.clone() }.says(&lip));
-        }
     }
 
     #[test]

@@ -26,9 +26,9 @@ fn obs_with(ms: i64, picture_ms: i64) -> Option<Program> {
         label: "obs · stream-pp".into(),
         set: Some(Set {
             ms,
-            rest: json!({"inputs": {"JXS PGM src": {"pin_ms": picture_ms}}}),
+            pictures: json!({"JXS PGM src": {"pin_ms": picture_ms}}),
         }),
-        takes: Some((-950, 20_000)),
+        takes: Some(Takes::Within(-950, 20_000)),
     })
 }
 
@@ -38,9 +38,9 @@ fn streamer(ms: i64) -> Option<Program> {
         label: "streamer · stream-snv".into(),
         set: Some(Set {
             ms,
-            rest: json!({}),
+            pictures: Value::Null,
         }),
-        takes: Some((65, 9000)),
+        takes: Some(Takes::Within(65, 9000)),
     })
 }
 
@@ -120,7 +120,7 @@ fn a_short_hole_keeps_the_readings_and_the_next_broadcast_starts_with_none() {
     w.look(false, None, None, 10 * M);
     w.look(false, None, None, 59 * M);
     assert_eq!(
-        said(w.look(true, r(3 * M, 80), obs(364), 60 * M)),
+        said(w.look(true, r(58 * M, 80), obs(364), 60 * M)),
         (Measuring, None, None)
     );
 }
@@ -174,24 +174,61 @@ fn a_measurement_that_stopped_says_nothing_of_the_sound() {
     // It measures again.
     let at = at + 2 * STALE_S;
     assert_eq!(w.look(true, r(at, 80), obs(364), at).state, Off);
-    // Never a pass in this broadcast, from its beginning on.
+    // Never a pass seen: from the first look on.
     let mut w = on_air(obs(364));
     assert_eq!(w.look(true, None, obs(364), 10 * M).state, Measuring);
     assert_eq!(w.look(true, None, obs(364), 20 * M).state, Unmeasured);
+    // It stood still before the broadcast began: said at once.
+    let mut w = on_air(obs(364));
+    let hours = r(-200 * M, 80);
+    assert_eq!(w.look(true, hours, obs(364), M).state, Unmeasured);
+}
+
+#[test]
+fn what_moves_no_sound_starts_no_reading_anew() {
+    // streamer's config as SNV's holds it; a command can set `fadeMs`.
+    let config = |fade: i64, sound: i64| json!({"version": 2, "fadeMs": fade, "soundMs": sound});
+    let with = |c: Value| {
+        streamer(0).map(|p| Program {
+            set: set(&c, "soundMs"),
+            ..p
+        })
+    };
+    let mut w = on_air(with(config(2000, 147)));
+    twice(&mut w, 80, &with(config(2000, 147)), 3 * M);
+    let faded = w.look(true, None, with(config(500, 147)), 4 * M);
+    assert_eq!(said(faded), (Off, Some(80), Some((147, 67))));
+    assert_eq!(
+        w.look(true, None, with(config(500, 150)), 5 * M).state,
+        Measuring
+    );
+    assert_eq!(
+        set(&json!({"soundMs": 147}), "program_audio_offset_ms"),
+        None
+    );
 }
 
 #[test]
 fn nothing_is_offered_while_it_is_not_known_who_broadcasts() {
     let mut w = on_air(obs(364));
     twice(&mut w, 80, &obs(364), 3 * M);
-    // OBS and streamer both on, or neither answers: the lateness is said.
-    assert_eq!(said(w.look(true, None, None, 4 * M)), (Off, Some(80), None));
-    // It is there again, its settings not read for a moment.
-    let silent = obs(0).map(|p| Program { set: None, ..p });
-    assert_eq!(
-        said(w.look(true, None, silent, 5 * M)),
-        (Off, Some(80), Some((364, 284)))
-    );
+    // OBS and streamer both on, or neither answers: the lateness and why
+    // there is no button.
+    let l = w.look(true, None, None, 4 * M);
+    assert_eq!(said(l), (Off, Some(80), None));
+    let why = "not known which program broadcasts now";
+    assert_eq!(l.why_not.as_deref(), Some(why));
+    // It is there again, its settings not read for a moment: nothing false
+    // is said of it.
+    let silent = |p: Option<Program>| {
+        p.map(|p| Program {
+            set: None,
+            takes: None,
+            ..p
+        })
+    };
+    let l = w.look(true, None, silent(obs(0)), 5 * M);
+    assert_eq!(said(l), (Off, Some(80), Some((364, 284))));
     // Moved while it was silent.
     assert_eq!(w.look(true, None, obs(300), 6 * M).state, Measuring);
     // Another program: its own readings.
@@ -201,20 +238,23 @@ fn nothing_is_offered_while_it_is_not_known_who_broadcasts() {
     assert_eq!(said(other), (Measuring, None, None));
     // One whose setting was never read offers nothing, least of all with
     // the other one's value.
-    let unread = streamer(0).map(|p| Program { set: None, ..p });
+    let unread = silent(streamer(0));
     let mut w = on_air(obs(364));
     w.look(true, None, unread.clone(), 0);
-    assert_eq!(
-        said(&twice(&mut w, 80, &unread, 13 * M)),
-        (Off, Some(80), None)
-    );
+    let l = twice(&mut w, 80, &unread, 13 * M);
+    assert_eq!(said(&l), (Off, Some(80), None));
+    let why = "the settings of streamer · stream-snv not read";
+    assert_eq!(l.why_not.as_deref(), Some(why));
 }
 
 #[test]
 fn a_program_that_takes_no_such_change_now_is_named_in_place_of_a_button() {
     // OBS's service refused every save while it streams (30.12.2026): its
     // schema has no word of taking this one.
-    let refuses = obs(364).map(|p| Program { takes: None, ..p });
+    let refuses = obs(364).map(|p| Program {
+        takes: Some(Takes::Nothing),
+        ..p
+    });
     let mut w = on_air(refuses.clone());
     let l = twice(&mut w, 80, &refuses, 3 * M);
     assert_eq!(said(&l), (Off, Some(80), None));
@@ -224,7 +264,7 @@ fn a_program_that_takes_no_such_change_now_is_named_in_place_of_a_button() {
     let mut w = on_air(streamer(147));
     let l = twice(&mut w, 120, &streamer(147), 3 * M);
     assert_eq!(said(&l), (Off, Some(120), None));
-    let why = "streamer · stream-snv is at 147 ms and ends at 65 ms";
+    let why = "streamer · stream-snv holds the sound 147 ms, 65 ms is the least";
     assert_eq!(l.why_not.as_deref(), Some(why));
     let mut w = on_air(streamer(147));
     let l = twice(&mut w, 80, &streamer(147), 3 * M);
@@ -289,26 +329,48 @@ fn a_clock_set_back_does_not_stop_the_judging() {
 #[test]
 fn a_program_says_what_it_takes_while_it_broadcasts() {
     let schema = |live: Value| json!({"properties": {"soundMs": {"minimum": 65, "maximum": 9000, "x-live": live}}});
-    assert_eq!(
-        takes(&schema(json!(true)), "soundMs", false),
-        Some((65, 9000))
+    let bare = json!({"properties": {"soundMs": {"minimum": 65, "maximum": 9000}}});
+    let within = Takes::Within(65, 9000);
+    let t = |s: &Value, live: bool| takes(s, "soundMs", live);
+    assert_eq!(t(&schema(json!(true)), false), within);
+    assert_eq!(t(&schema(json!(false)), false), Takes::Nothing);
+    assert_eq!(t(&bare, false), Takes::Nothing);
+    // streamer 0.15.1: only the hall's config knows it, and the program's
+    // own word counts for more.
+    assert_eq!(t(&bare, true), within);
+    assert_eq!(t(&schema(json!(false)), true), Takes::Nothing);
+    assert_eq!(t(&json!({}), true), Takes::Nothing);
+    let obs = takes(&schema(json!(true)), "program_audio_offset_ms", false);
+    assert_eq!(obs, Takes::Nothing);
+}
+
+#[test]
+fn what_the_measuring_service_calls_wrong_is_said_once() {
+    // 30.12.2026, reviewed: after a press its sentence stood in red beside
+    // "being measured", as if the change had failed.
+    let late = |at: i64| Pass { at, late: Some(80) };
+    let mut w = on_air(obs(364));
+    // At a broadcast's beginning its word is its own.
+    w.look(true, r(-100, 80), obs(364), -90);
+    assert!(!w.covers(late(-100), -90));
+    let fix = after(&mut w, 80, 364, 3 * M);
+    assert!(w.covers(late(3 * M), 3 * M));
+    let fits = Pass {
+        at: 3 * M,
+        late: Some(0),
+    };
+    assert!(!w.covers(fits, 3 * M), "it calls something else wrong");
+    assert!(
+        !w.covers(late(3 * M), 3 * M + STALE_S + 1),
+        "it stands still"
     );
-    assert_eq!(takes(&schema(json!(false)), "soundMs", false), None);
-    assert_eq!(takes(&schema(Value::Null), "soundMs", false), None);
-    assert_eq!(
-        takes(&schema(json!(true)), "program_audio_offset_ms", false),
-        None
-    );
-    // streamer 0.15.1: only the hall's config knows it.
-    assert_eq!(
-        takes(&schema(Value::Null), "soundMs", true),
-        Some((65, 9000))
-    );
-    assert_eq!(takes(&json!({}), "soundMs", true), None);
-    let config = json!({"version": 2, "fadeMs": 2000, "soundMs": 147});
-    let rest = json!({"version": 2, "fadeMs": 2000});
-    assert_eq!(set(config.clone(), "soundMs"), Some(Set { ms: 147, rest }));
-    assert_eq!(set(config, "program_audio_offset_ms"), None);
+    w.made(&fix, 80, 4 * M);
+    w.look(true, r(3 * M, 80), obs(284), 5 * M);
+    assert_eq!(w.said.state, Measuring);
+    assert!(w.covers(late(3 * M), 5 * M), "read before the change");
+    // The broadcast ended.
+    w.look(false, None, None, 6 * M);
+    assert!(!w.covers(late(3 * M), 6 * M));
 }
 
 #[test]
@@ -317,7 +379,7 @@ fn the_config_names_a_service_a_venue_and_what_says_it_is_on_the_air() {
     let c = |service: &str, venue: &str| Config {
         service: service.into(),
         venue: venue.into(),
-        live: Vec::new(),
+        live: vec!["streamer".into()],
     };
     assert_eq!(check(&c("10.0.0.12:9898", "pp"), &ids, true), Ok(()));
     for (config, on_air, why) in [
@@ -329,4 +391,10 @@ fn the_config_names_a_service_a_venue_and_what_says_it_is_on_the_air() {
         let e = check(&config, &ids, on_air).unwrap_err();
         assert!(e.contains(why), "{e}");
     }
+    let typo = Config {
+        live: vec!["Streamer".into()],
+        ..c("10.0.0.12:9898", "pp")
+    };
+    let e = check(&typo, &ids, true).unwrap_err();
+    assert!(e.contains("\"Streamer\" has no setting"), "{e}");
 }

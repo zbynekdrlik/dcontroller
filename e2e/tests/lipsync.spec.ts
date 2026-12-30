@@ -125,7 +125,7 @@ test("a sound beside its picture is said in ms and put right by one confirmed pr
     await page.waitForTimeout(3_000);
     // One clip beside the band: said, nothing offered.
     measure.status = clip(counts(), -80);
-    await expect(tile).toHaveText("Lip syncsound 80 ms late, measured once", slow);
+    await expect(tile).toHaveText("Lip syncsound 80 ms late, being checked", slow);
     await expect(tile).toHaveClass(/\bwarn\b/);
     await expect(fix).toHaveCount(0);
     // A second one: sure, and said once in the head. The measurement's own
@@ -164,20 +164,26 @@ test("a sound beside its picture is said in ms and put right by one confirmed pr
       });
     answer(false);
     await fix.click();
-    const question = "Move the broadcast's sound on obs · stream-e2e: 364 ms → 284 ms?";
-    expect(asked).toEqual([question]);
+    const question = /^Move the broadcast's sound on obs · stream-e2e: 364 ms → 284 ms\? Measured at \d{1,2}:\d\d\.$/;
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(question);
     expect(obs.puts).toEqual([]);
     await expect(fix).toBeEnabled();
     answer(true);
     await fix.click();
     await expect(head.getByTestId("lipsync-note")).toHaveText("saved and read back: 1 field changed", slow);
-    expect(asked).toEqual([question, question]);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toMatch(question);
     // OBS holds the new value, and nothing else of its config moved.
     expect(obs.config).toEqual({ version: 1, inputs: { "JXS PGM src": { pin_ms: 163 } }, program_audio_offset_ms: 284 });
     expect(obs.puts).toHaveLength(1);
     // What was measured before says nothing any more.
     await expect(tile).toHaveText("Lip syncbeing measured", slow);
     await expect(fix).toHaveCount(0);
+    // Nor does the measuring service's word of before the change, in red
+    // beside it.
+    await page.waitForTimeout(12_000);
+    await expect(head.getByText("E2E: the sound is behind the picture")).toHaveCount(0);
 
     // The next clip that counts was made long enough after the change.
     const measured = async () => {

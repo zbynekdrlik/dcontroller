@@ -71,6 +71,12 @@ pub fn check(c: &Config, services: &[String], on_air: bool) -> Result<(), String
     if c.venue.is_empty() || c.venue.contains(['/', '~']) {
         return Err(format!("[lipsync] venue {:?} is no venue's name", c.venue));
     }
+    let known = |a: &&String| field(Some(a)).is_none();
+    if let Some(app) = c.live.iter().find(known) {
+        return Err(format!(
+            "[lipsync] live: {app:?} has no setting for its sound"
+        ));
+    }
     if !on_air {
         return Err("[lipsync] needs [alarms] production with on_air: \
                     that says when something is broadcast"
@@ -120,17 +126,25 @@ pub struct Program {
     pub label: String,
     /// Its settings as read now; `None`: not read.
     pub set: Option<Set>,
-    /// The values the setting takes while it broadcasts; `None`: it takes
-    /// none then, or does not say so.
-    pub takes: Option<(i64, i64)>,
+    /// `None`: not read.
+    pub takes: Option<Takes>,
 }
 
-/// The program's settings: how long it holds its sound, and all the others
-/// (a picture that is held longer moves against the sound as well).
+/// What a program does with the change while it broadcasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// It takes none, or does not say that it does.
+    Nothing,
+    Within(i64, i64),
+}
+
+/// The program's settings that move its sound against its picture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Set {
+    /// How long it holds its sound.
     pub ms: i64,
-    pub rest: Value,
+    /// How long it holds each picture, as its config has it.
+    pub pictures: Value,
 }
 
 /// The setting of a program's config that holds its sound back, ms.
@@ -142,19 +156,28 @@ fn field(app: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// `config` with the setting taken out of it.
-fn set(mut config: Value, field: &str) -> Option<Set> {
-    let ms = config.as_object_mut()?.remove(field)?.as_i64()?;
-    Some(Set { ms, rest: config })
+/// What of `config` moves the sound against the picture. Everything else in
+/// it (a fade's length, an address) says nothing of the readings.
+fn set(config: &Value, field: &str) -> Option<Set> {
+    Some(Set {
+        ms: config.get(field)?.as_i64()?,
+        pictures: config.get("inputs").cloned().unwrap_or(Value::Null),
+    })
 }
 
 /// The limits `schema` says for `field`, when it says that the program takes
-/// it while it broadcasts, or the hall's config does (`live`).
-fn takes(schema: &Value, field: &str, live: bool) -> Option<(i64, i64)> {
-    let f = schema.get("properties")?.get(field)?;
-    let limit = |k: &str, none: i64| f.get(k).and_then(Value::as_i64).unwrap_or(none);
-    let says = f.get("x-live") == Some(&Value::Bool(true));
-    (live || says).then(|| (limit("minimum", i64::MIN), limit("maximum", i64::MAX)))
+/// it while it broadcasts; where it says nothing of that, the hall's config
+/// does (`live`).
+fn takes(schema: &Value, field: &str, live: bool) -> Takes {
+    let f = schema.get("properties").and_then(|p| p.get(field));
+    let says = f.and_then(|f| f.get("x-live"));
+    match f {
+        Some(f) if says.map_or(live, |x| x == true) => {
+            let limit = |k: &str, none: i64| f.get(k).and_then(Value::as_i64).unwrap_or(none);
+            Takes::Within(limit("minimum", i64::MIN), limit("maximum", i64::MAX))
+        }
+        _ => Takes::Nothing,
+    }
 }
 
 /// A change made here, until the sound fits: what one that is no better
@@ -180,6 +203,8 @@ pub struct Watch {
     /// The program and its settings as last read.
     program: Option<Program>,
     fixed: Option<Fixed>,
+    /// The settings were changed and no reading since then counts yet.
+    moved: bool,
     said: api::Lipsync,
 }
 
@@ -219,17 +244,22 @@ impl Watch {
         if let Some(p) = program {
             let was = self.program.take();
             let same = was.as_ref().is_some_and(|w| w.service == p.service);
-            let before = was.as_ref().and_then(|w| w.set.clone()).filter(|_| same);
+            let (before, took) =
+                (was.as_ref().filter(|_| same)).map_or((None, None), |w| (w.set.clone(), w.takes));
             let moved = p.set.is_some() && before.is_some() && p.set != before;
             if was.is_some() && !same || moved {
                 since = ahead;
                 self.readings.clear();
                 self.fixed = None;
+                self.moved = true;
             }
-            // One that does not answer now keeps the settings it was read
-            // with, so a change made meanwhile is seen.
-            let set = p.set.or(before);
-            self.program = Some(Program { set, ..p });
+            // One that does not answer now keeps what was read of it, so a
+            // change made meanwhile is seen.
+            self.program = Some(Program {
+                set: p.set.or(before),
+                takes: p.takes.or(took),
+                ..p
+            });
         }
         self.since = Some(since);
         if let Some(p) = pass {
@@ -241,10 +271,12 @@ impl Watch {
                 self.readings.push(Reading { at: p.at, late });
                 let old = self.readings.len().saturating_sub(api::COUNTED);
                 self.readings.drain(..old);
+                self.moved = false;
             }
         }
-        // From the first pass of this broadcast on, or from its beginning.
-        let last = self.pass.unwrap_or(i64::MIN).max(since - SETTLE_S);
+        // It makes its passes with no stream too; never one yet: from the
+        // first look on.
+        let last = self.pass.unwrap_or(since - SETTLE_S);
         if now - last > STALE_S {
             self.said = api::Lipsync {
                 state: api::LipState::Unmeasured,
@@ -259,6 +291,10 @@ impl Watch {
         }
         let (fix, why_not) = match (state, says) {
             (api::LipState::Off, Some(late)) if told => self.offer(late),
+            (api::LipState::Off, _) => {
+                let why = "not known which program broadcasts now".to_owned();
+                (None, Some(why))
+            }
             _ => (None, None),
         };
         self.said = api::Lipsync {
@@ -276,11 +312,13 @@ impl Watch {
     /// The change that puts a sound `late` ms late right, or why there is
     /// none.
     fn offer(&self, late: i64) -> (Option<api::LipFix>, Option<String>) {
-        let Some((p, set)) = (self.program.as_ref()).and_then(|p| Some((p, p.set.as_ref()?)))
-        else {
+        let Some(p) = &self.program else {
             return (None, None);
         };
-        let Some((least, most)) = p.takes else {
+        let (Some(set), Some(takes)) = (&p.set, p.takes) else {
+            return (None, Some(format!("the settings of {} not read", p.label)));
+        };
+        let Takes::Within(least, most) = takes else {
             let why = format!("{} takes no change while it broadcasts", p.label);
             return (None, Some(why));
         };
@@ -288,8 +326,12 @@ impl Watch {
         let back = self.fixed.as_ref().filter(no_better);
         let after = back.map_or(set.ms - late, |f| f.fix.before_ms);
         if !(least..=most).contains(&after) {
-            let end = if after < least { least } else { most };
-            let why = format!("{} is at {} ms and ends at {end} ms", p.label, set.ms);
+            let end = if after < least {
+                format!("{least} ms is the least")
+            } else {
+                format!("{most} ms is the most")
+            };
+            let why = format!("{} holds the sound {} ms, {end}", p.label, set.ms);
             return (None, Some(why));
         }
         let fix = api::LipFix {
@@ -313,11 +355,26 @@ impl Watch {
             set.ms = fix.after_ms;
         }
         self.readings.clear();
+        self.moved = true;
         self.since = Some(now + SETTLE_S);
         self.said = api::Lipsync {
             state: api::LipState::Measuring,
+            covers: self.said.covers.take(),
             ..api::Lipsync::default()
         };
+    }
+
+    /// Whether what the measuring service calls wrong with `pass` is what is
+    /// said here: the lateness, or one it read before the last change, which
+    /// is no news.
+    fn covers(&self, pass: Pass, now: i64) -> bool {
+        let late = pass.late.is_some_and(|ms| ms.abs() >= api::BAND_MS);
+        let said = match self.said.state {
+            api::LipState::Fits | api::LipState::Maybe | api::LipState::Off => true,
+            api::LipState::Measuring => self.moved,
+            api::LipState::Quiet | api::LipState::Unmeasured => false,
+        };
+        late && said && now - pass.at <= STALE_S
     }
 }
 
@@ -348,31 +405,34 @@ impl Lipsync {
         self.watch().said.clone()
     }
 
-    /// One look at the live state at `unix`; the program's settings are
-    /// asked with the page's answer free.
-    pub fn look(&self, s: &Shared, unix: i64) {
+    /// One look at the live state, its time taken from `clock` (unix s) once
+    /// no fix runs; the program's settings are asked with the page's answer
+    /// free.
+    pub fn look(&self, s: &Shared, clock: impl Fn() -> i64) {
         let (Some(cfg), Some(production)) = (&self.config, s.alarms.production_read()) else {
             return;
         };
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         let services = s.services.snapshot(Instant::now());
         // Right after a start nobody knows yet whether it is on the air.
         if !production.asked(&services) {
             return;
         }
-        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         let on_air = production.on_air(&services) == Some(true);
+        // What it takes is asked while a change may be needed.
+        let state = self.now().state;
+        let late = matches!(state, api::LipState::Maybe | api::LipState::Off);
         let program = on_air
             .then(|| production.program(&services))
             .flatten()
-            .and_then(|p| program_now(s, p, &cfg.live));
+            .and_then(|p| program_now(s, p, late.then_some(&cfg.live)));
         let pass = cfg.pass(&services);
+        let unix = clock();
         let mut watch = self.watch();
         let was = watch.said.clone();
         watch.look(on_air, pass, program, unix);
-        // What the measuring service calls wrong now is the lateness.
-        let late = |p: &Pass| p.late.is_some_and(|ms| ms.abs() >= api::BAND_MS);
         watch.said.covers = pass
-            .filter(|p| on_air && unix - p.at <= STALE_S && late(p))
+            .filter(|p| watch.covers(*p, unix))
             .and_then(|_| crate::services::address(&cfg.service).ok());
         let now = &watch.said;
         if (now.state, now.late_ms, &now.why_not) != (was.state, was.late_ms, &was.why_not) {
@@ -433,23 +493,25 @@ impl Lipsync {
     }
 }
 
-/// What `p`, the program that broadcasts, holds and takes now; `None` for a
-/// program whose sound has no such setting.
-fn program_now(s: &Shared, p: &Service, live: &[String]) -> Option<Program> {
+/// What `p`, the program that broadcasts, holds now, and with `live` (the
+/// config's) what it takes; `None` for a program whose sound has no such
+/// setting.
+fn program_now(s: &Shared, p: &Service, live: Option<&Vec<String>>) -> Option<Program> {
     let field = field(p.app.as_deref())?;
-    let live = live.iter().any(|a| p.app.as_ref() == Some(a));
-    let (set, takes) = match s.services.settings_now(&p.id) {
-        Ok((config, schema)) => (set(config, field), takes(&schema, field, live)),
-        Err(e) => {
-            tracing::debug!(service = %p.id, error = %e, "lip-sync: settings not read");
-            (None, None)
-        }
+    let read = |what: &str, r: Result<Value, String>| {
+        r.inspect_err(|e| tracing::debug!(service = %p.id, error = %e, "lip-sync: {what} not read"))
+            .ok()
     };
+    let config = read("config", s.services.config_now(&p.id).map(|c| c.0));
+    let schema = live.and_then(|live| {
+        let live = live.iter().any(|a| p.app.as_ref() == Some(a));
+        Some((read("schema", s.services.schema_now(&p.id))?, live))
+    });
     Some(Program {
         service: p.id.clone(),
         label: s.services.label(p),
-        set,
-        takes,
+        set: config.and_then(|c| set(&c, field)),
+        takes: schema.map(|(schema, live)| takes(&schema, field, live)),
     })
 }
 
@@ -464,7 +526,7 @@ pub fn start(s: Shared, stop: Arc<AtomicBool>) {
         .name("lipsync".into())
         .spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                s.lipsync.look(&s, unix_now());
+                s.lipsync.look(&s, unix_now);
                 let until = Instant::now() + EVERY;
                 while Instant::now() < until && !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(100));

@@ -122,11 +122,9 @@ impl Services {
         json_of("config", self.get(id, "/api/config", CONFIG_WAIT))
     }
 
-    /// `id`'s config and its schema as they are now, as [`Self::config_now`].
-    pub(crate) fn settings_now(&self, id: &str) -> Result<(Value, Value), String> {
-        let (config, _) = self.config_now(id)?;
-        let (schema, _) = json_of("schema", self.get(id, "/api/schema", CONFIG_WAIT))?;
-        Ok((config, schema))
+    /// `id`'s schema as it is now, as [`Self::config_now`].
+    pub(crate) fn schema_now(&self, id: &str) -> Result<Value, String> {
+        json_of("schema", self.get(id, "/api/schema", CONFIG_WAIT)).map(|s| s.0)
     }
 
     /// Whether `id` serving no settings (`none`) is news for the log: true
@@ -304,8 +302,9 @@ impl Services {
         );
         let refusal_text = match put {
             Err(e) => {
-                warn!(service = %id, error = %e, "service: save not sent");
-                return (refused(format!("not sent: {e}")), Some(before));
+                warn!(service = %id, error = %e, "service: no answer to a save");
+                // It may have been taken all the same.
+                return (refused(format!("no answer to the save: {e}")), Some(before));
             }
             Ok(a) if (200..300).contains(&a.code) => None,
             Ok(a) => Some(refusal(&a)),

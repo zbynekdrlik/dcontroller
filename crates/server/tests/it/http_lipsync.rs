@@ -30,9 +30,12 @@ struct Double {
     answers: Arc<Mutex<HashMap<String, Value>>>,
     /// Who sent each `PUT` (`x-client`).
     clients: Arc<Mutex<Vec<String>>>,
+    /// The schema is answered only when this is free.
+    schema: Arc<Mutex<()>>,
 }
 
-const LIVE: &str = "program_audio_offset_ms";
+/// What OBS's service and streamer take while they broadcast.
+const LIVE: [&str; 2] = ["program_audio_offset_ms", "soundMs"];
 
 impl Double {
     fn set(&self, path: &str, v: Value) {
@@ -51,61 +54,70 @@ impl Double {
         let answers = double.clone();
         std::thread::spawn(move || {
             for c in listener.incoming() {
-                let Ok(mut c) = c else { return };
-                let mut r = BufReader::new(c.try_clone().unwrap());
-                let (mut first, mut tag, mut len) = (String::new(), String::new(), 0);
-                let mut client = String::new();
-                r.read_line(&mut first).unwrap();
-                loop {
-                    let mut line = String::new();
-                    if !r.read_line(&mut line).is_ok_and(|n| n > 2) {
-                        break;
-                    }
-                    let (k, v) = line.split_once(':').unwrap();
-                    match k.to_ascii_lowercase().as_str() {
-                        "if-match" => tag = v.trim().to_owned(),
-                        "x-client" => client = v.trim().to_owned(),
-                        "content-length" => len = v.trim().parse().unwrap(),
-                        _ => {}
-                    }
-                }
-                let mut words = first.split(' ');
-                let (method, path) = (words.next().unwrap(), words.next().unwrap());
-                let etag = |v: &Value| format!("\"{}\"", v.to_string().len() + 7 * sum(v));
-                let mut body = vec![0; len];
-                r.read_exact(&mut body).unwrap();
-                if method == "PUT" {
-                    answers.clients.lock().unwrap().push(client);
-                }
-                let mut all = answers.answers.lock().unwrap();
-                let (code, v) = match all.get(path).cloned() {
-                    None => (404, Value::Null),
-                    Some(now) if method == "PUT" && tag != etag(&now) => {
-                        (412, json!({"error": "changed meanwhile"}))
-                    }
-                    Some(now) if method == "PUT" => {
-                        let v: Value = serde_json::from_slice(&body).unwrap();
-                        let mut rest = v.clone();
-                        rest[LIVE] = now[LIVE].clone();
-                        if rest == now {
-                            all.insert(path.to_owned(), v.clone());
-                            (200, v)
-                        } else {
-                            (
-                                400,
-                                json!({"error": "OBS streams: its inputs do not change now"}),
-                            )
+                let (Ok(mut c), answers) = (c, answers.clone()) else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let mut r = BufReader::new(c.try_clone().unwrap());
+                    let (mut first, mut tag, mut len) = (String::new(), String::new(), 0);
+                    let mut client = String::new();
+                    r.read_line(&mut first).unwrap();
+                    loop {
+                        let mut line = String::new();
+                        if !r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                            break;
+                        }
+                        let (k, v) = line.split_once(':').unwrap();
+                        match k.to_ascii_lowercase().as_str() {
+                            "if-match" => tag = v.trim().to_owned(),
+                            "x-client" => client = v.trim().to_owned(),
+                            "content-length" => len = v.trim().parse().unwrap(),
+                            _ => {}
                         }
                     }
-                    Some(now) => (200, now),
-                };
-                let text = v.to_string();
-                let _ = write!(
-                    c,
-                    "HTTP/1.1 {code} X\r\nETag: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                    etag(&v),
-                    text.len()
-                );
+                    let mut words = first.split(' ');
+                    let (method, path) = (words.next().unwrap(), words.next().unwrap());
+                    let etag = |v: &Value| format!("\"{}\"", v.to_string().len() + 7 * sum(v));
+                    let mut body = vec![0; len];
+                    r.read_exact(&mut body).unwrap();
+                    if method == "PUT" {
+                        answers.clients.lock().unwrap().push(client);
+                    }
+                    if path == "/api/schema" {
+                        drop(answers.schema.lock().unwrap());
+                    }
+                    let mut all = answers.answers.lock().unwrap();
+                    let (code, v) = match all.get(path).cloned() {
+                        None => (404, Value::Null),
+                        Some(now) if method == "PUT" && tag != etag(&now) => {
+                            (412, json!({"error": "changed meanwhile"}))
+                        }
+                        Some(now) if method == "PUT" => {
+                            let v: Value = serde_json::from_slice(&body).unwrap();
+                            let mut rest = v.clone();
+                            for f in LIVE.iter().filter(|f| now.get(f).is_some()) {
+                                rest[f] = now[f].clone();
+                            }
+                            if rest == now {
+                                all.insert(path.to_owned(), v.clone());
+                                (200, v)
+                            } else {
+                                (
+                                    400,
+                                    json!({"error": "OBS streams: its inputs do not change now"}),
+                                )
+                            }
+                        }
+                        Some(now) => (200, now),
+                    };
+                    let text = v.to_string();
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 {code} X\r\nETag: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                        etag(&v),
+                        text.len()
+                    );
+                });
             }
         });
         (addr, double)
@@ -137,23 +149,27 @@ struct Rig {
 
 impl Rig {
     async fn start() -> Self {
+        let schema = schema(true);
+        let config = json!({"version": 1, "inputs": {"JXS PGM src": {"pin_ms": 163}}, "program_audio_offset_ms": 364});
+        Self::with("obs", config, schema, "").await
+    }
+
+    /// The program `app` broadcasts; `live`: more of `[lipsync]`.
+    async fn with(app: &str, config: Value, schema: Value, live: &str) -> Self {
         let machine = json!({"name": "stream-pp", "addresses": []});
         let (restreamer, _) = Double::start(json!({"app": "restreamer", "health": "ok",
             "event_live": true, "obs_streaming": true, "machine": machine}));
         let (obs_id, obs) = Double::start(
-            json!({"app": "obs", "health": "ok", "state": "on", "contract": 2, "machine": machine}),
+            json!({"app": app, "health": "ok", "state": "on", "contract": 2, "machine": machine}),
         );
-        obs.set(
-            "/api/config",
-            json!({"version": 1, "inputs": {"JXS PGM src": {"pin_ms": 163}}, "program_audio_offset_ms": 364}),
-        );
-        obs.set("/api/schema", schema(true));
+        obs.set("/api/config", config);
+        obs.set("/api/schema", schema);
         let (measures, lipsync) = Double::start(json!({"app": "lipsync", "health": "ok"}));
         let cfg = Config::parse(&format!(
             "web_dir = \"d\"\n[[services]]\naddress = \"{restreamer}\"\n[[services]]\naddress = \"{obs_id}\"\n\
              [[services]]\naddress = \"{measures}\"\n\
              [alarms]\nproduction = {{ service = \"{restreamer}\", pointer = \"/event_live\", on_air = \"/obs_streaming\" }}\n\
-             [lipsync]\nservice = \"{measures}\"\nvenue = \"pp\"\n"
+             [lipsync]\nservice = \"{measures}\"\nvenue = \"pp\"\n{live}"
         ))
         .unwrap();
         let ids = mcontrol::services::check(&cfg.services).unwrap();
@@ -191,7 +207,7 @@ impl Rig {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        self.shared.lipsync.look(&self.shared, at);
+        self.shared.lipsync.look(&self.shared, || at);
         self.get().await
     }
 
@@ -270,7 +286,15 @@ async fn a_late_sound_is_offered_its_change_and_the_confirmed_change_is_made_onc
     // the button's save has it.
     assert_eq!(*rig.obs.clients.lock().unwrap(), ["dcontroller-page"]);
     let after = rig.get().await;
-    assert_eq!((after.state, after.fix), (api::LipState::Measuring, None));
+    assert_eq!((after.state, &after.fix), (api::LipState::Measuring, &None));
+    // The service's newest word is of before the change: no news.
+    let measures = after.covers.clone();
+    assert!(measures.is_some() && measures == two.covers);
+    let old = rig.measured(1_180, Some(-80)).await;
+    assert_eq!(
+        (old.state, old.covers),
+        (api::LipState::Measuring, measures)
+    );
     let again = rig.fix(&fix).await;
     assert!(!again.ok, "a second press sends nothing");
 
@@ -286,6 +310,93 @@ async fn a_late_sound_is_offered_its_change_and_the_confirmed_change_is_made_onc
     assert_eq!(made["name_before"], "program_audio_offset_ms: 364");
     assert_eq!(made["name_after"], "program_audio_offset_ms: 284");
     assert_eq!(made["ok"], true);
+}
+
+#[tokio::test]
+async fn a_sound_that_fits_hides_nothing_the_service_calls_wrong() {
+    let rig = Rig::start().await;
+    rig.measured(700, None).await;
+    assert!(rig.measured(1_000, Some(-80)).await.covers.is_some());
+    let fits = rig.measured(1_180, Some(0)).await;
+    assert_eq!((fits.state, fits.covers), (api::LipState::Fits, None));
+}
+
+/// streamer's schema as 0.15.1 answers it: no word of a change while it
+/// broadcasts.
+fn streamers() -> (Value, Value) {
+    let schema = json!({"type": "object", "properties": {
+        "soundMs": {"type": "integer", "minimum": 65, "maximum": 9000, "unit": "ms"}}});
+    (
+        json!({"version": 2, "fadeMs": 2000, "soundMs": 147}),
+        schema,
+    )
+}
+
+#[tokio::test]
+async fn streamer_takes_it_where_the_halls_config_says_so() {
+    let (config, schema) = streamers();
+    for (live, offered) in [("live = [\"streamer\"]\n", Some((147, 67))), ("", None)] {
+        let rig = Rig::with("streamer", config.clone(), schema.clone(), live).await;
+        rig.measured(700, None).await;
+        rig.measured(1_000, Some(-80)).await;
+        let late = rig.measured(1_180, Some(-80)).await;
+        let fix = late.fix.as_ref().map(|f| (f.before_ms, f.after_ms));
+        assert_eq!((late.state, fix), (api::LipState::Off, offered), "{live}");
+        let Some(fix) = late.fix else {
+            assert!(late.why_not.unwrap().contains("takes no change"));
+            continue;
+        };
+        assert!(rig.fix(&fix).await.ok);
+        let now = json!({"version": 2, "fadeMs": 2000, "soundMs": 67});
+        assert_eq!(rig.obs.at("/api/config"), now);
+        assert_eq!(*rig.obs.clients.lock().unwrap(), ["dcontroller-page"]);
+    }
+}
+
+#[tokio::test]
+async fn a_change_that_helped_a_little_goes_on_and_one_that_did_not_goes_back() {
+    for (then, after) in [(-40, (244, 204, false)), (-120, (244, 364, true))] {
+        let rig = Rig::start().await;
+        rig.measured(700, None).await;
+        rig.measured(1_000, Some(-120)).await;
+        let fix = rig.measured(1_180, Some(-120)).await.fix.unwrap();
+        assert!(rig.fix(&fix).await.ok);
+        // Four minutes from the first look of a clock behind the save's on.
+        rig.measured(2_000, None).await;
+        rig.measured(2_300, Some(then)).await;
+        let next = rig.measured(2_480, Some(then)).await.fix.unwrap();
+        assert_eq!((next.before_ms, next.after_ms, next.back), after, "{then}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_and_a_fix_wait_for_each_other() {
+    let rig = Rig::start().await;
+    rig.measured(700, None).await;
+    rig.measured(1_000, Some(-80)).await;
+    let fix = rig.measured(1_180, Some(-80)).await.fix.unwrap();
+    // A look has read the config and waits for the schema: the change comes
+    // only after it, else it would read as somebody else's.
+    let slow = Arc::clone(&rig.obs.schema);
+    let held = slow.lock().unwrap();
+    let shared = rig.shared.clone();
+    let look = std::thread::spawn(move || shared.lipsync.look(&shared, || 1_190));
+    std::thread::sleep(Duration::from_millis(300));
+    let (shared, body) = (rig.shared.clone(), serde_json::to_string(&fix).unwrap());
+    let press = tokio::spawn(async move { post_as_op(shared, "/api/lipsync/fix", &body).await });
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(rig.obs.clients.lock().unwrap().is_empty(), "not yet");
+    drop(held);
+    look.join().unwrap();
+    let (status, answer) = press.await.unwrap();
+    assert!(
+        status.is_success() && answer.contains("\"ok\":true"),
+        "{answer}"
+    );
+    // It is known as our own: one that did not help is taken back.
+    rig.measured(2_000, None).await;
+    rig.measured(2_300, Some(-80)).await;
+    assert!(rig.measured(2_480, Some(-80)).await.fix.unwrap().back);
 }
 
 #[tokio::test]
