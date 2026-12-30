@@ -140,7 +140,7 @@ test("a service that names its machine stands in it; it is switched off and on i
     await expect(sw.getByTestId("svc-switch-note")).toHaveText("switching on…");
     await expect(sw.getByTestId("svc-switch")).toBeDisabled();
     await expect(sw.getByTestId("svc-switch-note")).toHaveText("switched on, read back on", { timeout: 20_000 });
-    await expect(sw).toHaveAttribute("data-state", "on", { timeout: 30_000 });
+    await expect(sw).toHaveAttribute("data-state", "on", { timeout: 2_000 });
     await expect(row(SERVICE.at)).not.toHaveClass(/\boff\b/, { timeout: 30_000 });
 
     // Every switch is in Changes: who, the service and its machine, before,

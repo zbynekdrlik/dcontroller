@@ -261,6 +261,10 @@ mod tests {
             })),
             "refused by the service: HTTP 409: another change runs"
         );
-        assert_eq!(note_of(&Err("timeout".into())), "not sent: timeout");
+        // The page lost the answer, the switch may have worked.
+        assert_eq!(
+            note_of(&Err("timeout".into())),
+            "its answer did not come: timeout"
+        );
     }
 }

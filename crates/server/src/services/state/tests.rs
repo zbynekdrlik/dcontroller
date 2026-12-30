@@ -23,6 +23,11 @@ struct Fake {
     /// The next `PUT` gets no answer: its connection is closed, with the
     /// state changed (`true`) or not.
     lost: Option<bool>,
+    /// The next `PUT` is answered after so long, its state changed then; the
+    /// status answers meanwhile.
+    slow: Option<Duration>,
+    /// What its status says of its health.
+    ill: Option<String>,
     /// Each `PUT /api/state`: its Authorization header and body.
     puts: Vec<(String, String)>,
 }
@@ -33,6 +38,10 @@ fn status(f: &Fake) -> String {
         "state": f.state});
     if let Some(s) = f.switchable {
         v["switchable"] = s.into();
+    }
+    if let Some(why) = &f.ill {
+        v["health"] = "warn".into();
+        v["problems"] = serde_json::json!([why]);
     }
     v.to_string()
 }
@@ -86,6 +95,21 @@ fn serve(state: &str) -> (String, Arc<StdMutex<Fake>>) {
                             f.state = asked["state"].as_str().unwrap().to_owned();
                         }
                         f.broken = f.fail_after;
+                        continue;
+                    }
+                    if let Some(late) = f.slow.take() {
+                        let (shared, state) = (Arc::clone(&shared), asked["state"].clone());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(late);
+                            let mut f = shared.lock().unwrap();
+                            f.state = state.as_str().unwrap().to_owned();
+                            let text = status(&f);
+                            let _ = write!(
+                                c,
+                                "HTTP/1.1 202 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                                text.len()
+                            );
+                        });
                         continue;
                     }
                     if auth != format!("Bearer {}", token()) {
@@ -270,7 +294,7 @@ fn a_switch_whose_answer_does_not_come_says_what_the_service_holds_then() {
         svc::StateReply {
             ok: true,
             sent: true,
-            message: "switched on, read back on".into(),
+            message: "switched on, read back on; no answer: Network Error: Unexpected EOF".into(),
             state: Some("on".into()),
         }
     );
@@ -279,10 +303,83 @@ fn a_switch_whose_answer_does_not_come_says_what_the_service_holds_then() {
 }
 
 #[test]
+fn nothing_went_out_when_nobody_took_the_connection() {
+    for e in [
+        "Connection Failed: Connect error: Connection refused (os error 111)",
+        "Dns Failed: resolve dns name 'x.lan:1'",
+    ] {
+        assert!(never_went(e), "{e}");
+    }
+    for e in [
+        "Network Error: timed out reading response",
+        "Network Error: Unexpected EOF",
+        "answer not read: x",
+    ] {
+        assert!(!never_went(e), "{e}");
+    }
+    // The words are ureq's own for a port nobody listens on.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/api/state", l.local_addr().unwrap());
+    drop(l);
+    let agent = crate::noanswer::agent().build();
+    let e = send(&agent, "PUT", &url, WAIT, &[], Some("{}")).unwrap_err();
+    assert!(never_went(&e), "{e}");
+}
+
+#[test]
+fn a_second_switch_is_refused_at_once_while_one_runs_and_the_first_one_shows_right_after_it() {
+    // Pressed again from another phone, or after a reload (#449): it is
+    // never sent later than its page thinks. The reader reads on meanwhile.
+    let (id, fake) = serve("off");
+    let dir = tempfile::tempdir().unwrap();
+    let changes = crate::change::Changes::new(dir.path().join("c.jsonl"));
+    let services = Services::new(std::slice::from_ref(&id));
+    {
+        let mut f = fake.lock().unwrap();
+        f.slow = Some(Duration::from_secs(2));
+        f.ill = Some("the broadcast comes back".into());
+    }
+    std::thread::scope(|t| {
+        let first = t.spawn(|| services.set_state(&id, &ask("on"), "op", &changes));
+        let by = Instant::now() + Duration::from_secs(5);
+        while !services.switches() {
+            assert!(Instant::now() < by, "the first switch never began");
+            std::thread::yield_now();
+        }
+        let (asked, second) = (
+            Instant::now(),
+            services.set_state(&id, &ask("off"), "op", &changes),
+        );
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        assert!(!second.ok && !second.sent);
+        assert_eq!(
+            second.message,
+            "not sent: capture is being switched on, for 0 s"
+        );
+        // What the reader does every 2 s, begun after the switch's PUT.
+        while !first.is_finished() {
+            services.read_all();
+        }
+        let first = first.join().unwrap();
+        assert!(first.ok, "{first:?}");
+        assert_eq!(
+            first.message,
+            "switched on, read back on: the broadcast comes back"
+        );
+    });
+    assert_eq!(fake.lock().unwrap().puts.len(), 1);
+    let shown = services.snapshot(Instant::now());
+    assert_eq!(shown[0].state.as_deref(), Some("on"));
+    assert!(!services.switches());
+    assert_eq!(logged(&dir).lines().count(), 2);
+}
+
+#[test]
 fn a_switch_waits_for_a_program_that_starts_and_answers_before_the_tunnel_gives_up() {
     // mediabox's OBS answers when it broadcasts, up to a minute (#449); the
     // tunnel in front of the page ends a request after 100 s.
-    let whole = STATE_WAIT + 2 * WAIT;
+    let read = WAIT.max(crate::noanswer::CONNECT_WAIT);
+    let whole = read + STATE_WAIT + read;
     assert!(STATE_WAIT >= Duration::from_secs(75), "{STATE_WAIT:?}");
     assert!(whole <= Duration::from_secs(95), "{whole:?}");
 }
