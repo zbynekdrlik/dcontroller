@@ -1037,6 +1037,32 @@ fn a_lone_boxs_hover_says_what_it_is_and_its_entrys_whole_why() {
 }
 
 #[test]
+fn a_state_s_word_is_said_and_its_place_stands_in_the_hover() {
+    // SNV, 31.12.2026 (#454): "cam3 shading control not working" said not why.
+    let whole = "relay unreachable (/cameras/cam3/control, wanted \"ok\")";
+    let i = item(
+        "cam3 shading control",
+        ReadyState::Idle,
+        whole,
+        ReadKind::Service,
+        "strih:8770",
+    );
+    let need = Need::of(&i);
+    assert_eq!(need.says, "cam3 shading control: relay unreachable");
+    assert_eq!(need.whole, format!("cam3 shading control: {whole}"));
+    let said = due(&set(vec![i.clone()]), &Graph::default());
+    assert_eq!(said[0].words, "relay unreachable");
+    assert!(said[0].hover.ends_with(whole), "{}", said[0].hover);
+    // Another remark at the end of a why is no place: the box keeps it.
+    let why = "the wall is not connected (since 2 h)";
+    let wall = Need::of(&ReadyItem {
+        why: why.into(),
+        ..i
+    });
+    assert_eq!(wall.says, format!("cam3 shading control: {why}"));
+}
+
+#[test]
 fn what_hangs_on_an_entry_that_is_not_ok_is_named_nowhere_but_in_the_hover() {
     // PP, 30.12.2026 (#454): cam1 and cam4 were off, and so was their
     // shading control, which the strih's service answers for.
