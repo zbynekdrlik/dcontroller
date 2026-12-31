@@ -317,3 +317,47 @@ def test_readiness_excuses_the_test_cameras_relay_that_is_off_in_test_only(pp, p
         assert step["lines"][0].startswith("1 ready (") and step["lines"][0].endswith(": resolume-pp")
     else:
         assert f'{off} shading control: idle (/cameras/{off}/control is "{control}", wanted "ok")' in step["lines"]
+
+
+# --- a camera the test picture cannot reach (#464) ------------------------------------------------------------
+
+def _black(name, why="health bad: the picture is black (luma p99 0)", state="idle"):
+    return {"name": name, "state": state, "why": why, "read": {"kind": "service", "target": f"10.77.9.6{name[3:]}:8896"}}
+
+
+@pytest.fixture
+def far(pp, monkeypatch):
+    """cam6 stands where no cable brings the painter's picture (SNV's cam3, behind the stage since 31.12.2026)."""
+    venues = rt.store.load_venues()
+    venues["pp"]["no_test_picture"] = ["cam6"]
+    monkeypatch.setattr(rt.store, "load_venues", lambda: venues)
+    pp.cams[6]["black"] = True
+    pp.reads = [{"items": [{"name": "resolume-pp", "state": "ok", "why": ""}, _black("cam6")]}] * 2
+    return pp
+
+
+def test_in_test_the_black_picture_of_a_camera_out_of_the_painters_reach_is_no_fault(far):
+    _as_a_rig_in_test(far)
+    rc, report, _ = far.check()
+    assert rc == 0, report
+    lines = _lines(report)
+    assert "cam6: gets no test picture (TEST)" in lines["cameras"]
+    assert not any(ln.startswith("cam6: 1920x1080") for ln in lines["cameras"])
+    assert "cam6: off on purpose (TEST)" in lines["readiness"]
+
+
+def test_in_an_event_it_is_a_camera_like_any_other(far, painter):
+    painter.write_text(EVENT + "\n")
+    rc, report, _ = far.check()
+    assert rc == 1
+    assert "FAIL: cam6: the picture is black" in _lines(report)["cameras"]
+    assert "cam6: idle (health bad: the picture is black (luma p99 0))" in _lines(report)["readiness"]
+
+
+def test_its_computer_has_to_answer_in_test_too(far):
+    _as_a_rig_in_test(far)
+    far.cams[6] = None
+    far.reads = [{"items": [{"name": "resolume-pp", "state": "ok", "why": ""}, _black("cam6", "no answer", "off")]}] * 2
+    rc, report, _ = far.check()
+    assert rc == 1
+    assert "FAIL: cam6: not read" in _lines(report)["cameras"] and "cam6: off (no answer)" in _lines(report)["readiness"]

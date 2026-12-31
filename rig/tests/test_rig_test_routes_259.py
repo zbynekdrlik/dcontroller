@@ -622,8 +622,19 @@ def test_a_venue_has_a_release_test_by_its_test_camera_and_its_facts(tmp_path):
     assert store.load_venues(f)["x"]["release"]["locks"] == venues["snv"]["release"]["locks"] == ["master-live"]
 
 
+def test_a_venue_names_the_cameras_its_test_picture_does_not_reach(tmp_path):
+    """The owner, 1.1.2027: cam3 stands behind the stage, no HDMI of the painter gets there."""
+    f, venues = tmp_path / "venues.toml", store.load_venues()
+    assert venues["snv"]["no_test_picture"] == ["cam3"] and venues["pp"]["no_test_picture"] == []
+    f.write_text(RELEASE + 'test_camera = "cam2"\nno_test_picture = ["cam3", "cam5"]\n')
+    assert store.load_venues(f)["x"]["no_test_picture"] == ["cam3", "cam5"]
+
+
 @pytest.mark.parametrize("camera, facts, error", [
     ("", FACTS, r"\[x\] a venue without a test_camera has no release test"),
+    ('test_camera = "cam2"\nno_test_picture = "cam3"\n', FACTS, r"\[x\] no_test_picture must name cameras like cam3"),
+    ('test_camera = "cam2"\nno_test_picture = ["cam2"]\n', FACTS, r"\[x\] no_test_picture names the test_camera"),
+    ('no_test_picture = ["cam3"]\n', "", r"\[x\] no_test_picture without a test_camera"),
     ('test_camera = "cam2"\n', FACTS.replace('box_user = "op"\n', ""), r"\[x.release\] has no box_user"),
     ('test_camera = "cam2"\n', FACTS.replace('["mbc"]', "[]"), r"\[x.release\] loss_devices must name"),
     ('test_camera = "cam2"\n', FACTS.replace('["mbc"]', '["a b"]'), r"\[x.release\] loss_devices must name"),
