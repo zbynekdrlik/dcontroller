@@ -1069,7 +1069,8 @@ fn a_state_s_word_is_said_and_its_place_stands_in_the_hover() {
     let need = Need::of(&with(own, "/disks/rec/state", "full"));
     assert_eq!(need.says, format!("cam3 shading control: {own}"));
     // A health's word says no more than the state does.
-    let need = Need::of(&with("/tv/3/health is \"bad\"", "/tv/3/health", "bad"));
+    let bad = "/tv/3/health is \"bad\", wanted \"ok\"";
+    let need = Need::of(&with(bad, "/tv/3/health", "bad"));
     assert_eq!(need.says, "cam3 shading control: not working");
 }
 
