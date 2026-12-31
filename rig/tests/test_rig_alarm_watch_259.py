@@ -1141,6 +1141,17 @@ def test_a_second_page_only_when_it_gets_worse(event):
     assert then(alarm("network")) == 4
 
 
+def test_the_lines_a_dead_strih_loses_are_no_second_page(event):
+    event.start(alarm("silent:strih-snv"))
+    event.look(**PAGES_ON)
+    for n in range(8):
+        event.start(loses(f"cam{n}"))
+    for _ in range(3):
+        event.later(601)
+        event.look(**PAGES_ON)
+    assert len(event.pages()) == 1
+
+
 def test_a_worse_one_waits_its_ten_minutes(event):
     # airuleset lets one page of a name out in ten minutes.
     event.start(loses("cam2"))
