@@ -579,9 +579,12 @@ impl Services {
     }
 
     /// Whether there is a web page at `url`, `http://host[:port]/` (another
-    /// status or no HTML: none); `Err` when nothing answered.
+    /// status or no HTML: none), asked on the way every request to a service
+    /// takes (#461); `Err` when nothing answered.
     pub(crate) fn page(&self, url: &str, wait: Duration) -> Result<bool, String> {
-        let a = send(&self.agent, "GET", url, wait, &[], None)?;
+        let host = url.strip_prefix("http://").unwrap_or(url);
+        let at = address(host.strip_suffix('/').unwrap_or(host))?;
+        let a = self.get(&at, "/", wait)?;
         let html = |t: &str| {
             let kind = t.split(';').next().unwrap_or(t).trim();
             kind.eq_ignore_ascii_case("text/html")

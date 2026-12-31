@@ -351,7 +351,7 @@ fn a_page_is_asked_for_over_the_lan_as_every_other_request() {
     });
     let url = format!("http://{at}/");
     let over = |iface: &'static str| {
-        let mut s = Services::default();
+        let mut s = Services::new(&[]);
         s.way = Box::new(move |to| (to == at).then(|| iface.to_owned()));
         s.page(&url, WAIT)
     };
