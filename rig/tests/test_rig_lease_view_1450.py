@@ -4,7 +4,7 @@ GET /rig-lease.json keeps `schema: 1` and every v1 key, first and unchanged, and
 `lease_model: 2`, a per-atom `resources` map and the `groups`. A holder.json without `resources` (every
 holder before issue 1450, and every holder that declares nothing) covers ALL atoms.
 GET /rig-lease.json?resources=<csv> answers the v1 shape for those atoms only (+ `scope`), so
-SongPlayer (`?resources=resolume-snv`) no longer waits for a camera-box soak on the SNV cameras. An
+SongPlayer (`?resources=songs-snv`) no longer waits for a camera-box soak on the SNV cameras. An
 unknown scope answers the whole-rig view + `scope_error`: fail-closed, never a 400 (a consumer that
 gets an error fails OPEN). POST /rig-lease/acquire takes `resources` as a list or a CSV string.
 
@@ -31,7 +31,7 @@ if str(SCRIPTS) not in sys.path:
 
 import rig_lease_state as rls  # noqa: E402
 
-ATOMS = ["snv-cams", "strih-snv", "stream-snv", "imag", "resolume-snv", "pp-cams", "strih-pp", "stream-pp",
+ATOMS = ["snv-cams", "strih-snv", "stream-snv", "imag", "songs-snv", "pp-cams", "strih-pp", "stream-pp",
          "resolume-pp"]
 SNV_VIDEO = ["snv-cams", "strih-snv", "stream-snv", "imag"]
 V1_KEYS = ["schema", "now", "held", "holder", "heartbeat_age_s", "stale", "expected_release_at", "ttl_s"]
@@ -104,7 +104,7 @@ def test_a_scoped_holder_holds_only_its_atoms(tmp_path):
     assert cams["holder"] == v["holder"] and cams["ttl_s"] == v["ttl_s"] == 25200
     assert cams["heartbeat_age_s"] == v["heartbeat_age_s"] and cams["stale"] is False
     assert [a for a, e in v["resources"].items() if e["held"]] == SNV_VIDEO
-    assert v["resources"]["resolume-snv"]["held"] is False
+    assert v["resources"]["songs-snv"]["held"] is False
 
 
 def test_a_holder_without_resources_holds_every_atom(tmp_path):
@@ -134,7 +134,7 @@ def test_a_holder_naming_a_group_is_resolved(tmp_path):
     lease = tmp_path / "rig-lease"
     _seed(lease, ["snv"])
     held = [a for a, e in _view(lease)["resources"].items() if e["held"]]
-    assert held == SNV_VIDEO + ["resolume-snv"]
+    assert held == SNV_VIDEO + ["songs-snv"]
 
 
 def test_the_v1_holder_never_leaks_the_declaration_or_the_lease_id(tmp_path):
@@ -150,11 +150,11 @@ def test_the_v1_holder_never_leaks_the_declaration_or_the_lease_id(tmp_path):
 def test_a_scope_the_holder_does_not_touch_reads_free(tmp_path):
     lease = tmp_path / "rig-lease"
     _seed(lease, SNV_VIDEO)
-    v = _view(lease, "resolume-snv")
+    v = _view(lease, "songs-snv")
     assert list(v)[:8] == V1_KEYS
     assert v["held"] is False and all(v[k] is None for k in V1_KEYS[3:])
     assert v["schema"] == 1 and v["now"] == "2026-10-17T03:00:00Z"
-    assert v["scope"] == ["resolume-snv"] and list(v["resources"]) == ["resolume-snv"]
+    assert v["scope"] == ["songs-snv"] and list(v["resources"]) == ["songs-snv"]
     assert "scope_error" not in v
 
 
@@ -162,7 +162,7 @@ def test_a_scope_inside_the_holders_set_reads_the_holder(tmp_path):
     lease = tmp_path / "rig-lease"
     _seed(lease, SNV_VIDEO)
     whole = rls.lease_state(str(lease), NOW, 5400)
-    for scope in ("stream-snv", "snv", "resolume-snv,imag", " imag ,, "):
+    for scope in ("stream-snv", "snv", "songs-snv,imag", " imag ,, "):
         v = _view(lease, scope)
         assert {k: v[k] for k in V1_KEYS} == whole, scope
 
@@ -170,11 +170,11 @@ def test_a_scope_inside_the_holders_set_reads_the_holder(tmp_path):
 def test_an_undeclared_holder_blocks_every_scope(tmp_path):
     lease = tmp_path / "rig-lease"
     _seed(lease)
-    assert _view(lease, "resolume-snv")["held"] is True
+    assert _view(lease, "songs-snv")["held"] is True
     assert _view(lease, "pp")["held"] is True
 
 
-@pytest.mark.parametrize("scope", ["resolume", "resolume-snv,nope", "", " , "])
+@pytest.mark.parametrize("scope", ["resolume", "songs-snv,nope", "", " , "])
 def test_an_unknown_or_empty_scope_answers_the_whole_rig_with_an_error(tmp_path, scope):
     lease = tmp_path / "rig-lease"
     _seed(lease, SNV_VIDEO)
@@ -201,7 +201,7 @@ def test_a_broken_table_keeps_the_whole_rig_answer_true_and_fails_a_scope_closed
     _seed(lease, SNV_VIDEO)
     held = rls.degraded_view(str(lease), NOW, 5400, None)
     assert held["held"] is True and held["holder"]["repo"] == "camera-box-av-soak"
-    scoped = rls.degraded_view(str(tmp_path / "rig-lease"), NOW, 5400, "resolume-snv")
+    scoped = rls.degraded_view(str(tmp_path / "rig-lease"), NOW, 5400, "songs-snv")
     assert scoped["schema"] == 1 and scoped["held"] is True and scoped["holder"] is None
     assert scoped["lease_model"] == 2 and scoped["scope_error"] and "scope" not in scoped
 
@@ -255,15 +255,15 @@ def test_the_server_serves_the_scoped_view(tmp_path):
     with _Server(lease) as s:
         st, whole = s.call("GET", "/rig-lease.json")
         assert st == 200 and whole["held"] is True and whole["lease_model"] == 2
-        st, scoped = s.call("GET", "/rig-lease.json?resources=resolume-snv")
-        assert st == 200 and scoped["held"] is False and scoped["scope"] == ["resolume-snv"]
-        _, busted = s.call("GET", "/rig-lease.json?t=1&resources=resolume-snv")
+        st, scoped = s.call("GET", "/rig-lease.json?resources=songs-snv")
+        assert st == 200 and scoped["held"] is False and scoped["scope"] == ["songs-snv"]
+        _, busted = s.call("GET", "/rig-lease.json?t=1&resources=songs-snv")
         assert busted["held"] is False
-        _, two = s.call("GET", "/rig-lease.json?resources=resolume-snv&resources=imag")
-        assert two["held"] is True and two["scope"] == ["imag", "resolume-snv"]
+        _, two = s.call("GET", "/rig-lease.json?resources=songs-snv&resources=imag")
+        assert two["held"] is True and two["scope"] == ["imag", "songs-snv"]
         _, bad = s.call("GET", "/rig-lease.json?resources=resolum")
         assert bad["held"] is True and bad["scope_error"] and "scope" not in bad
-        assert s.call("HEAD", "/rig-lease.json?resources=resolume-snv") == (200, None)
+        assert s.call("HEAD", "/rig-lease.json?resources=songs-snv") == (200, None)
 
 
 def test_the_server_on_a_broken_table_keeps_v1_true_and_fails_a_scope_closed(tmp_path, monkeypatch):
@@ -272,7 +272,7 @@ def test_the_server_on_a_broken_table_keeps_v1_true_and_fails_a_scope_closed(tmp
     monkeypatch.setenv("RIG_LEASE_RESOURCES_TABLE", str(bad))
     with _Server(tmp_path / "rig-lease") as s:
         _, whole = s.call("GET", "/rig-lease.json")
-        _, scoped = s.call("GET", "/rig-lease.json?resources=resolume-snv")
+        _, scoped = s.call("GET", "/rig-lease.json?resources=songs-snv")
     assert whole["schema"] == 1 and whole["held"] is False and whole["resources_error"]
     assert scoped["schema"] == 1 and scoped["held"] is True and scoped["scope_error"]
     # an unauthenticated LAN reader never gets the checkout path or the table's text

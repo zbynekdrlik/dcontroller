@@ -118,27 +118,27 @@ def test_another_holder_on_an_overlapping_atom_is_named(tmp_path):
 
 def test_the_top_record_is_never_the_answer(tmp_path):
     """The top holder.json carries the earliest holder and the UNION of the atoms: the read goes by the
-    holders, so the later holder of resolume-snv is named for its atom and the top's owner is not."""
+    holders, so the later holder of songs-snv is named for its atom and the top's owner is not."""
     lease = tmp_path / "lock"
     _acquire(lease, RS, "1", "strih-snv,stream-snv")
-    _acquire(lease, SP, "2", "resolume-snv")
-    assert '"resolume-snv"' in (lease / "holder.json").read_text() and '"1"' in (lease / "holder.json").read_text()
-    assert _holder(lease, "resolume-snv", "run-x")[:2] == (0, [_summary(SP, "2")])
-    assert _holder(lease, "resolume-snv", "2")[:2] == (1, [])
+    _acquire(lease, SP, "2", "songs-snv")
+    assert '"songs-snv"' in (lease / "holder.json").read_text() and '"1"' in (lease / "holder.json").read_text()
+    assert _holder(lease, "songs-snv", "run-x")[:2] == (0, [_summary(SP, "2")])
+    assert _holder(lease, "songs-snv", "2")[:2] == (1, [])
 
 
 def test_a_whole_rig_holder_covers_every_atom(tmp_path):
     lease = tmp_path / "lock"
     _acquire(lease, RS, "1")
     assert not (lease / "holders").exists(), "a whole-rig acquire on a free rig keeps the single-holder format"
-    for name in ("pp-cams", "resolume-snv", "snv"):
+    for name in ("pp-cams", "songs-snv", "snv"):
         assert _holder(lease, name, "run-x")[:2] == (0, [_summary(RS, "1")]), name
     assert _holder(lease, "pp-cams", "1")[:2] == (1, [])
 
 
 def test_a_whole_rig_holder_that_joined_the_holders_covers_every_atom(tmp_path):
     lease = tmp_path / "lock"
-    _acquire(lease, SP, "1", "resolume-snv", stale=180)
+    _acquire(lease, SP, "1", "songs-snv", stale=180)
     _age(_member_beat(lease, "1"), 600)
     _age(lease / "heartbeat", 600)
     _acquire(lease, RS, "2")  # joins the holders' format with no resources, the dead one dropped
@@ -163,13 +163,13 @@ def test_camera_boxs_own_copy_holding_covers_every_atom_whatever_it_declares(tmp
 def test_camera_boxs_copy_over_a_dead_multi_holder_dir_is_the_holder_never_the_dead_ones(tmp_path):
     lease = tmp_path / "lock"
     _acquire(lease, RS, "1", "strih-snv,stream-snv", stale=180)
-    _acquire(lease, SP, "2", "resolume-snv", stale=180)
+    _acquire(lease, SP, "2", "songs-snv", stale=180)
     for p in (lease / "heartbeat", _member_beat(lease, "1"), _member_beat(lease, "2")):
         _age(p, 600)
     _acquire(lease, CB, "47904353395", lib=CAMERA_BOX_LIB)  # reclaims: it rewrites only the top
     assert (lease / "holders").is_dir()
     assert _holder(lease, "resolume-pp", "run-x")[:2] == (0, [_summary(CB, "47904353395")])
-    assert _holder(lease, "resolume-snv", "47904353395")[:2] == (1, []), "the dead holders lost the lease"
+    assert _holder(lease, "songs-snv", "47904353395")[:2] == (1, []), "the dead holders lost the lease"
 
 
 def test_a_stale_holder_is_no_holder(tmp_path):
@@ -213,10 +213,10 @@ def test_an_unknown_or_empty_name_is_rc_2(tmp_path):
 def test_the_read_changes_nothing_in_the_lease(tmp_path):
     lease = tmp_path / "lock"
     _acquire(lease, RS, "1", "strih-snv", stale=180)
-    _acquire(lease, SP, "2", "resolume-snv", stale=180)
+    _acquire(lease, SP, "2", "songs-snv", stale=180)
     _age(_member_beat(lease, "1"), 600)  # a dead holder is read past, never dropped or beaten
     before = _tree(lease)
-    for name, own in (("snv", "run-x"), ("strih-snv", "2"), ("resolume-snv", "1")):
+    for name, own in (("snv", "run-x"), ("strih-snv", "2"), ("songs-snv", "1")):
         _holder(lease, name, own)
     assert _tree(lease) == before
 
@@ -233,7 +233,7 @@ def _camera_box_over_live_holders(tmp_path):
     (its run checker), so songplayer is a live holder under camera-box's top."""
     lease = tmp_path / "lock"
     _acquire(lease, RS, "1", "strih-snv,stream-snv")
-    _acquire(lease, SP, "2", "resolume-snv")
+    _acquire(lease, SP, "2", "songs-snv")
     r = _bash(lease, 'rig_lease_acquire "$@"; echo "rc=$?"', CB, "47904353395", "https://x/47904353395", "job",
               SOON, env=_status_cmd(tmp_path, "rs-ended.sh", RS), lib=CAMERA_BOX_LIB)
     assert r.stdout.splitlines() == ["RIG_LEASE_RECLAIMED", "rc=0"], r.stdout + r.stderr
@@ -245,12 +245,12 @@ def test_under_a_dead_camera_box_top_the_live_holders_still_hold_as_a_join_judge
     overlapping join. The read answers the same, never "free" because the top died."""
     lease = _camera_box_over_live_holders(tmp_path)
     cb_ended = _status_cmd(tmp_path, "cb-ended.sh", CB)
-    assert _holder(lease, "resolume-snv", "run-x", env=cb_ended)[:2] == (0, [_summary(SP, "2")])
+    assert _holder(lease, "songs-snv", "run-x", env=cb_ended)[:2] == (0, [_summary(SP, "2")])
     assert _holder(lease, "strih-snv", "run-x", env=cb_ended)[:2] == (0, [_summary(RS, "1")])
     assert _holder(lease, "pp-cams", "run-x", env=cb_ended)[:2] == (1, [])
     # while camera-box's run lives, its top holds the whole lockdir; for its own run, the holders under it
     assert _holder(lease, "pp-cams", "run-x")[:2] == (0, [_summary(CB, "47904353395")])
-    assert _holder(lease, "resolume-snv", "47904353395")[:2] == (0, [_summary(SP, "2")])
+    assert _holder(lease, "songs-snv", "47904353395")[:2] == (0, [_summary(SP, "2")])
 
 
 def _scenarios(tmp_path):
@@ -320,7 +320,7 @@ def test_the_read_answers_what_a_join_would(tmp_path):
     join of NAME by another run is refused, and names the holder that join names (the join runs on a copy)."""
     n = 0
     for title, lease, env in _scenarios(tmp_path):
-        for name in ("pp-cams", "resolume-pp", "snv", "strih-snv", "resolume-snv"):
+        for name in ("pp-cams", "resolume-pp", "snv", "strih-snv", "songs-snv"):
             rc, out, err = _holder(lease, name, "probe-run", env=env)
             n += 1
             probe = tmp_path / "probe" / str(n) / "lock"

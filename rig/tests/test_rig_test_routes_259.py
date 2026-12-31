@@ -445,7 +445,7 @@ def test_the_listing_of_an_empty_or_missing_dir_is_empty(tmp_path):
 
 FREE = {"pp": {"holders": [], "next": []}, "snv": {"holders": [], "next": []}}
 PP = ["pp-cams", "strih-pp", "stream-pp", "resolume-pp"]
-SNV = ["snv-cams", "strih-snv", "stream-snv", "imag", "resolume-snv"]
+SNV = ["snv-cams", "strih-snv", "stream-snv", "imag", "songs-snv"]
 
 
 def _hold(s, repo, run_id, until, resources="", reason="", declared=""):
@@ -462,7 +462,7 @@ def test_each_venue_names_its_holders_with_their_reason_and_end_and_the_part_the
     18:00), one on a single SNV machine still in time."""
     with Server(tmp_path) as s:
         _hold(s, "o/first", "11", "2026-12-19T17:30:00Z", "stream-pp,strih-snv", "two venues at once", "1800")
-        _hold(s, "o/second", "22", "2026-12-19T19:00:00Z", "resolume-snv")
+        _hold(s, "o/second", "22", "2026-12-19T19:00:00Z", "songs-snv")
         for beat in pathlib.Path(s.lease_dir).rglob("*heartbeat"):
             os.utime(beat, (s.clock[0].timestamp(),) * 2)  # they beat by the test's clock, not by today's
         leases = s.listing()["leases"]
@@ -473,7 +473,7 @@ def test_each_venue_names_its_holders_with_their_reason_and_end_and_the_part_the
                   "stale": False, "resources": ["stream-pp"]}
     assert [(h["repo"], h["reason"], h["declared_hold_s"], h["overdue"], h["resources"])
             for h in leases["snv"]["holders"]] == [("o/first", "two venues at once", 1800, True, ["strih-snv"]),
-                                                   ("o/second", None, None, False, ["resolume-snv"])]
+                                                   ("o/second", None, None, False, ["songs-snv"])]
 
 
 def test_a_holder_of_the_whole_rig_holds_every_venue_whole(tmp_path):

@@ -30,7 +30,7 @@ TABLE = SCRIPTS / "rig-lease-resources.txt"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
-ATOMS = ["snv-cams", "strih-snv", "stream-snv", "imag", "resolume-snv", "pp-cams", "strih-pp", "stream-pp",
+ATOMS = ["snv-cams", "strih-snv", "stream-snv", "imag", "songs-snv", "pp-cams", "strih-pp", "stream-pp",
          "resolume-pp"]
 SNV_VIDEO = ["snv-cams", "strih-snv", "stream-snv", "imag"]
 SIX = {"repo", "run_id", "run_url", "job", "acquired_at", "expected_release_at"}
@@ -66,7 +66,7 @@ def test_the_table_declares_the_atoms_in_canonical_order_and_the_groups():
     assert list(t.atoms) == ATOMS
     assert {g: list(m) for g, m in t.groups.items()} == {
         "snv-video": SNV_VIDEO,
-        "snv": SNV_VIDEO + ["resolume-snv"],
+        "snv": SNV_VIDEO + ["songs-snv"],
         "pp-video": ["pp-cams", "strih-pp", "stream-pp"],
         "pp": ["pp-cams", "strih-pp", "stream-pp", "resolume-pp"],
         "all": ATOMS,
@@ -76,9 +76,9 @@ def test_the_table_declares_the_atoms_in_canonical_order_and_the_groups():
 def test_resolve_takes_atoms_and_groups_and_returns_canonical_unique_atoms():
     rlr = _rlr()
     t = rlr.load_table()
-    assert rlr.resolve(["resolume-snv", "snv-video", "imag"], t) == SNV_VIDEO + ["resolume-snv"]
+    assert rlr.resolve(["songs-snv", "snv-video", "imag"], t) == SNV_VIDEO + ["songs-snv"]
     assert rlr.resolve(["all"], t) == ATOMS
-    assert rlr.split_names(" snv-video , ,resolume-snv ") == ["snv-video", "resolume-snv"]
+    assert rlr.split_names(" snv-video , ,songs-snv ") == ["snv-video", "songs-snv"]
     with pytest.raises(rlr.UnknownResources) as e:
         rlr.resolve(["snv-video", "snv-vidoe", "Imag"], t)
     assert e.value.names == ["snv-vidoe", "Imag"]
@@ -104,8 +104,8 @@ def test_a_broken_table_fails_loud_by_name(tmp_path, bad, why):
 
 def test_the_cli_resolves_and_names_unknown_names():
     cli = [sys.executable, str(SCRIPTS / "rig_lease_resources.py"), "resolve"]
-    ok = subprocess.run(cli + ["snv-video,resolume-snv"], capture_output=True, text=True, timeout=30)
-    assert (ok.returncode, ok.stdout.strip()) == (0, ",".join(SNV_VIDEO + ["resolume-snv"]))
+    ok = subprocess.run(cli + ["snv-video,songs-snv"], capture_output=True, text=True, timeout=30)
+    assert (ok.returncode, ok.stdout.strip()) == (0, ",".join(SNV_VIDEO + ["songs-snv"]))
     bad = subprocess.run(cli + ["snv-video,snv-vidoe"], capture_output=True, text=True, timeout=30)
     assert (bad.returncode, bad.stdout.strip()) == (2, "snv-vidoe")
     blank = subprocess.run(cli + [" , "], capture_output=True, text=True, timeout=30)
@@ -165,7 +165,7 @@ def test_an_unknown_name_never_reclaims_a_stale_holder(tmp_path):
     (lease / "holder.json").write_text(json.dumps(old))
     (lease / "heartbeat").touch()
     os.utime(lease / "heartbeat", (1, 1))
-    r = _acquire(lease, "resolume-snvv")
+    r = _acquire(lease, "songs-snvv")
     assert "rc=2" in r.stdout, r.stdout
     assert _holder(lease) == old
 
@@ -180,7 +180,7 @@ def test_a_reclaim_writes_the_declared_atoms(tmp_path):
 
 
 def test_a_refused_scoped_acquire_keeps_the_one_held_by_line(tmp_path):
-    # dcontroller#259: a DISJOINT declaration (resolume-snv against snv-video) is no longer refused --
+    # dcontroller#259: a DISJOINT declaration (songs-snv against snv-video) is no longer refused --
     # both holders hold the lease (test_rig_lease_holders_259.py). An overlapping one keeps this line.
     lease = tmp_path / "rig-lease"
     _acquire(lease, "snv-video", run_id="111", repo="zbynekdrlik/restreamer")
@@ -226,5 +226,5 @@ def test_no_script_takes_the_lease_without_a_declaration():
 def test_every_declaration_resolves_against_the_table():
     rlr = _rlr()
     t = rlr.load_table()
-    for value in ("snv-video", "snv-video,resolume-snv", "snv-cams"):
+    for value in ("snv-video", "snv-video,songs-snv", "snv-cams"):
         assert rlr.resolve(rlr.split_names(value), t)
