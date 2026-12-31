@@ -1,5 +1,5 @@
 use super::*;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write as _};
 use std::sync::Mutex as StdMutex;
 
 /// The contract's test double, shared with the integration tests.
@@ -334,6 +334,31 @@ fn a_save_sends_if_match_reads_back_and_logs_before_asked_after() {
 fn a_save_goes_over_the_lan_as_every_other_request() {
     // #456: with its ETag both ways, and as JSON.
     saves(Some("lo"));
+}
+
+#[test]
+fn a_page_is_asked_for_over_the_lan_as_every_other_request() {
+    // #461: dsg's was asked for on the Dante interface every 24 s.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for (c, kind) in l.incoming().zip(["Text/HTML; charset=utf-8", "text/plain"]) {
+            let mut c = c.unwrap();
+            let _ = std::io::Read::read(&mut c, &mut [0; 1024]);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n");
+            let _ = c.write_all(format!("{head}Content-Length: 2\r\n\r\nok").as_bytes());
+        }
+    });
+    let url = format!("http://{at}/");
+    let over = |iface: &'static str| {
+        let mut s = Services::default();
+        s.way = Box::new(move |to| (to == at).then(|| iface.to_owned()));
+        s.page(&url, WAIT)
+    };
+    let nowhere = over("no-such-lan").unwrap_err();
+    assert!(nowhere.contains("(os error 19)"), "{nowhere}");
+    assert_eq!(over("lo"), Ok(true));
+    assert_eq!(over("lo"), Ok(false), "no HTML");
 }
 
 fn saves(over: Option<&'static str>) {
