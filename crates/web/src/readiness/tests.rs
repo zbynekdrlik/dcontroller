@@ -135,6 +135,16 @@ fn a_services_reason_is_said_without_what_is_no_words() {
         ("(x)", "(x)"),
         ("health bad: (x)", "(x)"),
         ("2 of 3 (all) sources off", "2 of 3 (all) sources off"),
+        (
+            "no answer: No route to host (os error 113)",
+            "no answer: No route to host",
+        ),
+        // A part's own words are said whole (#454): only a measure goes.
+        (
+            "kamera nemá zapojený kábel (USB-C)",
+            "kamera nemá zapojený kábel (USB-C)",
+        ),
+        ("no lock (mode ACQ)", "no lock (mode ACQ)"),
         ("", ""),
     ] {
         assert_eq!(plain(why), words);

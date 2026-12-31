@@ -151,10 +151,12 @@ class Rig:
                 v["plan"]["at"] -= seconds
                 if v["plan"]["next"]:
                     v["plan"]["next"] -= seconds
+            for at in ("at", "seen"):
+                if v.get("paged"):
+                    v["paged"][at] -= seconds
             for r in v["records"]:
-                for at in ("gone", "paged_at"):
-                    if r.get(at):
-                        r[at] -= seconds
+                if r.get("gone"):
+                    r["gone"] -= seconds
         self.state.write_text(json.dumps(state))
         if self.pace.exists():
             pace = json.loads(self.pace.read_text())
@@ -744,7 +746,7 @@ def test_only_a_living_trial_of_ours_at_that_venue_keeps_an_alarm(known, lease):
 # --- a test on a leased stream PC (#432) ---------------------------------------------------------------------
 
 SERVICE = {"day": "2026-12-31", "from": "17:00", "to": "21:00", "name": "Thursday service", "start": 1, "end": 2}
-PAGES_ON = {"RIG_ALARM_WATCH_PAGES": "stream-box strih-box clocks lost network"}
+PAGES_ON = {"RIG_ALARM_WATCH_PAGES": "stream-box strih-box lost network"}
 
 
 def borrowed(ago=600, run="bucket-test-1", **keys):
@@ -793,7 +795,7 @@ def test_a_test_broadcast_on_a_leased_stream_pc_wakes_nobody_and_pages_nobody(id
     c = alarm(ago=0, words="cam3 → strih: 4 pictures damaged")
     idle.start(c)
     idle.look(**PAGES_ON)
-    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1, "after the test an alarm is an alarm"
+    assert idle.receivers() == ["obs"] and idle.pages() == [], "after the test an alarm is an alarm, and no event runs"
 
 
 def test_what_a_test_leaves_broken_is_told_three_minutes_after_it(idle):
@@ -806,7 +808,7 @@ def test_what_a_test_leaves_broken_is_told_three_minutes_after_it(idle):
     assert quiet(idle.look(**PAGES_ON), idle)
     idle.later(20)
     idle.look(**PAGES_ON)
-    assert idle.receivers() == ["obs"] and len(idle.pages()) == 1
+    assert idle.receivers() == ["obs"] and idle.pages() == [], "no event runs"
     assert "stream-snv does not answer" in idle.told()[0][1]
 
 
@@ -835,7 +837,7 @@ def test_the_plan_of_a_service_ends_the_minutes_after_a_test(idle):
 
 
 @pytest.mark.parametrize("holder", [
-    borrowed(resources=["strih-snv", "resolume-snv"]), borrowed(resources=["stream-pp"]), borrowed(stale=True),
+    borrowed(resources=["strih-snv", "songs-snv"]), borrowed(resources=["stream-pp"]), borrowed(stale=True),
 ], ids=["another machine", "another venue", "a dead hold"])
 def test_only_a_living_hold_of_that_stream_pc_keeps_an_alarm(idle, holder):
     idle.lease(holder)
@@ -1060,199 +1062,244 @@ def test_what_began_before_the_test_is_told(idle):
     assert idle.receivers() == ["obs"]
 
 
-# --- the owner's phone ------------------------------------------------------------------------------------
+# --- the owner's phone: one page a venue, `lost-<venue>` (#466) ----------------------------------------------
 
-KEYS = ("silent:stream-snv", "production:10.0.0.1:8910", "clocks", "network")
+def loses(line, ago=0, words=None):
+    return alarm(f"lost:{line}", ago=ago, words=words or f"{line} → strih: never arrived 12 · late 0 · damaged 1 in 5 min")
 
 
-def test_a_box_that_was_switched_off_pages_nobody_again(known):
-    """The rig went off a minute after the last picture: nobody knows any more whether something is lost."""
-    known.start(alarm(ago=60))
-    on = {"RIG_ALARM_WATCH_PAGES": "lost"}
-    known.look(**on)
-    known.off()
+def keys(rig):
+    return [key.rpartition(":")[0] for key, _ in rig.pages()]
+
+
+@pytest.fixture
+def event(known):
+    """An event of SNV's plan runs, and its production."""
+    known.plan(running=SERVICE)
+    return known
+
+
+def test_what_is_lost_in_an_event_is_one_page_that_says_all_of_it_the_gravest_first(event):
+    event.serve(open=[loses("cam2"), alarm("silent:strih-snv"), loses("cam5"), alarm("silent:cam2"),
+                      dict(alarm("clock:cam2"), last="cam2 clock: follower not locked")])
+    assert event.look(**PAGES_ON).returncode == 0 and event.look(**PAGES_ON).returncode == 0
+    assert keys(event) == ["page:lost-snv"]
+    text = event.pages()[0][1]
+    assert text.startswith("Rig SNV, od ") and "pictures" not in text and "never arrived" not in text
+    assert text.index("strih neodpovedá") < text.index("stráca sa obraz alebo zvuk (cam2, cam5)") < text.index("bez spoločných hodín: cam2")
+    assert event.receivers() == ["obs"], "the session is told all the same"
+
+
+def test_it_comes_once_however_long_it_lasts(event):
+    event.start(loses("cam2"))
+    for _ in range(12):
+        event.look(**PAGES_ON)
+        event.later(601)
+    assert len(event.pages()) == 1
+
+
+def test_a_line_that_comes_and_goes_is_still_the_same_trouble(event):
+    for n in range(5):
+        a = loses("cam2", ago=5 - n)
+        event.start(a)
+        event.look(**PAGES_ON)
+        event.end(a)
+        event.look(**PAGES_ON)
+        event.later(1500)
+    assert len(event.pages()) == 1
+
+
+def test_what_begins_half_an_hour_after_the_last_one_ended_is_a_new_page(event):
+    a = loses("cam2", ago=9)
+    event.start(a)
+    event.look(**PAGES_ON)
+    event.end(a)
+    event.look(**PAGES_ON)
+    event.later(1801)
+    event.start(loses("cam5"))
+    event.look(**PAGES_ON)
+    assert len(event.pages()) == 2
+
+
+def test_a_second_page_only_when_it_gets_worse(event):
+    """A computer after lost pictures, the network after a computer; and more than twice the lines, at least three."""
+    def then(*more):
+        for a in more:
+            event.start(a)
+        event.look(**PAGES_ON)
+        event.later(601)
+        event.look(**PAGES_ON)
+        event.later(601)
+        return len(event.pages())
+
+    assert then(loses("cam2")) == 1
+    assert then(loses("cam5")) == 1, "two lines are no more than twice one"
+    assert then(loses("cam3")) == 2, "three are"
+    assert then(loses("a"), loses("b"), loses("c")) == 2
+    assert then(alarm("silent:strih-snv")) == 3
+    assert then(alarm("silent:stream-snv")) == 3, "the one behind it is no graver"
+    assert then(alarm("network")) == 4
+
+
+def test_a_worse_one_waits_its_ten_minutes(event):
+    # airuleset lets one page of a name out in ten minutes.
+    event.start(loses("cam2"))
+    event.look(**PAGES_ON)
+    event.start(alarm("silent:strih-snv"))
     for _ in range(3):
-        known.later(620)
-        known.look(**on)
-    assert len(known.pages()) == 1
-    # Switched on again its server says "on" until it knows better: not a word of it before that.
-    known.on()
-    known.look(**on)
-    known.later(100)
-    known.look(**on)
-    assert len(known.pages()) == 1
-    known.later(520)
-    known.look(**on)
-    assert len(known.pages()) == 2, "a production runs and the pictures are still lost"
+        event.look(**PAGES_ON)
+    assert len(event.pages()) == 1
+    event.later(601)
+    event.look(**PAGES_ON)
+    assert len(event.pages()) == 2
 
 
-@pytest.mark.parametrize("answers", [True, False], ids=["restreamer answers late", "it never does"])
-def test_a_box_back_after_a_long_time_is_not_believed_before_it_read_restreamer(known, answers):
-    """It says "a production runs" of the alarm it left open, for as long as nothing tells it better."""
-    on = {"RIG_ALARM_WATCH_PAGES": "lost"}
-    known.start(alarm(ago=60))
-    known.look(**on)
-    known.off()
-    known.look(**on)
-    known.later(3600)
-    known.on()
-    known.serve(unread_s=5)
+def test_lost_clocks_alone_page_nobody(event):
+    event.serve(open=[alarm("clocks"), alarm("clock:cam2"), alarm("clock-service:10.0.0.5:8898")])
+    r = event.look(**PAGES_ON)
+    assert r.returncode == 0 and event.pages() == [] and event.receivers() == ["obs"], "its session is told"
+    r = event.look(RIG_ALARM_WATCH_PAGES="lost clocks")
+    assert r.returncode == 1 and "no such page: clocks" in r.stderr and event.pages() == []
+
+
+def test_a_broadcast_with_no_event_in_the_plan_pages_nobody_until_one_begins(idle):
+    idle.start(alarm("silent:stream-snv", ago=5))
     for _ in range(2):
-        known.look(**on)
-        known.later(300)
-    assert len(known.pages()) == 1
-    if answers:
-        known.serve(unread_s=None)
-        known.look(**on)
-        known.later(100)
-        known.look(**on)
-        assert len(known.pages()) == 1, "its no takes a minute to end the production"
-        known.later(100)
-    else:
-        known.later(320)
-    known.look(**on)
-    assert len(known.pages()) == 2, "a production runs, or nobody can tell for a quarter of an hour"
+        idle.look(**PAGES_ON)
+        idle.later(601)
+    assert idle.pages() == [] and idle.receivers() == ["obs"], "its session is told"
+    idle.plan(running=SERVICE)
+    idle.look(**PAGES_ON)
+    assert len(idle.pages()) == 1
 
 
-def test_a_box_that_did_not_answer_for_a_moment_pages_at_once(known):
-    known.start(alarm(ago=60))
-    known.down()
-    known.look(RIG_ALARM_WATCH_PAGES="lost")
-    known.later(300)
-    known.serve()
-    known.look(RIG_ALARM_WATCH_PAGES="lost")
-    assert len(known.pages()) == 1
+def test_a_service_that_goes_on_past_its_planned_end_still_pages(event):
+    """SNV, 31.12.2026: planned until midnight, on the air until 00:04."""
+    event.look(**PAGES_ON)
+    event.plan(next_in=86400)
+    event.start(alarm("silent:stream-snv"))
+    event.look(**PAGES_ON)
+    assert len(event.pages()) == 1
 
 
-def test_no_alarm_pages_while_no_page_is_switched_on(known):
-    known.serve(open=[alarm(k) for k in KEYS])
-    known.look()
-    assert known.pages() == []
-
-
-def test_only_the_kinds_switched_on_page_once_with_their_own_key(known):
-    known.serve(open=[alarm(k) for k in (*KEYS, "silent:strih-snv", "clockwork:cam2", "lost:x")])
-    on = {"RIG_ALARM_WATCH_PAGES": "stream-box clocks"}
-    assert known.look(**on).returncode == 0 and known.look(**on).returncode == 0
-    start = known.docs["snv"]["open"][0]["start"]
-    assert sorted(k for k, _ in known.pages()) == [f"page:clocks-snv:{start}", f"page:stream-box-snv:{start}"]
-    text = dict(known.pages())[f"page:stream-box-snv:{start}"]
-    assert text.startswith("Rig SNV, od ") and "streamovací počítač neodpovedá" in text and "pictures" not in text
-    assert known.receivers() == ["obs"], "the session is told all the same"
-
-
-def test_a_dead_strih_and_a_dead_stream_pc_are_a_page_each_once(known):
-    """mediabox's pager of lost pictures told of a strih it could not read as well; ours takes that over (#259)."""
-    known.serve(open=[alarm("silent:strih-snv", "vswitcher"), alarm("silent:stream-snv"), alarm("silent:cam2")])
-    on = {"RIG_ALARM_WATCH_PAGES": "stream-box strih-box"}
-    assert known.look(**on).returncode == 0 and known.look(**on).returncode == 0
-    start = known.docs["snv"]["open"][0]["start"]
-    pages = dict(known.pages())
-    assert len(known.pages()) == 2 and set(pages) == {f"page:strih-box-snv:{start}", f"page:stream-box-snv:{start}"}
-    # The same alarm says that no input gets a picture, though the program runs: the words name that, too.
-    assert ": strih neodpovedá, " in pages[f"page:strih-box-snv:{start}"]
-    assert all("alebo doň nejde žiadny obraz" in text for text in pages.values())
-
-
-@pytest.mark.parametrize("key, words, who", [
-    ("clock:cam2", "cam2 clock: follower not locked", "cam2"),
-    ("clock-service:10.0.0.5:8898", "strih clock: PTP not locked (mode ACQ)", "strih"),
-    ("clocks", "3 clocks lost their lock: cam2, cam3, strih", "cam2, cam3, strih")])
-def test_a_clock_lost_in_a_production_pages_by_its_name_again_and_again_while_it_lasts(known, key, words, who):
-    # The owner's rule of 13.9.2026: told of it over and over.
-    a = dict(alarm(key), words=words, last=words)
-    known.start(a)
-    on = {"RIG_ALARM_WATCH_PAGES": "clocks"}
-    known.look(**on)
-    known.look(**on)
-    assert len(known.pages()) == 1
-    assert f"stratené spoločné hodiny ({who})" in known.pages()[0][1]
-    known.later(601)
-    known.look(**on)
-    known.look(**on)
-    assert len(known.pages()) == 2
-    known.end(a)
-    known.later(601)
-    known.look(**on)
-    assert len(known.pages()) == 2
-
-
-def test_two_clocks_lost_are_one_page_that_names_both_and_so_is_the_next_one(known):
-    # airuleset lets one page of a check out in ten minutes: a page of its own for the second would never go.
-    on = {"RIG_ALARM_WATCH_PAGES": "clocks"}
-    lost = [dict(alarm(f"clock:{who}", ago=20 - n), last=f"{who} clock: follower not locked")
-            for n, who in enumerate(("cam2", "cam5", "strih"))]
-    known.serve(open=[lost[1], lost[0]])
-    known.look(**on)
-    assert [text.partition("(")[2].partition(")")[0] for _, text in known.pages()] == ["cam2, cam5"]
-    known.start(lost[2])
-    for _ in range(5):
-        known.look(**on)
-    assert len(known.pages()) == 1, "it waits its ten minutes without a try"
-    known.later(601)
-    known.look(**on)
-    assert [text.partition("(")[2].partition(")")[0] for _, text in known.pages()] == ["cam2, cam5", "cam2, cam5, strih"]
-
-
-def test_lost_pictures_and_sound_page_by_their_lines_again_and_again_while_they_go_on(known):
-    # camera-box#1642: its pager of the same losses goes, the owner keeps what they have today.
-    on = {"RIG_ALARM_WATCH_PAGES": "clocks lost"}
-    known.serve(open=[
-        alarm("lost:dante:stream-pp:dante-input", ago=5, words="stream-pp Dante audio: 415232 samples lost in 5 min"),
-        alarm("lost:jxs:strih-pp:JXS cam7 src", ago=9, words="cam7 → strih-pp: never arrived 12 · late 0 · damaged 1 in 5 min"),
-        alarm("clock:cam2", words="cam2 clock: follower not locked")])
-    known.look(**on)
-    known.look(**on)
-    texts = {key.split(":")[1]: text for key, text in known.pages()}
-    assert sorted(texts) == ["clocks-snv", "lost-snv"] and len(known.pages()) == 2
-    assert "stráca sa obraz alebo zvuk (cam7 → strih-pp, stream-pp Dante audio)" in texts["lost-snv"]
-    known.later(601)
-    known.look(**on)
-    assert sorted(key.split(":")[1] for key, _ in known.pages()) == ["clocks-snv"] * 2 + ["lost-snv"] * 2
-
-
-def test_a_page_of_another_kind_comes_once_however_long_it_lasts(known):
-    known.start(alarm("silent:stream-snv"))
-    for _ in range(2):
-        known.look(RIG_ALARM_WATCH_PAGES="stream-box")
-        known.later(601)
-    assert len(known.pages()) == 1
+def test_the_next_event_pages_what_the_last_one_was_told_of(event):
+    event.start(loses("cam2", ago=30))
+    event.look(**PAGES_ON)
+    event.plan(next_in=86400)
+    event.serve(production="off")
+    event.look(**PAGES_ON)
+    event.plan(running=SERVICE)
+    event.serve(production="on")
+    event.look(**PAGES_ON)
+    assert len(event.pages()) == 1, "airuleset's ten minutes"
+    event.later(601)
+    event.look(**PAGES_ON)
+    assert len(event.pages()) == 2
 
 
 @pytest.mark.parametrize("production", ["off", "unknown"])
-def test_a_clock_lost_without_a_production_pages_nobody_until_one_begins(known, production):
-    known.serve(production=production)
-    known.look()
-    known.start(alarm("clock:cam2"))
-    known.look(RIG_ALARM_WATCH_PAGES="clocks")
-    assert (known.pages(), len(known.told())) == ([], 1), "its session is told"
-    known.serve(production="on")
-    known.look(RIG_ALARM_WATCH_PAGES="clocks")
-    assert len(known.pages()) == 1
+def test_nothing_pages_without_a_production(event, production):
+    event.serve(production=production)
+    event.start(loses("cam2"))
+    event.look(**PAGES_ON)
+    assert event.pages() == []
 
 
-def test_an_ended_alarm_never_pages(known):
-    known.end(alarm("clocks", ago=60))
-    known.look(RIG_ALARM_WATCH_PAGES="clocks")
-    assert known.pages() == []
+def test_a_box_that_was_switched_off_pages_nobody_again(event):
+    """The rig went off a minute after the last picture: nobody knows any more whether something is lost."""
+    event.start(loses("cam2", ago=60))
+    event.look(**PAGES_ON)
+    event.off()
+    for _ in range(3):
+        event.later(620)
+        event.look(**PAGES_ON)
+    assert len(event.pages()) == 1
+    # Switched on again its server says "on" until it knows better: not a word of it before that.
+    event.on()
+    event.look(**PAGES_ON)
+    event.later(100)
+    event.look(**PAGES_ON)
+    assert len(event.pages()) == 1
+    event.later(520)
+    event.look(**PAGES_ON)
+    assert len(event.pages()) == 2, "a production runs and the pictures are still lost"
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["restreamer answers late", "it never does"])
+def test_a_box_back_after_a_long_time_is_not_believed_before_it_read_restreamer(event, answers):
+    """It says "a production runs" of the alarm it left open, for as long as nothing tells it better."""
+    event.start(loses("cam2", ago=60))
+    event.look(**PAGES_ON)
+    event.off()
+    event.look(**PAGES_ON)
+    event.later(3600)
+    event.on()
+    event.serve(unread_s=5)
+    for _ in range(2):
+        event.look(**PAGES_ON)
+        event.later(300)
+    assert len(event.pages()) == 1
+    if answers:
+        event.serve(unread_s=None)
+        event.look(**PAGES_ON)
+        event.later(100)
+        event.look(**PAGES_ON)
+        assert len(event.pages()) == 1, "its no takes a minute to end the production"
+        event.later(100)
+    else:
+        event.later(320)
+    event.look(**PAGES_ON)
+    assert len(event.pages()) == 2, "a production runs, or nobody can tell for a quarter of an hour"
+
+
+def test_a_box_that_did_not_answer_for_a_moment_pages_at_once(event):
+    event.start(loses("cam2", ago=60))
+    event.down()
+    event.look(**PAGES_ON)
+    event.later(300)
+    event.serve()
+    event.look(**PAGES_ON)
+    assert len(event.pages()) == 1
+
+
+def test_no_alarm_pages_while_no_page_is_switched_on(event):
+    event.serve(open=[loses("cam2"), alarm("silent:stream-snv"), alarm("network")])
+    event.look()
+    assert event.pages() == []
+
+
+def test_only_the_causes_switched_on_page(event):
+    event.serve(open=[loses("cam2"), alarm("network"), alarm("production:10.0.0.1:8910")])
+    event.look(RIG_ALARM_WATCH_PAGES="stream-box")
+    assert event.pages() == []
+    event.start(alarm("silent:stream-snv"))
+    event.look(RIG_ALARM_WATCH_PAGES="stream-box")
+    assert keys(event) == ["page:lost-snv"]
+    assert "streamovací počítač neodpovedá" in event.pages()[0][1] and "stráca sa" not in event.pages()[0][1]
+
+
+def test_an_ended_alarm_never_pages(event):
+    event.end(loses("cam2", ago=60))
+    event.look(**PAGES_ON)
+    assert event.pages() == []
 
 
 @pytest.mark.parametrize("word, code, pages, said", [("error 0", 1, 3, "notify said error"), ("x 1", 1, 3, "did not go out"),
                                                       ("suppressed 0", 1, 1, "was suppressed"), ("dedup 0", 0, 3, "")])
-def test_a_page_that_did_not_go_out_is_said_and_tried_again_within_the_pace(known, word, code, pages, said):
-    (known.air / "word").write_text(word)
-    known.start(alarm("clocks"))
-    r = known.look(RIG_ALARM_WATCH_PAGES="clocks")
+def test_a_page_that_did_not_go_out_is_said_and_tried_again_within_the_pace(event, word, code, pages, said):
+    (event.air / "word").write_text(word)
+    event.start(loses("cam2"))
+    r = event.look(**PAGES_ON)
     assert r.returncode == code and len(errors(r)) == code and said in r.stderr
     for _ in range(4):
-        known.look(RIG_ALARM_WATCH_PAGES="clocks")
-    assert len(known.pages()) == pages
+        event.look(**PAGES_ON)
+    assert len(event.pages()) == pages
 
 
-def test_a_page_nobody_knows_is_said_and_the_sessions_are_told(known):
-    known.start(alarm("clocks"))
-    r = known.look(RIG_ALARM_WATCH_PAGES="clock")
-    assert r.returncode == 1 and "no such page: clock" in r.stderr and known.pages() == [] and known.receivers() == ["obs"]
+def test_a_page_nobody_knows_is_said_and_the_sessions_are_told(event):
+    event.start(loses("cam2"))
+    r = event.look(RIG_ALARM_WATCH_PAGES="clock")
+    assert r.returncode == 1 and "no such page: clock" in r.stderr and event.pages() == [] and event.receivers() == ["obs"]
 
 
 # --- the state --------------------------------------------------------------------------------------------
@@ -1278,7 +1325,7 @@ def test_a_lost_state_tells_once_more_and_never_crashes(known, lost):
 def test_a_state_that_cannot_be_written_sends_nothing_and_says_so(rig):
     rig.start(alarm())
     rig.state.parent.parent.write_text("a file where the dir should be")
-    r = rig.look(RIG_ALARM_WATCH_PAGES="clocks")
+    r = rig.look(**PAGES_ON)
     assert r.returncode == 1 and len(errors(r)) == 1 and "cannot be written" in r.stderr and rig.told() == []
 
 
