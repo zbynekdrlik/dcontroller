@@ -53,6 +53,7 @@ MOST_LINES = 12
 WORDS = 300
 PAGE_GAP_S = 600  # airuleset lets one page of a name out in ten minutes
 OVER_S = 1800     # nothing of a trouble open this long: the next one is a new one
+LINES = 1         # how grave lost lines are
 MORE = 3          # so many lines are the fewest that can be worse than fewer
 AWAY_S = 600      # a box silent this long was off; started again it says "a production runs" of an alarm it left open,
 BACK_S = 180      # until restreamer told it better, and 60 s more
@@ -78,7 +79,7 @@ CAUSES = (
     Cause("strih-box", 2, r"silent:strih-.*", "strih neodpovedá, nebeží na ňom program, ktorý strihá, alebo doň nejde žiadny obraz"),
     Cause("stream-box", 2, r"silent:stream-.*", "streamovací počítač neodpovedá, nebeží na ňom OBS alebo doň nejde žiadny obraz"),
     Cause("production", 2, r"production:.*", "streamovanie má poruchu alebo o sebe nedáva vedieť"),
-    Cause("lost", 1, r"lost:.*", "stráca sa obraz alebo zvuk ({who})"),
+    Cause("lost", LINES, r"lost:.*", "stráca sa obraz alebo zvuk ({who})"),
 )
 CLOCKS = r"clocks|clock(-service)?:.*"  # no page of their own: named beside what is lost
 
@@ -501,7 +502,8 @@ def page_due(v: Venue, on: list, now: int) -> list:
         return found
     v.paged["seen"] = now
     grave, lines = _size(found)
-    worse = grave > v.paged["grave"] or lines > max(MORE - 1, 2 * v.paged["lines"])
+    # What a silent computer or the network loses belongs to it: more lines are worse only while lines are all there is.
+    worse = grave > v.paged["grave"] or (v.paged["grave"] == LINES and lines > max(MORE - 1, 2 * v.paged["lines"]))
     return found if worse and now - v.paged["at"] >= PAGE_GAP_S else []
 
 
