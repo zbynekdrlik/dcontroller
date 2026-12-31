@@ -322,7 +322,7 @@ fn a_service_that_answers_with_a_web_page_has_one_unless_the_config_names_it() {
     let desk = page_on("desk", "http://desk.lan:8490/");
     let a = Addresses::new(vec![desk.clone()]);
     let now = Instant::now();
-    a.read_pages(&crate::noanswer::agent().build(), &k, now);
+    a.read_pages(&Services::default(), &k, now);
     let at = [format!("http://{ui}/")];
     let own = found_on(&ui, &at);
     assert_eq!(a.now(&k).pages, [desk.clone(), own]);
@@ -336,7 +336,7 @@ fn a_service_that_answers_with_a_web_page_has_one_unless_the_config_names_it() {
     let named = page_on(&ui, "https://ui.example.org/");
     let b = Addresses::new(vec![named.clone()]);
     assert_eq!(b.now(&k).pages, std::slice::from_ref(&named));
-    b.read_pages(&crate::noanswer::agent().build(), &k, now);
+    b.read_pages(&Services::default(), &k, now);
     let both = api::Page {
         local: at.to_vec(),
         ..named
@@ -355,7 +355,7 @@ fn say(a: &Addresses, ip: &str, names: &[&str]) {
 fn a_page_is_said_by_each_way_it_answers_the_name_first() {
     let ui = web("200 OK\r\nContent-Type: text/html");
     let port = ui.port();
-    let agent = crate::noanswer::agent().build();
+    let services = Services::default();
     let a = Addresses::default();
     let k = |id: String| Known {
         ips: [Ipv4Addr::LOCALHOST].into(),
@@ -370,22 +370,22 @@ fn a_page_is_said_by_each_way_it_answers_the_name_first() {
     ];
     // `localhost.` is a name with a dot that is loopback everywhere.
     say(&a, "127.0.0.1", &["localhost."]);
-    a.read_pages(&agent, &by_ip, start);
+    a.read_pages(&services, &by_ip, start);
     assert_eq!(a.now(&by_ip).pages[0].local, both);
     // A service the config reaches by its name: its address too.
     let by_name = k(format!("localhost.:{port}"));
-    a.read_pages(&agent, &by_name, start);
+    a.read_pages(&services, &by_name, start);
     assert_eq!(a.now(&by_name).pages[0].local, both);
     // A name that leads nowhere: its address alone.
     let b = Addresses::default();
     say(&b, "127.0.0.1", &["nobody.invalid"]);
-    b.read_pages(&agent, &by_ip, start);
+    b.read_pages(&services, &by_ip, start);
     assert_eq!(b.now(&by_ip).pages[0].local, both[1..]);
     // One that led there before the DNS went down stays.
     let was = vec![format!("http://nobody.invalid:{port}/"), both[1].clone()];
     let (id, got) = (ui.to_string(), was.clone());
     (b.found_mut().pages).insert(id, Read { at: start, got });
-    b.read_pages(&agent, &by_ip, start + EVERY);
+    b.read_pages(&services, &by_ip, start + EVERY);
     assert_eq!(b.now(&by_ip).pages[0].local, was);
 }
 
@@ -405,6 +405,6 @@ fn the_ways_the_config_names_are_said_as_it_names_them() {
     };
     let a = Addresses::new(vec![named.clone()]);
     say(&a, "10.0.7.30", &["desk.lan"]);
-    a.read_pages(&crate::noanswer::agent().build(), &k, Instant::now());
+    a.read_pages(&Services::default(), &k, Instant::now());
     assert_eq!(a.now(&k).pages, [named]);
 }

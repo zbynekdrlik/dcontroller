@@ -130,13 +130,21 @@ async fn exchange(
     let conn = tokio::spawn(conn);
     let got = sender.send_request(req).await.map_err(|e| lost(&e))?;
     let code = got.status().as_u16();
-    let etag = got.headers().get("ETag").and_then(|v| v.to_str().ok());
-    let etag = etag.map(str::to_owned);
+    let said = |name: &str| {
+        let v = got.headers().get(name)?;
+        v.to_str().ok().map(str::to_owned)
+    };
+    let (etag, content_type) = (said("ETag"), said("Content-Type"));
     let body = Limited::new(got.into_body(), MOST).collect().await;
     conn.abort();
     let body = body.map_err(|e| format!("answer not read: {e}"))?;
     let body = String::from_utf8_lossy(&body.to_bytes()).into_owned();
-    Ok(Answer { code, etag, body })
+    Ok(Answer {
+        code,
+        etag,
+        content_type,
+        body,
+    })
 }
 
 #[cfg(test)]
@@ -188,7 +196,7 @@ mod tests {
                 let mut c = c.unwrap();
                 let mut asked = [0; 1024];
                 let _ = std::io::Read::read(&mut c, &mut asked);
-                let head = "HTTP/1.1 200 OK\r\nETag: \"r1\"\r\nContent-Length: 5\r\n\r\n";
+                let head = "HTTP/1.1 200 OK\r\nETag: \"r1\"\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\n";
                 let _ = std::io::Write::write_all(&mut c, format!("{head}{body}").as_bytes());
             }
         });
@@ -204,6 +212,7 @@ mod tests {
         let whole = Answer {
             code: 200,
             etag: Some("\"r1\"".into()),
+            content_type: Some("text/html".into()),
             body: "whole".into(),
         };
         assert_eq!(ask(), Ok(whole));

@@ -609,6 +609,7 @@ fn an_answer_is_no_settings_for_a_4xx_or_a_2xx_that_is_no_json() {
         Ok(Answer {
             code,
             etag: None,
+            content_type: None,
             body: body.to_owned(),
         })
     };
