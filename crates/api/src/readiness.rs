@@ -50,6 +50,11 @@ pub struct ReadyItem {
     /// camera gives no picture: that is this one's cause (#454).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part_of: Option<String>,
+    /// The state's word its field holds in place of the `ok` the event wants
+    /// (`relay-unreachable`): what a program goes by, whatever words `why`
+    /// has for it (#454).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 /// What an entry's read says. An item that names none reads as off: a
@@ -128,6 +133,7 @@ mod tests {
                         pointer: Some("/connected".into()),
                     },
                     part_of: None,
+                    value: None,
                 },
                 ReadyItem {
                     name: "resolume-pp".into(),
@@ -139,6 +145,7 @@ mod tests {
                         pointer: None,
                     },
                     part_of: None,
+                    value: None,
                 },
             ],
             due: true,

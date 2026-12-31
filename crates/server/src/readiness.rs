@@ -261,6 +261,7 @@ pub fn judge(
                 why,
                 read,
                 part_of: None,
+                value: None,
             }
         })
         .collect();
