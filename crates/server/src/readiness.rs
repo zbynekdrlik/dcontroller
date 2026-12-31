@@ -307,12 +307,25 @@ fn hangs_on(of: &str, name: &str) -> bool {
     of.trim().eq_ignore_ascii_case(name.trim())
 }
 
-/// The first problem a part of a status says itself, when `pointer` is that
-/// part's own `health` (`/venues/pp/health` beside `/venues/pp/problems`,
-/// #457): words for an operator, where the field has only its value.
+/// The first problem the part of a status that has the field `pointer` says
+/// itself (`/cameras/cam2/control` beside `/cameras/cam2/problems`, #457,
+/// #454): words for an operator, where the field has only its value. `None`
+/// for a field of the whole status: its problems may be about another part.
 fn own_problem<'a>(status: &'a Value, pointer: &str) -> Option<&'a str> {
-    let part = pointer.strip_suffix("/health")?;
+    let (part, field) = pointer.rsplit_once('/')?;
+    if part.is_empty() && field != "health" {
+        return None;
+    }
     status.pointer(part)?.get("problems")?.get(0)?.as_str()
+}
+
+/// A state's word that is not the `ok` the event wants, readable, its place
+/// behind it: `no camera link (/cameras/cam2/control, wanted "ok")`. `None`
+/// for a `health`, whose words say nothing more than "not working".
+fn state_word(pointer: &str, value: &Value, want: &Value) -> Option<String> {
+    let word = value.as_str().filter(|w| !w.trim().is_empty())?;
+    let state = want == "ok" && !pointer.ends_with("/health");
+    state.then(|| format!("{} ({pointer}, wanted {want})", word.replace('-', " ")))
 }
 
 /// A rig service: off while it does not answer or is switched off; idle
@@ -360,7 +373,9 @@ fn service(
             None => return (ReadyState::Idle, format!("{p} is not in its status")),
             Some(v) if !same(v, &want) => {
                 let words = own_problem(&s.status, p)
-                    .map_or_else(|| format!("{p} is {v}, wanted {want}"), str::to_owned);
+                    .map(str::to_owned)
+                    .or_else(|| state_word(p, v, &want))
+                    .unwrap_or_else(|| format!("{p} is {v}, wanted {want}"));
                 return (ReadyState::Idle, words);
             }
             Some(_) => {}

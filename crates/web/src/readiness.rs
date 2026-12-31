@@ -115,14 +115,16 @@ pub fn plain(why: &str) -> &str {
     }
 }
 
-/// Why an entry is not ok: the judge's words, else its state's word (a
-/// status's path and value are for its hover: they say nothing to an
-/// operator, #345).
+/// Why an entry is not ok: the judge's words without the place in the status
+/// behind them, else its state's word (a status's path and value are for its
+/// hover: they say nothing to an operator, #345).
 fn why(i: &ReadyItem) -> &str {
     if i.why.is_empty() || i.why.starts_with('/') {
-        word(i.state)
-    } else {
-        &i.why
+        return word(i.state);
+    }
+    match i.why.rfind(" (/") {
+        Some(at) if i.why.ends_with(')') => &i.why[..at],
+        _ => &i.why,
     }
 }
 
