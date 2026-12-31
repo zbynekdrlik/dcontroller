@@ -30,7 +30,7 @@ use hickory_resolver::{ResolverBuilder, TokioResolver};
 use mcontrol_api as api;
 use tracing::{info, warn};
 
-use crate::services::host_of;
+use crate::services::{Services, host_of};
 
 const ROUND: Duration = Duration::from_secs(20);
 const EVERY: Duration = Duration::from_secs(10 * 60);
@@ -353,7 +353,7 @@ impl Addresses {
     }
 
     /// Asks each of `k`'s services not asked lately for its page.
-    fn read_pages(&self, agent: &ureq::Agent, k: &Known, now: Instant) {
+    fn read_pages(&self, services: &Services, k: &Known, now: Instant) {
         let due: Vec<&String> = {
             let f = self.found();
             k.services
@@ -367,7 +367,7 @@ impl Addresses {
             let url = format!("http://{}/", id.trim_end_matches(":80"));
             // Each way for itself: a server may take its address only.
             let ways = self.by_name_and_ip(&url, &names);
-            let said: Vec<_> = ways.iter().map(|u| page(agent, u)).collect();
+            let said: Vec<_> = ways.iter().map(|u| services.page(u, WAIT)).collect();
             if said.iter().all(Result::is_err) {
                 continue;
             }
@@ -381,16 +381,6 @@ impl Addresses {
             }
             (self.found_mut().pages).insert(id.clone(), Read { at: now, got });
         }
-    }
-}
-
-/// Whether there is a web page at `url` (another status or no HTML: none);
-/// `Err` when nothing answered.
-fn page(agent: &ureq::Agent, url: &str) -> Result<bool, String> {
-    match agent.get(url).timeout(WAIT).call() {
-        Ok(r) => Ok(r.status() == 200 && r.content_type() == "text/html"),
-        Err(ureq::Error::Status(..)) => Ok(false),
-        Err(ureq::Error::Transport(t)) => Err(crate::noanswer::words(&t)),
     }
 }
 
@@ -412,13 +402,13 @@ pub fn start(s: crate::Shared, stop: Arc<AtomicBool>) {
     tokio::spawn(async move {
         let mut dns = None;
         let system = || TokioResolver::builder_tokio().and_then(build);
-        let agent = crate::noanswer::agent().build();
         while !stop.load(Ordering::Relaxed) {
             let k = known(&s);
             let now = Instant::now();
             s.addresses.name_round(&mut dns, system, &k, now).await;
-            let (addresses, agent) = (Arc::clone(&s.addresses), agent.clone());
-            let read = tokio::task::spawn_blocking(move || addresses.read_pages(&agent, &k, now));
+            let (addresses, services) = (Arc::clone(&s.addresses), Arc::clone(&s.services));
+            let read =
+                tokio::task::spawn_blocking(move || addresses.read_pages(&services, &k, now));
             if let Err(e) = read.await {
                 warn!(error = %e, "addresses: the pages were not read");
             }

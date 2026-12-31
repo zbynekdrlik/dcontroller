@@ -246,11 +246,12 @@ pub fn take(
     }
 }
 
-/// One HTTP answer: its status, ETag and body.
+/// One HTTP answer: its status, ETag, `Content-Type` and body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
     pub code: u16,
     pub etag: Option<String>,
+    pub content_type: Option<String>,
     pub body: String,
 }
 
@@ -279,10 +280,16 @@ pub(crate) fn send(
     };
     let code = resp.status();
     let etag = resp.header("ETag").map(str::to_owned);
+    let content_type = resp.header("Content-Type").map(str::to_owned);
     let body = resp
         .into_string()
         .map_err(|e| format!("answer not read: {e}"))?;
-    Ok(Answer { code, etag, body })
+    Ok(Answer {
+        code,
+        etag,
+        content_type,
+        body,
+    })
 }
 
 /// A refusal in the service's own words: its `error` field, else its body,
@@ -569,6 +576,20 @@ impl Services {
             self.names.forget(id);
         }
         r
+    }
+
+    /// Whether there is a web page at `url`, `http://host[:port]/` (another
+    /// status or no HTML: none), asked on the way every request to a service
+    /// takes (#461); `Err` when nothing answered.
+    pub(crate) fn page(&self, url: &str, wait: Duration) -> Result<bool, String> {
+        let host = url.strip_prefix("http://").unwrap_or(url);
+        let at = address(host.strip_suffix('/').unwrap_or(host))?;
+        let a = self.get(&at, "/", wait)?;
+        let html = |t: &str| {
+            let kind = t.split(';').next().unwrap_or(t).trim();
+            kind.eq_ignore_ascii_case("text/html")
+        };
+        Ok(a.code == 200 && a.content_type.as_deref().is_some_and(html))
     }
 
     /// `id`'s status, asked now.

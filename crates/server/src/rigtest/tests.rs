@@ -12,6 +12,7 @@ fn answer(code: u16, body: &str) -> Result<Answer, String> {
     Ok(Answer {
         code,
         etag: None,
+        content_type: None,
         body: body.into(),
     })
 }
