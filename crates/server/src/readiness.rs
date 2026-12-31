@@ -621,8 +621,8 @@ pub fn now(s: &crate::Shared) -> Vec<api::ReadyItem> {
 }
 
 /// `GET /api/readiness`: the event set judged now (#294) and whether it is
-/// due now: a production runs, or the event plan has one today that is not
-/// over (#386). Each change of an entry's state is logged once, when the set
+/// due now: a production runs, or an event of the plan is near or runs
+/// (#386, #454). Each change of an entry's state is logged once, when the set
 /// is read.
 pub async fn route(
     State(s): State<crate::Shared>,

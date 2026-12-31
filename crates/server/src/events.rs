@@ -151,8 +151,8 @@ fn answer(st: &Store, now: i64, production: bool) -> Result<api::Events, String>
     })
 }
 
-/// An event of the plan is today and not over ([`api::event_due`]). A plan
-/// that does not read is said and is no event.
+/// An event of the plan is near or runs ([`api::event_due`]). A plan that
+/// does not read is said and is no event.
 pub fn due(s: &Shared, unix: i64) -> bool {
     match s.history.event_plan() {
         Ok(plan) => api::event_due(&plan, unix),

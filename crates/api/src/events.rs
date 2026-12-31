@@ -225,13 +225,20 @@ fn on(plan: &[EventSlot], day: Date) -> EventDay {
     }
 }
 
-/// The venue is to be ready for an event of the plan at `unix`: one is on
-/// Bratislava's date then, or on the day before, and is not over.
+/// How long before an event's start the venue is to be ready, s (the owner,
+/// 31.12.2026, #454: what nobody has switched on yet is no trouble earlier).
+pub const READY_BEFORE_S: i64 = 2 * 3600;
+
+/// The venue is to be ready for an event of the plan at `unix`: from
+/// [`READY_BEFORE_S`] before the start of one until that one's end.
 pub fn event_due(plan: &[EventSlot], unix: i64) -> bool {
-    let left = |d: Date| on(plan, d).events.iter().any(|e| e.end > unix);
-    clock::local(unix)
-        .map(|t| t.date())
-        .is_some_and(|today| left(today) || today.previous_day().is_some_and(left))
+    let near = |e: &Event| e.start - READY_BEFORE_S <= unix && unix < e.end;
+    // One of yesterday may go on, one of tomorrow may start at 00:30.
+    let days = clock::local(unix).map(|t| {
+        let d = t.date();
+        [d.previous_day(), Some(d), d.next_day()]
+    });
+    (days.into_iter().flatten().flatten()).any(|d| on(plan, d).events.iter().any(near))
 }
 
 /// The plan as it stands at `now`; `production`: one runs (so an event that

@@ -1,12 +1,12 @@
 //! The venue's event set on the Map (#294, owner 18.12.2026: the stage
 //! display, the shading notebook and resolume-pp were off during a rig
 //! test and nothing said so). While the venue is to be ready
-//! (`Readiness.due`: a production runs or today's event is not over, #345)
+//! (`Readiness.due`: a production runs, or an event from two hours before it)
 //! the strip names in red everything that is off or not doing its job, each
 //! by itself ([`due`], #454), its link its box or line on the Map (a wired
 //! link's: the Switch ports page), and that box (its service, its Dante
 //! device, absent too, its video node) or video line is red with its words
-//! ([`with_readiness`]). On any other day a machine that is off is no
+//! ([`with_readiness`]). At any other time a machine that is off is no
 //! fault: a grey tile counts them, no box is coloured. Pure: the words come
 //! from `/api/readiness`, which the server judges.
 
