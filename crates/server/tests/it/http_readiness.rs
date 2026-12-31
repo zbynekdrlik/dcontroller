@@ -179,10 +179,10 @@ async fn the_event_set_is_judged_by_name_in_the_configs_order_with_why() {
 }
 
 /// #345, #386: a set not ready is red on the page only when the venue is to
-/// be ready: here while the plan has an event today, midnight to midnight on
+/// be ready: here while an event of the plan runs, midnight to midnight on
 /// every day of the week, whatever day the test runs on.
 #[tokio::test]
-async fn the_set_is_due_on_the_day_of_an_event_of_the_plan_with_no_production() {
+async fn the_set_is_due_while_an_event_of_the_plan_runs_with_no_production() {
     let cfg =
         Config::parse("web_dir = \"d\"\n[[event]]\nname = \"amp\"\ndevice = \"amp\"\n").unwrap();
     for planned in [true, false] {

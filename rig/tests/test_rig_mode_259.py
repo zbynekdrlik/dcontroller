@@ -284,10 +284,23 @@ def test_the_grade_leaves_out_only_the_stopped_intercom_it_was_told_of():
 
 # --- readiness in TEST ------------------------------------------------------------------------------------
 
-def _control(cam, control="relay-unreachable"):
-    state, why = "idle", f'/cameras/{cam}/control is "{control}", wanted "ok"'
-    return {"name": f"{cam} shading control", "state": state, "why": why,
+def _control(cam, control="relay-unreachable", why=None):
+    """An entry as the box says it: with WHY the part's own words (#454), the state's word beside them in `value`."""
+    item = {"name": f"{cam} shading control", "state": "idle", "why": why or f'/cameras/{cam}/control is "{control}", wanted "ok"',
             "read": {"kind": "service", "target": "10.77.8.202:8770", "pointer": f"/cameras/{cam}/control"}}
+    return dict(item, value=control) if why else item
+
+
+@pytest.mark.parametrize("control, ok", [("relay-unreachable", True), ("no-camera-link", False)])
+def test_readiness_excuses_that_relay_by_its_state_whatever_words_say_it(pp, painter, control, ok):
+    painter.write_text(TEST + "\n")
+    words = "cambox je vypnutý alebo nie je v sieti"
+    pp.reads = [{"items": [{"name": "resolume-pp", "state": "ok", "why": ""}, _control("cam4", control, words)]}]
+    _, report, _ = pp.check()
+    [step] = [s for s in report["steps"] if s["step"] == "readiness"]
+    assert step["ok"] is ok
+    said = "cam4 shading control: " + ("off on purpose (TEST)" if ok else f"idle ({words})")
+    assert said in step["lines"]
 
 
 @pytest.mark.parametrize("state, off, control, ok", [

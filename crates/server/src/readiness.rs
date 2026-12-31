@@ -259,6 +259,9 @@ pub fn judge(
                 name: e.name.trim().to_owned(),
                 state,
                 why,
+                value: (state == ReadyState::Idle)
+                    .then(|| state_word(e, &read.target, services))
+                    .flatten(),
                 read,
                 part_of: None,
             }
@@ -307,12 +310,27 @@ fn hangs_on(of: &str, name: &str) -> bool {
     of.trim().eq_ignore_ascii_case(name.trim())
 }
 
-/// The first problem a part of a status says itself, when `pointer` is that
-/// part's own `health` (`/venues/pp/health` beside `/venues/pp/problems`,
-/// #457): words for an operator, where the field has only its value.
+/// The first problem the part of a status that has the field `pointer` says
+/// itself (`/cameras/cam2/control` beside `/cameras/cam2/problems`, #457,
+/// #454): words for an operator, where the field has only its value. `None`
+/// for a field of the whole status: its problems may be about another part.
 fn own_problem<'a>(status: &'a Value, pointer: &str) -> Option<&'a str> {
-    let part = pointer.strip_suffix("/health")?;
-    status.pointer(part)?.get("problems")?.get(0)?.as_str()
+    let (part, field) = pointer.rsplit_once('/')?;
+    if part.is_empty() && field != "health" {
+        return None;
+    }
+    let said = status.pointer(part)?.get("problems")?.get(0)?.as_str()?;
+    Some(said).filter(|w| !w.trim().is_empty())
+}
+
+/// The state's word an entry's field holds in place of the `ok` the event
+/// wants ([`api::ReadyItem::value`]).
+fn state_word(e: &Entry, id: &str, all: &[svc::Service]) -> Option<String> {
+    let wants_ok = e.equals.as_ref().is_some_and(|w| w == "ok");
+    let pointer = e.pointer.as_deref().filter(|_| wants_ok)?;
+    let s = all.iter().find(|s| s.id.eq_ignore_ascii_case(id))?;
+    let word = s.status.pointer(pointer)?.as_str()?;
+    (word != "ok").then(|| word.to_owned())
 }
 
 /// A rig service: off while it does not answer or is switched off; idle
@@ -621,8 +639,8 @@ pub fn now(s: &crate::Shared) -> Vec<api::ReadyItem> {
 }
 
 /// `GET /api/readiness`: the event set judged now (#294) and whether it is
-/// due now: a production runs, or the event plan has one today that is not
-/// over (#386). Each change of an entry's state is logged once, when the set
+/// due now: a production runs, or an event of the plan is near or runs
+/// (#386, #454). Each change of an entry's state is logged once, when the set
 /// is read.
 pub async fn route(
     State(s): State<crate::Shared>,

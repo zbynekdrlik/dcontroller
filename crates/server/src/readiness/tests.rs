@@ -312,6 +312,48 @@ fn a_part_whose_own_health_is_bad_says_its_own_problem() {
     assert_eq!(why(Value::Null), bare);
 }
 
+/// SNV, 31.12.2026 (#454): "cam2 shading control not working", and nobody
+/// could tell a camera that is off from a dead relay or its Wi-Fi module,
+/// though shading said which. The state's own word goes beside the words,
+/// for the page and for a program (the rig test excuses one relay by it).
+#[test]
+fn a_part_says_why_beside_any_field_and_its_state_goes_with_it() {
+    const SHADING: &str = "10.77.9.22:8770";
+    let read = |status: Value, pointer: &str, equals: &str| {
+        let s = [answering(SHADING, Some("ok"), &["the service"], status)];
+        let entry = Entry {
+            pointer: Some(pointer.into()),
+            equals: Some(json!(equals)),
+            ..on_service(SHADING, "cam2 shading control")
+        };
+        let item = one(entry, &s);
+        (item.why, item.value)
+    };
+    let cam = |part: Value| json!({"cameras": {"cam2": part}});
+    let at = "/cameras/cam2/control";
+    let words = "kamera je vypnutá alebo nemá kábel USB-C";
+    let state = Some("no-camera-link".to_owned());
+    let said = json!({"control": "no-camera-link", "problems": [words, "more"]});
+    assert_eq!(read(cam(said), at, "ok"), (words.to_owned(), state.clone()));
+    // It says none, or nothing in it: the field and its value.
+    let bare = r#"/cameras/cam2/control is "no-camera-link", wanted "ok""#;
+    for none in [json!([]), json!([" "]), Value::Null] {
+        let part = json!({"control": "no-camera-link", "problems": none});
+        assert_eq!(read(cam(part), at, "ok"), (bare.to_owned(), state.clone()));
+    }
+    let well = json!({"control": "ok", "problems": []});
+    assert_eq!(read(cam(well), at, "ok").1, None);
+    // A field of the whole status: the service's problems may be about
+    // something else.
+    let top = json!({"control": "rest-off", "problems": ["another part"]});
+    let (why, value) = read(top, "/control", "ok");
+    assert_eq!(why, r#"/control is "rest-off", wanted "ok""#);
+    assert_eq!(value.as_deref(), Some("rest-off"));
+    // What is wanted is a value of a setting: no state's word.
+    let (_, value) = read(cam(json!({"layout": "a"})), "/cameras/cam2/layout", "b");
+    assert_eq!(value, None);
+}
+
 #[test]
 fn a_services_field_the_event_needs_must_hold_true_by_default_or_its_equals() {
     let status = json!({"panels": {"grading-pp": {"live": false}}, "layout": "api-ambient",

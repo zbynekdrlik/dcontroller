@@ -431,8 +431,9 @@ def read_readiness(ports: Ports, url: str, address: str | None = None, test_came
         state = it.get("state") if isinstance(it.get("state"), str) else "(no state)"
         why = it.get("why") if isinstance(it.get("why"), str) else ""
         read = it.get("read") if isinstance(it.get("read"), dict) else {}
-        if test_camera and state != "ok" and read.get("pointer") == f"/cameras/{test_camera}/control" \
-                and f'"{rig_check.NO_RELAY}"' in why:
+        # `value`: the state's word, since 1.26.3; a server before it has the word in its why alone
+        no_relay = it.get("value") == rig_check.NO_RELAY or f'"{rig_check.NO_RELAY}"' in why
+        if test_camera and state != "ok" and no_relay and read.get("pointer") == f"/cameras/{test_camera}/control":
             state, why = rig_check.ON_PURPOSE, ""
         parsed.append((name, state, why))
         if read.get("kind") == "screen" and isinstance(read.get("target"), str):

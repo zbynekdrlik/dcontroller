@@ -15,15 +15,16 @@ fn item(name: &str, state: ReadyState, why: &str, kind: ReadKind, target: &str) 
             pointer: None,
         },
         part_of: None,
+        value: None,
     }
 }
 
-/// An event set due now: a production runs or it is its day.
+/// An event set due now: a production runs, or an event is near or runs.
 fn set(items: Vec<ReadyItem>) -> Readiness {
     Readiness { items, due: true }
 }
 
-/// The same on any other day.
+/// The same at any other time.
 fn week(items: Vec<ReadyItem>) -> Readiness {
     Readiness { items, due: false }
 }
@@ -115,7 +116,7 @@ fn the_due_events_troubles_are_each_said_by_itself_in_words_with_its_place() {
         due(&r, &Graph::default())[1].hover,
         "shading notebook not working: /panels/grading-pp/live is false, wanted true"
     );
-    // While it is due no tile counts them, on any other day none is said.
+    // While it is due no tile counts them, at any other time none is said.
     assert_eq!(tile(&r), None);
     assert_eq!(told(&week(r.items)), []);
 }
@@ -224,7 +225,7 @@ fn the_tile_links_the_first_one_as_its_box_on_the_map() {
     let first = |kind: ReadKind, target: &str| {
         let r = set(vec![item("x", ReadyState::Off, "off", kind, target)]);
         let said = told(&r)[0].2.clone();
-        // The grey tile of any other day links the same.
+        // The grey tile of any other time links the same.
         assert_eq!(tile(&week(r.items)).unwrap().href, said);
         said
     };
@@ -1034,6 +1035,38 @@ fn a_lone_boxs_hover_says_what_it_is_and_its_entrys_whole_why() {
         hover(&g, Layer::Video, "cam1"),
         "cam1 · video · cambox\ncam1: not read: timed out"
     );
+}
+
+#[test]
+fn a_state_s_word_is_said_and_its_place_stands_in_the_hover() {
+    // SNV, 31.12.2026 (#454): "cam3 shading control not working" said not why.
+    let whole = "/cameras/cam3/control is \"relay-unreachable\", wanted \"ok\"";
+    let with = |why: &str, pointer: &str, value: &str| {
+        let mut i = item(
+            "cam3 shading control",
+            ReadyState::Idle,
+            why,
+            ReadKind::Service,
+            "strih:8770",
+        );
+        i.read.pointer = Some(pointer.into());
+        i.value = Some(value.into());
+        i
+    };
+    let i = with(whole, "/cameras/cam3/control", "relay-unreachable");
+    let need = Need::of(&i);
+    assert_eq!(need.says, "cam3 shading control: relay unreachable");
+    assert_eq!(need.whole, format!("cam3 shading control: {whole}"));
+    let said = due(&set(vec![i]), &Graph::default());
+    assert_eq!(said[0].words, "relay unreachable");
+    assert!(said[0].hover.ends_with(whole), "{}", said[0].hover);
+    // The part's own words come first, whole.
+    let own = "disk (/srv/rec) is full (98 %)";
+    let need = Need::of(&with(own, "/disks/rec/state", "full"));
+    assert_eq!(need.says, format!("cam3 shading control: {own}"));
+    // A health's word says no more than the state does.
+    let need = Need::of(&with("/tv/3/health is \"bad\"", "/tv/3/health", "bad"));
+    assert_eq!(need.says, "cam3 shading control: not working");
 }
 
 #[test]
