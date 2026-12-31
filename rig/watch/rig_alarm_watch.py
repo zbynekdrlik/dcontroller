@@ -16,8 +16,8 @@ What dcontroller's own trial of the alarms makes, or a test on a stream PC that 
 told to nobody (decision.keep, from the rig lease and `/api/events`). In a lease that does not read no hold is seen; that it
 does not read is the lease watch's to say.
 
-The owner's phone (decision.PAGES, `airuleset.py notify --dedup-key page:...`) is off until RIG_ALARM_WATCH_PAGES names
-the kinds that may page.
+The owner's phone (decision.CAUSES, `airuleset.py notify --dedup-key page:lost-<venue>:...`) is off until
+RIG_ALARM_WATCH_PAGES names what may page: one page a venue, only while an event of its plan runs (#466).
 
 The cursor of the mDNS relay this watch replaced is taken over once (then the file is renamed `.taken`), so nothing the
 relay told is told twice.
@@ -28,7 +28,7 @@ an alarm is with nobody, a page did not go out or the state could not be written
 Environment (the defaults are dev1's; the tests set their own):
   RIG_ALARM_WATCH_VENUES      the venues, default this release's facts/venues.toml
   RIG_ALARM_WATCH_STATE       the state, default <user state dir>/rig-alarm-watch/state.json
-  RIG_ALARM_WATCH_PAGES       the kinds that page the owner, split by spaces, default none
+  RIG_ALARM_WATCH_PAGES       the causes that page the owner, split by spaces, default none
   RIG_ALARM_WATCH_OLD_CURSOR  the replaced relay's cursor, default <user state dir>/dcontroller/mdns-relay.json
   the lease answer, the pace, the two commands and the checkout: rig_watch_common.py
 """
@@ -220,27 +220,29 @@ class Look:
             if name not in self.heard:  # a rig switched off with an alarm open: nobody knows whether it lasts
                 continue
             now = common.clock()
-            for page, lasting in decision.pages_due(v, on, now):
-                if time.monotonic() >= self.until:
-                    return
-                check, what = f"{page.kind}-{name}", f"{name} {', '.join(r.key for r in lasting)}"
-                if not common.take_try(f"the owner's phone: {check}"):
-                    print(f"the page of {what} waits: {common.TOO_OFTEN}", flush=True)
-                    continue
-                word, why = common.notify("--body", decision.page_text(name, lasting, page, self.rig[name].page(name)),
-                                          "--dedup-key", f"page:{check}:{lasting[0].start}")
-                if word == "dedup":  # one page per check in 10 minutes: another alarm of this kind had it
-                    print(f"the page of {what} waits: {check} paged within 10 minutes", flush=True)
-                elif word in ("sent", "suppressed"):
-                    for r in lasting:
-                        r.paged_at = now
-                    self.save()
-                    if word == "sent":
-                        print(f"the owner's phone has {what}", flush=True)
-                    else:
-                        self.fail(f"the page of {what} was suppressed: airuleset's policy does not let it out")
+            found = decision.page_due(v, on, now)
+            if not found:
+                continue
+            if time.monotonic() >= self.until:
+                return
+            check, alarms = f"lost-{name}", [r for _, rs in found for r in rs]
+            what = f"{name} {', '.join(r.key for r in alarms)}"
+            if not common.take_try(f"the owner's phone: {check}"):
+                print(f"the page of {what} waits: {common.TOO_OFTEN}", flush=True)
+                continue
+            word, why = common.notify("--body", decision.page_text(name, v, found, self.rig[name].page(name)),
+                                      "--dedup-key", f"page:{check}:{min(r.start for r in alarms)}")
+            if word == "dedup":  # one page a name in 10 minutes
+                print(f"the page of {what} waits: {check} paged within 10 minutes", flush=True)
+            elif word in ("sent", "suppressed"):
+                decision.paged(v, found, now)
+                self.save()
+                if word == "sent":
+                    print(f"the owner's phone has {what}", flush=True)
                 else:
-                    self.fail(f"the page of {what} did not go out: {why or f'notify said {word or chr(63)}'}")
+                    self.fail(f"the page of {what} was suppressed: airuleset's policy does not let it out")
+            else:
+                self.fail(f"the page of {what} did not go out: {why or f'notify said {word or chr(63)}'}")
 
 
 def _names(items: list) -> str:
@@ -260,7 +262,7 @@ def main() -> int:
     cursor = old_cursor(relay) if new else None
     look = Look(path, {name: before.get(name) or decision.new_venue(now, cursor) for name in rig}, rig, now)
     try:
-        on = decision.pages_on(os.environ.get("RIG_ALARM_WATCH_PAGES", ""))
+        on = decision.causes_on(os.environ.get("RIG_ALARM_WATCH_PAGES", ""))
     except ValueError as exc:
         on = []
         look.fail(f"RIG_ALARM_WATCH_PAGES: {exc}: nothing pages")

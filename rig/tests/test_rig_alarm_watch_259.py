@@ -1086,7 +1086,7 @@ def test_what_is_lost_in_an_event_is_one_page_that_says_all_of_it_the_gravest_fi
     assert keys(event) == ["page:lost-snv"]
     text = event.pages()[0][1]
     assert text.startswith("Rig SNV, od ") and "pictures" not in text and "never arrived" not in text
-    assert text.index("strih neodpovedá") < text.index("stráca sa obraz alebo zvuk (cam2, cam5)") < text.index("bez spoločných hodín: cam2")
+    assert text.index("strih neodpovedá") < text.index("stráca sa obraz alebo zvuk (cam2 → strih, cam5 → strih)") < text.index("bez spoločných hodín: cam2")
     assert event.receivers() == ["obs"], "the session is told all the same"
 
 
@@ -1190,9 +1190,6 @@ def test_the_next_event_pages_what_the_last_one_was_told_of(event):
     event.look(**PAGES_ON)
     event.plan(running=SERVICE)
     event.serve(production="on")
-    event.look(**PAGES_ON)
-    assert len(event.pages()) == 1, "airuleset's ten minutes"
-    event.later(601)
     event.look(**PAGES_ON)
     assert len(event.pages()) == 2
 

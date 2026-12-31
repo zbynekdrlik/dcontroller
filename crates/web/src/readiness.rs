@@ -108,11 +108,16 @@ pub fn due(r: &Readiness, g: &Graph) -> Vec<Said> {
 }
 
 /// A service's reason without what says nothing to an operator: that its
-/// health is bad (it is red), and the measure in brackets behind it.
+/// health is bad (it is red), and the measure in brackets behind it: one
+/// with a number (`luma p99 0`, `os error 113`). Other brackets are words.
 pub fn plain(why: &str) -> &str {
     let w = why.strip_prefix("health bad: ").unwrap_or(why);
-    match w.rfind(" (") {
-        Some(i) if w.ends_with(')') && i > 0 => &w[..i],
+    let measure = |m: &str| {
+        m.split(' ')
+            .any(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    match w.strip_suffix(')').and_then(|x| x.rsplit_once(" (")) {
+        Some((said, m)) if !said.is_empty() && measure(m) => said,
         _ => w,
     }
 }

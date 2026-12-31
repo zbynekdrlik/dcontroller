@@ -294,12 +294,12 @@ _GOLDEN = {
     ("GET", "/rig-lease.json"): (
         "HTTP/1.0 200 OK",
         ["Server: rig-lease-server/1277 ", "Content-Type: application/json", "Cache-Control: no-store",
-         "Content-Length: 2130"],
+         "Content-Length: 2121"],
         _FREE_BODY),
     ("HEAD", "/rig-lease.json"): (
         "HTTP/1.0 200 OK",
         ["Server: rig-lease-server/1277 ", "Content-Type: application/json", "Cache-Control: no-store",
-         "Content-Length: 2130"], b""),
+         "Content-Length: 2121"], b""),
     ("GET", "/nope"): ("HTTP/1.0 404 Not Found", ["Server: rig-lease-server/1277 ", "Content-Type: text/plain",
                                                   "Content-Length: 0"], b""),
     ("HEAD", "/nope"): ("HTTP/1.0 404 Not Found", ["Server: rig-lease-server/1277 ", "Content-Type: text/plain",

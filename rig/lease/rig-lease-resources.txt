@@ -17,13 +17,13 @@ atom|snv-cams|the SNV camboxes (STRIH_CAMERAS of scripts/strih-boxes/strih-snv.e
 atom|strih-snv|strih-snv: the SNV strih OBS and its session apps
 atom|stream-snv|stream-snv: the SNV stream OBS
 atom|imag|imag-nb: the SNV projection OBS (summer only)
-atom|resolume-snv|RESOLUME-SNV: the cg OBS and SongPlayer (win-resolume)
+atom|songs-snv|songs-snv: Arena with the wall, SongPlayer and wall-songs
 atom|pp-cams|the Poprad camboxes (STRIH_CAMERAS of scripts/strih-boxes/strih-pp.env)
 atom|strih-pp|strih-pp: the Poprad strih OBS
 atom|stream-pp|stream-pp: the Poprad stream OBS
 atom|resolume-pp|resolume-pp: the Poprad cg box
 
 group|snv-video|snv-cams strih-snv stream-snv imag
-group|snv|snv-video resolume-snv
+group|snv|snv-video songs-snv
 group|pp-video|pp-cams strih-pp stream-pp
 group|pp|pp-video resolume-pp
