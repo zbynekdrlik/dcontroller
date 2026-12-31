@@ -3,7 +3,7 @@
 //! service the crew switches the cameras off, and each one's capture calls
 //! that a black picture and `bad`. While nothing is due that is how a hall
 //! at rest looks: the camera says "camera off" in grey, and nothing of it is
-//! in the head's list. During an event, or on a day of one, it stays red.
+//! in the head's list. From two hours before an event it is red.
 //! So it is with the desk: dsg's bridge at Poprad has no sound card to run
 //! on while LV1 is off, and calls that `bad` too (#456).
 //! Pure, so it is tested on the host.

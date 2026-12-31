@@ -259,9 +259,11 @@ pub fn judge(
                 name: e.name.trim().to_owned(),
                 state,
                 why,
+                value: (state == ReadyState::Idle)
+                    .then(|| state_word(e, &read.target, services))
+                    .flatten(),
                 read,
                 part_of: None,
-                value: None,
             }
         })
         .collect();
@@ -317,16 +319,18 @@ fn own_problem<'a>(status: &'a Value, pointer: &str) -> Option<&'a str> {
     if part.is_empty() && field != "health" {
         return None;
     }
-    status.pointer(part)?.get("problems")?.get(0)?.as_str()
+    let said = status.pointer(part)?.get("problems")?.get(0)?.as_str()?;
+    Some(said).filter(|w| !w.trim().is_empty())
 }
 
-/// A state's word that is not the `ok` the event wants, readable, its place
-/// behind it: `no camera link (/cameras/cam2/control, wanted "ok")`. `None`
-/// for a `health`, whose words say nothing more than "not working".
-fn state_word(pointer: &str, value: &Value, want: &Value) -> Option<String> {
-    let word = value.as_str().filter(|w| !w.trim().is_empty())?;
-    let state = want == "ok" && !pointer.ends_with("/health");
-    state.then(|| format!("{} ({pointer}, wanted {want})", word.replace('-', " ")))
+/// The state's word an entry's field holds in place of the `ok` the event
+/// wants ([`api::ReadyItem::value`]).
+fn state_word(e: &Entry, id: &str, all: &[svc::Service]) -> Option<String> {
+    let wants_ok = e.equals.as_ref().is_some_and(|w| w == "ok");
+    let pointer = e.pointer.as_deref().filter(|_| wants_ok)?;
+    let s = all.iter().find(|s| s.id.eq_ignore_ascii_case(id))?;
+    let word = s.status.pointer(pointer)?.as_str()?;
+    (word != "ok").then(|| word.to_owned())
 }
 
 /// A rig service: off while it does not answer or is switched off; idle
@@ -374,9 +378,7 @@ fn service(
             None => return (ReadyState::Idle, format!("{p} is not in its status")),
             Some(v) if !same(v, &want) => {
                 let words = own_problem(&s.status, p)
-                    .map(str::to_owned)
-                    .or_else(|| state_word(p, v, &want))
-                    .unwrap_or_else(|| format!("{p} is {v}, wanted {want}"));
+                    .map_or_else(|| format!("{p} is {v}, wanted {want}"), str::to_owned);
                 return (ReadyState::Idle, words);
             }
             Some(_) => {}

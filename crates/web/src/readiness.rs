@@ -10,6 +10,8 @@
 //! fault: a grey tile counts them, no box is coloured. Pure: the words come
 //! from `/api/readiness`, which the server judges.
 
+use std::borrow::Cow;
+
 use mcontrol_api::{ReadKind, Readiness, ReadyItem, ReadyRead, ReadyState};
 
 use crate::map::{self, Graph, Sel, State};
@@ -97,7 +99,7 @@ pub fn due(r: &Readiness, g: &Graph) -> Vec<Said> {
                 id: EVENT,
                 bad: true,
                 name: i.name.clone(),
-                words: plain(why(i)).to_owned(),
+                words: plain(&why(i)).to_owned(),
                 hash: drawn_at(g, &i.read),
                 hover: hover.join("\n"),
             }
@@ -115,16 +117,20 @@ pub fn plain(why: &str) -> &str {
     }
 }
 
-/// Why an entry is not ok: the judge's words without the place in the status
-/// behind them, else its state's word (a status's path and value are for its
-/// hover: they say nothing to an operator, #345).
-fn why(i: &ReadyItem) -> &str {
-    if i.why.is_empty() || i.why.starts_with('/') {
-        return word(i.state);
+/// Why an entry is not ok: the judge's words, else the word its field holds
+/// (`relay unreachable`), else its state's (a status's path and value are for
+/// its hover: they say nothing to an operator, #345). A `health`'s word says
+/// no more than the state does.
+fn why(i: &ReadyItem) -> Cow<'_, str> {
+    if !i.why.is_empty() && !i.why.starts_with('/') {
+        return Cow::Borrowed(&i.why);
     }
-    match i.why.rfind(" (/") {
-        Some(at) if i.why.ends_with(')') => &i.why[..at],
-        _ => &i.why,
+    let health = |p: &String| p.ends_with("/health");
+    match &i.value {
+        Some(v) if !v.trim().is_empty() && !i.read.pointer.as_ref().is_some_and(health) => {
+            Cow::Owned(v.replace('-', " "))
+        }
+        _ => Cow::Borrowed(word(i.state)),
     }
 }
 
@@ -225,8 +231,8 @@ pub fn drawn_at(g: &Graph, read: &ReadyRead) -> String {
 fn needs(e: &mut map::Edge, item: &ReadyItem) {
     if e.state < State::Bad {
         e.state = State::Bad;
-        e.words = Some(why(item).to_owned());
-        e.trouble = Some(why(item).to_owned());
+        e.words = Some(why(item).into_owned());
+        e.trouble = Some(why(item).into_owned());
     }
     e.title.push_str(&format!(" · {}", Need::of(item).whole));
 }
