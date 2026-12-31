@@ -352,29 +352,37 @@ mod tests {
         assert_eq!(at(one - 1).running.unwrap().times.name, "New Year");
         assert!(at(one).running.is_none());
         assert!(event_due(&plan, one - 1) && !event_due(&plan, one));
-        // The cancelled Sunday is no day of an event, the moved one is, from
-        // its midnight.
+        // The cancelled Sunday has no event to be ready for, the moved one
+        // at its new hour (14:00).
         assert!(!event_due(&plan, EIGHT + 7 * 86_400));
-        assert!(event_due(&plan, EIGHT));
+        assert!(!event_due(&plan, EIGHT) && event_due(&plan, EIGHT + 6 * 3600));
         assert!(!event_due(&plan, SATURDAY));
     }
 
     /// SNV, 27.12.2026 15:46 CET: "Event: stage TV SD3 not working" in red
-    /// nearly three hours after the event's end, because it was Sunday.
+    /// nearly three hours after the event's end, because it was Sunday; and
+    /// 31.12.2026, nine red things all morning before a service at 17:00,
+    /// because nobody had switched them on yet (#454).
     #[test]
-    fn a_day_is_the_events_until_the_last_ones_end() {
-        let midnight = EIGHT - 8 * 3600;
-        let end = EIGHT + 5 * 3600;
-        assert!(!event_due(&sundays(), midnight - 1));
-        assert!(event_due(&sundays(), midnight) && event_due(&sundays(), end - 1));
+    fn an_event_is_due_from_two_hours_before_its_start_until_its_end() {
+        let (six, end) = (EIGHT - 2 * 3600, EIGHT + 5 * 3600);
+        assert!(!event_due(&sundays(), EIGHT - 8 * 3600), "its midnight");
+        assert!(!event_due(&sundays(), six - 1));
+        assert!(event_due(&sundays(), six) && event_due(&sundays(), end - 1));
         assert!(!event_due(&sundays(), end));
-        // A second one in the evening: until its end, the hours between too.
+        // Each event of a day for itself: 08:00 to 13:00, 18:00 to 20:00.
         let two = [slot(
             "sunday",
             &[times("08:00", "13:00", ""), times("18:00", "20:00", "")],
         )];
-        assert!(event_due(&two, end) && event_due(&two, EIGHT + 12 * 3600 - 1));
+        let four = EIGHT + 8 * 3600;
+        assert!(!event_due(&two, end) && !event_due(&two, four - 1));
+        assert!(event_due(&two, four) && event_due(&two, EIGHT + 12 * 3600 - 1));
         assert!(!event_due(&two, EIGHT + 12 * 3600));
+        // One that starts just after midnight is due the evening before.
+        let early = [slot("sunday", &[times("00:30", "02:00", "")])];
+        let half_ten = EIGHT - 9 * 3600 - 1800;
+        assert!(!event_due(&early, half_ten - 1) && event_due(&early, half_ten));
     }
 
     #[test]
