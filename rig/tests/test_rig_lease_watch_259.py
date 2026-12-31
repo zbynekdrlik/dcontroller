@@ -187,7 +187,7 @@ def test_each_overdue_holder_is_told_once_and_the_one_in_time_is_not(known):
     """Two holders on disjoint machines: only the one past ITS time is told, once, however often the check runs;
     the top record alone (one of the two) would miss or blur it."""
     known.sessions("late", "intime", "dcontroller")
-    known.hold("o/intime", "1", AHEAD, "resolume-snv")
+    known.hold("o/intime", "1", AHEAD, "songs-snv")
     known.hold("o/late", "2", PAST, "strih-snv,stream-snv", "the long soak")
     first, again = known.check(), known.check()
     assert (first.returncode, again.returncode) == (0, 0), first.stderr + again.stderr
@@ -196,7 +196,7 @@ def test_each_overdue_holder_is_told_once_and_the_one_in_time_is_not(known):
     assert text.startswith("Rig lease overdue: late (run 2) holds strih-snv, stream-snv since ")
     assert 'min past the end it declared (5.1. 11:00). Its reason: "the long soak". Please release it now, or ' in text
     assert "hold o/late#2 of strih-snv, stream-snv since " in first.stdout and ": taken by late\n" in first.stdout
-    assert "hold o/intime#1 of resolume-snv since " in first.stdout and ": in time" in first.stdout
+    assert "hold o/intime#1 of songs-snv since " in first.stdout and ": in time" in first.stdout
     assert "past its time, reported before" in again.stdout and "taken by" not in again.stdout
     assert known.owner() == []
 
@@ -331,7 +331,7 @@ def test_the_owners_line_is_cleared_as_soon_as_nothing_is_his(known, how):
 
 def test_the_owners_line_names_the_holds_still_his(known):
     known.hold("o/late", "2", PAST, "strih-snv")
-    known.hold("o/slow", "3", PAST, "resolume-snv")
+    known.hold("o/slow", "3", PAST, "songs-snv")
     known.check()
     known.later(30)
     assert known.check().returncode == 0
@@ -339,8 +339,8 @@ def test_the_owners_line_names_the_holds_still_his(known):
     known.later(10)
     assert known.check().returncode == 0
     both, one = known.owner()
-    assert "late drží strih-snv" in both and "slow drží resolume-snv" in both
-    assert "late drží" not in one and "slow drží resolume-snv" in one
+    assert "late drží strih-snv" in both and "slow drží songs-snv" in both
+    assert "late drží" not in one and "slow drží songs-snv" in one
 
 
 def test_a_clearing_that_failed_is_said_and_tried_again(known):

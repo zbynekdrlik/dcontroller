@@ -97,7 +97,7 @@ def _member_beat(lease, run_id):
 
 def _two_disjoint(lease, stale=None):
     _ok(_acquire(lease, RS, "1", "strih-snv,stream-snv", stale=stale))
-    _ok(_acquire(lease, SP, "2", "resolume-snv", stale=stale))
+    _ok(_acquire(lease, SP, "2", "songs-snv", stale=stale))
 
 
 def _summary(repo, run_id):
@@ -110,7 +110,7 @@ def _summary(repo, run_id):
 def test_two_holders_on_disjoint_resources_both_hold_the_lease(tmp_path):
     lease = tmp_path / "lock"
     r1 = _acquire(lease, RS, "1", "strih-snv,stream-snv")
-    r2 = _acquire(lease, SP, "2", "resolume-snv")
+    r2 = _acquire(lease, SP, "2", "songs-snv")
     assert r1.stdout.splitlines() == ["RIG_LEASE_ACQUIRED", "rc=0"], r1.stdout + r1.stderr
     assert r2.stdout.splitlines() == ["RIG_LEASE_ACQUIRED", "rc=0"], r2.stdout + r2.stderr
     members = _members(lease)
@@ -119,20 +119,20 @@ def test_two_holders_on_disjoint_resources_both_hold_the_lease(tmp_path):
         assert rlho.valid_lease_id(lease_id) and data["lease_id"] == lease_id
         assert (lease / "holders" / (lease_id + ".heartbeat")).is_file()
     assert members["1"][1]["resources"] == ["strih-snv", "stream-snv"]
-    assert members["2"][1]["resources"] == ["resolume-snv"]
+    assert members["2"][1]["resources"] == ["songs-snv"]
     top = _top(lease)
     # the top: the first holder's record, the union of the atoms (canonical order)
     assert (top["repo"], top["run_id"]) == (RS, "1")
-    assert top["resources"] == ["strih-snv", "stream-snv", "resolume-snv"]
+    assert top["resources"] == ["strih-snv", "stream-snv", "songs-snv"]
     assert (lease / "heartbeat").is_file()
 
 
 def test_an_acquirers_short_stale_limit_never_drops_a_beating_holder(tmp_path):
     """22.12.2026 11:48: an acquire of strih-pp with the stale limit 10 dropped camera-box's live hold of
-    resolume-snv, which beats every 30 s."""
-    for number, mine in enumerate(("strih-pp", "resolume-snv", None)):  # disjoint, the same one, the whole rig
+    songs-snv, which beats every 30 s."""
+    for number, mine in enumerate(("strih-pp", "songs-snv", None)):  # disjoint, the same one, the whole rig
         lease = tmp_path / f"lock{number}"
-        _ok(_acquire(lease, CB, "1", "resolume-snv"))
+        _ok(_acquire(lease, CB, "1", "songs-snv"))
         _age(_member_beat(lease, "1"), 45)
         _age(lease / "heartbeat", 45)
         r = _bash(lease, 'rig_lease_acquire "$@"; echo "rc=$?"', RS, "2", "https://x/2", "job", "2099-01-01T00:00:00Z",
@@ -152,7 +152,7 @@ def test_a_third_disjoint_holder_joins_too_and_a_pp_holder_beside_snv(tmp_path):
     _two_disjoint(lease)
     _ok(_acquire(lease, "zbynekdrlik/obs", "3", "stream-pp"))
     assert set(_members(lease)) == {"1", "2", "3"}
-    assert _top(lease)["resources"] == ["strih-snv", "stream-snv", "resolume-snv", "stream-pp"]
+    assert _top(lease)["resources"] == ["strih-snv", "stream-snv", "songs-snv", "stream-pp"]
 
 
 def test_an_overlapping_acquire_is_refused_naming_the_holder_in_its_way_and_writes_nothing(tmp_path):
@@ -160,7 +160,7 @@ def test_an_overlapping_acquire_is_refused_naming_the_holder_in_its_way_and_writ
     _two_disjoint(lease)
     before = sorted(p.name for p in (lease / "holders").iterdir())
     top_before = (lease / "holder.json").read_text()
-    r = _acquire(lease, "zbynekdrlik/obs", "3", "resolume-snv,imag")
+    r = _acquire(lease, "zbynekdrlik/obs", "3", "songs-snv,imag")
     assert r.stdout.splitlines() == ["RIG_LEASE_HELD_BY=" + _summary(SP, "2"), "rc=1"], r.stdout + r.stderr
     assert sorted(p.name for p in (lease / "holders").iterdir()) == before
     assert (lease / "holder.json").read_text() == top_before
@@ -168,7 +168,7 @@ def test_an_overlapping_acquire_is_refused_naming_the_holder_in_its_way_and_writ
 
 def test_a_whole_rig_acquire_against_scoped_holders_is_refused(tmp_path):
     lease = tmp_path / "lock"
-    _ok(_acquire(lease, SP, "2", "resolume-snv"))
+    _ok(_acquire(lease, SP, "2", "songs-snv"))
     r = _acquire(lease, CB, "9")
     assert r.stdout.splitlines() == ["RIG_LEASE_HELD_BY=" + _summary(SP, "2"), "rc=1"], r.stdout + r.stderr
     assert set(_members(lease)) == {"2"}
@@ -178,7 +178,7 @@ def test_a_whole_rig_holder_refuses_a_scoped_join(tmp_path):
     lease = tmp_path / "lock"
     _ok(_acquire(lease, CB, "9"))
     assert not (lease / "holders").exists(), "a whole-rig holder on a free rig keeps the single-holder format"
-    r = _acquire(lease, SP, "2", "resolume-snv")
+    r = _acquire(lease, SP, "2", "songs-snv")
     assert r.stdout.splitlines() == ["RIG_LEASE_HELD_BY=" + _summary(CB, "9"), "rc=1"], r.stdout + r.stderr
     assert not (lease / "holders").exists() and _top(lease)["run_id"] == "9"
 
@@ -188,11 +188,11 @@ def test_an_old_protocol_lockdir_refuses_a_scoped_join_even_on_disjoint_resource
     # camera-box's own copy takes the lease (plain mkdir, holder.json, heartbeat, no holders/)
     r = _acquire(lease, CB, "47904353395", lib=CAMERA_BOX_LIB)
     assert r.stdout.splitlines() == ["RIG_LEASE_ACQUIRED", "rc=0"], r.stdout + r.stderr
-    r = _acquire(lease, SP, "2", "resolume-snv")
+    r = _acquire(lease, SP, "2", "songs-snv")
     assert "rc=1" in r.stdout and f"RIG_LEASE_HELD_BY={CB}#47904353395 " in r.stdout, r.stdout + r.stderr
     # an old-protocol holder that DECLARED disjoint atoms still holds the whole lockdir
     (lease / "holder.json").write_text(json.dumps({**_top(lease), "resources": ["resolume-pp"]}))
-    r = _acquire(lease, SP, "2", "resolume-snv")
+    r = _acquire(lease, SP, "2", "songs-snv")
     assert "rc=1" in r.stdout, r.stdout + r.stderr
     assert not (lease / "holders").exists()
 
@@ -209,7 +209,7 @@ def test_a_stale_holder_is_dropped_by_the_next_join(tmp_path):
     assert not list((lease / "holders").glob(gone + ".*"))
     top = _top(lease)
     assert (top["repo"], top["run_id"]) == (SP, "2"), "the dead top holder gives its place to a live one"
-    assert top["resources"] == ["strih-snv", "resolume-snv"]
+    assert top["resources"] == ["strih-snv", "songs-snv"]
 
 
 def test_a_holder_whose_run_is_not_in_progress_is_dropped(tmp_path):
@@ -229,7 +229,7 @@ def test_the_same_run_takes_back_its_own_earlier_holder(tmp_path):
     lease = tmp_path / "lock"
     _two_disjoint(lease)
     first = _members(lease)["2"][0]
-    r = _acquire(lease, SP, "2", "resolume-snv")
+    r = _acquire(lease, SP, "2", "songs-snv")
     assert r.stdout.splitlines() == ["RIG_LEASE_RECLAIMED", "rc=0"], r.stdout + r.stderr
     assert "SAME RUN RECLAIM" in r.stderr
     assert set(_members(lease)) == {"1", "2"} and _members(lease)["2"][0] != first
@@ -247,7 +247,7 @@ def test_one_release_keeps_the_other_holder_and_a_valid_top(tmp_path):
     top = _top(lease)
     sp = _members(lease)["2"][1]
     assert top == sp, "the top is the live holder's own record (its atoms, its stale_secs)"
-    assert top["resources"] == ["resolume-snv"] and top["stale_secs"] == 180
+    assert top["resources"] == ["songs-snv"] and top["stale_secs"] == 180
 
 
 def test_the_last_release_removes_the_lockdir(tmp_path):
@@ -306,13 +306,13 @@ def test_a_rolling_beat_moves_the_holders_release_and_the_top_that_carries_it(tm
     lease = tmp_path / "lock"
     _bash(lease, 'rig_lease_acquire "$@"', "camera-box-av-soak", "s1", "", "av-soak", "2026-01-01T00:00:00Z",
           env={"RIG_LEASE_RESOURCES": "snv-video"})
-    _ok(_acquire(lease, SP, "2", "resolume-snv"))
+    _ok(_acquire(lease, SP, "2", "songs-snv"))
     r = _bash(lease, 'rig_lease_refresh_if_mine "$@"', "camera-box-av-soak", "s1")
     assert r.returncode == 0, r.stdout + r.stderr
     member, top = _members(lease)["s1"][1], _top(lease)
     assert member["expected_release_at"] != "2026-01-01T00:00:00Z"
     assert top["expected_release_at"] == member["expected_release_at"]
-    assert top["resources"] == ["snv-cams", "strih-snv", "stream-snv", "imag", "resolume-snv"], "the union stays"
+    assert top["resources"] == ["snv-cams", "strih-snv", "stream-snv", "imag", "songs-snv"], "the union stays"
 
 
 # --- camera-box's old copy, unchanged ------------------------------------------------------------------
@@ -321,7 +321,7 @@ def test_a_rolling_beat_moves_the_holders_release_and_the_top_that_carries_it(tm
 def test_camera_box_s_copy_waits_while_any_holder_beats_and_never_reclaims(tmp_path):
     lease = tmp_path / "lock"
     _ok(_acquire(lease, RS, "1", "strih-snv,stream-snv", stale=180))
-    _ok(_acquire(lease, SP, "2", "resolume-snv", stale=600))
+    _ok(_acquire(lease, SP, "2", "songs-snv", stale=600))
     assert _top(lease)["stale_secs"] == 600, "the top threshold is the largest live holder's"
     # restreamer (the top record) died 20 min ago; songplayer beat 5 min ago (its beat bumped the top's)
     _age(_member_beat(lease, "1"), 1200)
@@ -391,16 +391,16 @@ def test_the_view_holds_each_atom_by_its_own_holder_and_lists_the_holders(tmp_pa
     assert v["held"] is True and v["holder"]["run_id"] == "1" and v["stale"] is False
     held = {a: (e["held"], (e["holder"] or {}).get("run_id")) for a, e in v["resources"].items()}
     assert held["strih-snv"] == held["stream-snv"] == (True, "1")
-    assert held["resolume-snv"] == (True, "2")
+    assert held["songs-snv"] == (True, "2")
     assert held["snv-cams"] == held["imag"] == held["stream-pp"] == (False, None)
-    assert v["resources"]["resolume-snv"]["declared"] == ["resolume-snv"]
+    assert v["resources"]["songs-snv"]["declared"] == ["songs-snv"]
     assert [(h["repo"], h["run_id"], h["resources"], h["via"], h["stale"]) for h in v["holders"]] == [
-        (RS, "1", ["strih-snv", "stream-snv"], "scoped", False), (SP, "2", ["resolume-snv"], "scoped", False)]
+        (RS, "1", ["strih-snv", "stream-snv"], "scoped", False), (SP, "2", ["songs-snv"], "scoped", False)]
     assert not any("lease_id" in h for h in v["holders"]), "the write capability is never served"
     assert "lease_id" not in json.dumps(v)
     # restreamer's scoped read and songplayer's: each sees its own holder; a free atom reads free
-    mine = rls.lease_view(str(lease), now, 5400, scope="resolume-snv")
-    assert mine["held"] is True and mine["holder"]["repo"] == SP and mine["scope"] == ["resolume-snv"]
+    mine = rls.lease_view(str(lease), now, 5400, scope="songs-snv")
+    assert mine["held"] is True and mine["holder"]["repo"] == SP and mine["scope"] == ["songs-snv"]
     assert rls.lease_view(str(lease), now, 5400, scope="strih-snv,stream-snv")["holder"]["repo"] == RS
     free = rls.lease_view(str(lease), now, 5400, scope="snv-cams")
     assert free["held"] is False and free["holder"] is None
@@ -413,8 +413,8 @@ def test_a_dead_holder_shows_stale_and_a_live_one_answers_a_scope_both_cover(tmp
     now = datetime.now(timezone.utc)
     v = rls.lease_view(str(lease), now, 5400)
     assert v["stale"] is False, "the top heartbeat is fresh while songplayer beats"
-    assert v["resources"]["strih-snv"]["stale"] is True and v["resources"]["resolume-snv"]["stale"] is False
-    both = rls.lease_view(str(lease), now, 5400, scope="strih-snv,resolume-snv")
+    assert v["resources"]["strih-snv"]["stale"] is True and v["resources"]["songs-snv"]["stale"] is False
+    both = rls.lease_view(str(lease), now, 5400, scope="strih-snv,songs-snv")
     assert both["holder"]["repo"] == SP and both["stale"] is False, "a live holder answers first (fail-closed)"
 
 
@@ -441,9 +441,9 @@ def test_the_line_lets_a_waiter_through_only_when_it_overlaps_no_earlier_waiter(
     obs = rlw.acquire(lease, _body("zbynekdrlik/obs", "3", "snv-cams,strih-snv"), 5400)
     assert obs.status == 409 and obs.payload["holder"]["repo"] == RS and obs.payload["queue_position"] == 1
     # songplayer overlaps neither restreamer nor obs: it takes the lease at once, past obs
-    sp = rlw.acquire(lease, _body(SP, "2", "resolume-snv"), 5400)
+    sp = rlw.acquire(lease, _body(SP, "2", "songs-snv"), 5400)
     assert sp.status == 200, sp.payload
-    assert sp.payload["resources"] == ["resolume-snv"] and sp.payload["holder"]["repo"] == SP
+    assert sp.payload["resources"] == ["songs-snv"] and sp.payload["holder"]["repo"] == SP
     # tally's snv-cams is free of holders, but obs waits for it first: FIFO among overlapping ones
     tally = rlw.acquire(lease, _body("zbynekdrlik/tally", "4", "snv-cams"), 5400)
     assert tally.status == 409 and tally.payload["queued"]["repo"] == "zbynekdrlik/obs", tally.payload
@@ -497,14 +497,14 @@ def test_two_http_acquires_on_disjoint_repos_resources_both_get_200(tmp_path):
     token.chmod(0o600)
     with _Server(lease, token) as s:
         st1, rs = s.call("POST", "/rig-lease/acquire", _body(RS, "50284857408", "strih-snv,stream-snv", 4200))
-        st2, sp = s.call("POST", "/rig-lease/acquire", _body(SP, "50290000001", "resolume-snv", 1800))
+        st2, sp = s.call("POST", "/rig-lease/acquire", _body(SP, "50290000001", "songs-snv", 1800))
         assert (st1, st2) == (200, 200), (rs, sp)
         assert rs["lease_id"] != sp["lease_id"] and sp["holder"]["repo"] == SP
         st, overlap = s.call("POST", "/rig-lease/acquire", _body("zbynekdrlik/obs", "7", "stream-snv"))
         assert st == 409 and overlap["holder"]["repo"] == RS, overlap
         _, view = s.call("GET", "/rig-lease.json")
         assert [h["repo"] for h in view["holders"]] == [RS, SP]
-        assert view["resources"]["resolume-snv"]["holder"]["repo"] == SP
+        assert view["resources"]["songs-snv"]["holder"]["repo"] == SP
         # each holder beats, extends and releases its own part
         st, beat = s.call("POST", "/rig-lease/heartbeat", {"lease_id": sp["lease_id"]})
         assert st == 200 and beat["refreshed"] is True, beat
@@ -516,7 +516,7 @@ def test_two_http_acquires_on_disjoint_repos_resources_both_get_200(tmp_path):
         assert st == 200 and rel["released"] is True
         _, view = s.call("GET", "/rig-lease.json")
         assert view["held"] is True and [h["repo"] for h in view["holders"]] == [RS]
-        assert view["resources"]["resolume-snv"]["held"] is False
+        assert view["resources"]["songs-snv"]["held"] is False
         st, rel = s.call("POST", "/rig-lease/release", {"lease_id": rs["lease_id"]})
         assert st == 200 and rel["released"] is True
     assert not lease.exists()
@@ -628,7 +628,7 @@ def test_a_directory_or_fifo_in_place_of_a_holder_file_neither_leaks_nor_blocks(
 def test_the_top_threshold_counts_a_holder_without_its_own_as_the_joiners_default(tmp_path):
     lease = tmp_path / "lock"
     _ok(_acquire(lease, RS, "1", "strih-snv", stale=180))
-    _ok(_acquire(lease, SP, "2", "resolume-snv"))  # no stale_secs of its own: judged by the default 5400
+    _ok(_acquire(lease, SP, "2", "songs-snv"))  # no stale_secs of its own: judged by the default 5400
     assert _top(lease)["stale_secs"] == 5400, "camera-box's copy must never judge it by a shorter threshold"
 
 
@@ -640,7 +640,7 @@ def test_a_beat_gives_the_top_to_a_live_holder_once_the_kept_one_is_dead(tmp_pat
     r = _bash(lease, 'rig_lease_refresh_if_mine "$@"', SP, "2", "900")
     assert r.returncode == 0, r.stdout + r.stderr
     top = _top(lease)
-    assert top["run_id"] == "2" and top["resources"] == ["resolume-snv"], top
+    assert top["run_id"] == "2" and top["resources"] == ["songs-snv"], top
     assert set(_members(lease)) == {"1", "2"}, "a beat drops nothing: the next join or release does"
 
 
@@ -657,7 +657,7 @@ def test_the_top_names_a_written_holder_at_every_step_of_a_release_and_a_join(tm
     a release or a join must never leave that window, even for a microsecond."""
     lease = tmp_path / "lock"
     _ok(_acquire(lease, RS, "1", "strih-snv", stale=180))
-    _ok(_acquire(lease, SP, "2", "resolume-snv", stale=180))
+    _ok(_acquire(lease, SP, "2", "songs-snv", stale=180))
     seen = []
     real = rlho._drop
 
@@ -690,7 +690,7 @@ def test_a_joiner_s_file_exists_before_the_top_names_its_atoms(tmp_path, monkeyp
         real(dfd, name, data)
 
     monkeypatch.setattr(rlho, "write_json_at", spy)
-    record = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", atoms=["resolume-snv"])
+    record = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", atoms=["songs-snv"])
     assert rlho.join(str(lease), record, 5400, status=lambda *_: "in_progress")[1] == 0
     assert seen == [True], "the view would read the joiner's atoms free between the top and its file"
 
@@ -716,7 +716,7 @@ def test_a_refusal_by_an_old_protocol_top_on_other_atoms_still_names_it(tmp_path
         "acquired_at": "2026-12-18T12:00:00Z", "expected_release_at": "2099-01-01T00:00:00Z",
         "resources": ["strih-snv"]}))
     (lease / "heartbeat").touch()
-    reply = rlw.acquire(str(lease), _body(SP, "2", "resolume-snv"), 5400)
+    reply = rlw.acquire(str(lease), _body(SP, "2", "songs-snv"), 5400)
     assert reply.status == 409, reply.payload
     assert reply.payload["holder"]["repo"] == CB and reply.payload["heartbeat_age_s"] is not None, reply.payload
 
@@ -744,12 +744,12 @@ def test_a_join_never_takes_a_lockdir_camera_box_is_writing_right_now(tmp_path):
     (lease / "holder.json").write_text(json.dumps({
         "repo": CB, "run_id": "47904353395", "run_url": "https://x", "job": "full-path",
         "acquired_at": "2026-12-18T12:00:00Z", "expected_release_at": "2099-01-01T00:00:00Z"}))
-    r = _acquire(lease, SP, "2", "resolume-snv")
+    r = _acquire(lease, SP, "2", "songs-snv")
     assert r.stdout.splitlines()[-1] == "rc=1" and f"RIG_LEASE_HELD_BY={CB}#47904353395 " in r.stdout, r.stdout
     r = _acquire(lease, RS, "1")  # a whole-rig acquire of this lib: the same rule
     assert r.stdout.splitlines()[-1] == "rc=1", r.stdout + r.stderr
     _age(lease / "holder.json", 60)  # past the grace with still no beat: a crashed acquire, reclaimable
-    _ok(_acquire(lease, SP, "2", "resolume-snv"))
+    _ok(_acquire(lease, SP, "2", "songs-snv"))
 
 
 def test_a_join_beats_the_top_before_it_writes_it(tmp_path, monkeypatch):
@@ -765,7 +765,7 @@ def test_a_join_beats_the_top_before_it_writes_it(tmp_path, monkeypatch):
         real(dfd, name, data)
 
     monkeypatch.setattr(rlho, "write_json_at", spy)
-    record = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", atoms=["resolume-snv"])
+    record = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", atoms=["songs-snv"])
     assert rlho.join(str(lease), record, 5400, status=lambda *_: "in_progress")[1] == 0
     assert seen == [True], "camera-box's copy could read the new top with a stale beat"
 
@@ -774,7 +774,7 @@ def test_the_beat_extend_and_lookup_judge_the_top_under_the_holders_flock(tmp_pa
     import rig_lease_refresh as rlh
     import rig_lease_sidecar as rsc
     lease = tmp_path / "lock"
-    for repo, run, atoms in ((RS, "1", ["strih-snv"]), (SP, "2", ["resolume-snv"])):
+    for repo, run, atoms in ((RS, "1", ["strih-snv"]), (SP, "2", ["songs-snv"])):
         rec = rlho.new_record(repo, run, "https://x", "job", "2026-01-01T00:00:00Z", stale_secs="180", atoms=atoms)
         assert rlho.join(str(lease), rec, 5400, status=lambda *_: "in_progress")[1] == 0
     _age(_member_beat(lease, "1"), 600)  # a dead kept top: the beat hands it on
@@ -845,7 +845,7 @@ def test_a_failed_drop_after_the_join_never_turns_the_hold_into_an_error(tmp_pat
 def test_an_extend_under_a_stale_top_writes_only_the_holder_and_a_later_beat_carries_it(tmp_path):
     import rig_lease_refresh as rlh
     lease = tmp_path / "lock"
-    _ok(_acquire(lease, SP, "2", "resolume-snv", stale=180))
+    _ok(_acquire(lease, SP, "2", "songs-snv", stale=180))
     lease_id = _members(lease)["2"][0]
     for p in (lease / "heartbeat", _member_beat(lease, "2")):
         _age(p, 600)  # silent past the top threshold: camera-box's copy may be reclaiming
@@ -904,7 +904,7 @@ def test_the_beat_of_a_run_beats_its_newest_holder(tmp_path, monkeypatch):
     import rig_lease_refresh as rlh
     lease = tmp_path / "lock"
     first = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", stale_secs="180",
-                            atoms=["resolume-snv"])
+                            atoms=["songs-snv"])
     assert rlho.join(str(lease), first, 5400, status=lambda *_: "in_progress")[1] == 0
     _age(lease / "holders" / (first["lease_id"] + ".heartbeat"), 600)
 
@@ -913,7 +913,7 @@ def test_the_beat_of_a_run_beats_its_newest_holder(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rlho, "_drop", refuse)
     again = rlho.new_record(SP, "2", "https://x/2", "job", "2099-01-01T00:00:00Z", stale_secs="180",
-                            atoms=["resolume-snv"])
+                            atoms=["songs-snv"])
     assert rlho.join(str(lease), again, 5400, status=lambda *_: "in_progress")[1] == 0
     _age(lease / "holders" / (again["lease_id"] + ".heartbeat"), 100)
     assert rlh.refresh(str(lease), SP, "2", 900, 6900)[0] == rlh.RC_REFRESHED

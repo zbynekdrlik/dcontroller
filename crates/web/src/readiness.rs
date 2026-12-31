@@ -108,11 +108,16 @@ pub fn due(r: &Readiness, g: &Graph) -> Vec<Said> {
 }
 
 /// A service's reason without what says nothing to an operator: that its
-/// health is bad (it is red), and the measure in brackets behind it.
+/// health is bad (it is red), and the measure in brackets behind it: one
+/// with a number (`luma p99 0`, `os error 113`). Other brackets are words.
 pub fn plain(why: &str) -> &str {
     let w = why.strip_prefix("health bad: ").unwrap_or(why);
-    match w.rfind(" (") {
-        Some(i) if w.ends_with(')') && i > 0 => &w[..i],
+    let measure = |m: &str| {
+        m.split(' ')
+            .any(|t| t.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    match w.strip_suffix(')').and_then(|x| x.rsplit_once(" (")) {
+        Some((said, m)) if !said.is_empty() && measure(m) => said,
         _ => w,
     }
 }
@@ -122,7 +127,10 @@ pub fn plain(why: &str) -> &str {
 /// its hover: they say nothing to an operator, #345). A `health`'s word says
 /// no more than the state does.
 fn why(i: &ReadyItem) -> Cow<'_, str> {
-    if !i.why.is_empty() && !i.why.starts_with('/') {
+    // The judge's own words of a field: `<pointer> is <value>, wanted <want>`.
+    let field = i.why.starts_with('/')
+        && (i.why.contains(", wanted ") || i.why.ends_with(" is not in its status"));
+    if !i.why.is_empty() && !field {
         return Cow::Borrowed(&i.why);
     }
     let health = |p: &String| p.ends_with("/health");

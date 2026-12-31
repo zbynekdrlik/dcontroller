@@ -79,7 +79,7 @@ def run(world, token, *, venue="snv", youtube=True, wait_s=7200, url=None, event
                    sleep=world.sleep, say=world.said.append)
 
 
-def hold(server, repo="zbynekdrlik/songplayer", resource="resolume-snv", stale=False):
+def hold(server, repo="zbynekdrlik/songplayer", resource="songs-snv", stale=False):
     """What the server answers while REPO holds one resource of the venue; `.free()` ends it."""
     class Hold:
         real = server.routes._leases
@@ -140,7 +140,7 @@ def test_a_held_rig_is_waited_for_and_its_holder_is_named_once(tmp_path, token):
         assert run(w, token)[0] == 0
     assert started == [0, 0], "nothing is started while somebody holds a part of the venue"
     named = [line for line in w.said if "songplayer" in line]
-    assert len(named) == 1 and "resolume-snv" in named[0] and "2026-12-28T08:30:27Z" in named[0]
+    assert len(named) == 1 and "songs-snv" in named[0] and "2026-12-28T08:30:27Z" in named[0]
 
 
 def test_a_rig_that_stays_held_ends_with_2_when_the_wait_is_over(tmp_path, token):

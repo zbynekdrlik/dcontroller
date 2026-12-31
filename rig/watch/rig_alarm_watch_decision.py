@@ -51,7 +51,10 @@ GONE_S = 300      # an open alarm the box no longer lists (its history was lost)
 KEEP_S = 7 * 86400
 MOST_LINES = 12
 WORDS = 300
-PAGE_GAP_S = 600  # airuleset lets one page of a check out in ten minutes
+PAGE_GAP_S = 600  # airuleset lets one page of a name out in ten minutes
+OVER_S = 1800     # nothing of a trouble open this long: the next one is a new one
+LINES = 1         # how grave lost lines are
+MORE = 3          # so many lines are the fewest that can be worse than fewer
 AWAY_S = 600      # a box silent this long was off; started again it says "a production runs" of an alarm it left open,
 BACK_S = 180      # until restreamer told it better, and 60 s more
 BACK_MOST_S = 900  # restreamer may be what is dead in a production
@@ -62,24 +65,23 @@ METER = {"mdns": "dstack#286", "mdns-browser": "dstack#319", "network-floor": "d
 
 
 @dataclass(frozen=True)
-class Page:
-    kind: str     # its name in RIG_ALARM_WATCH_PAGES and in the page's key
+class Cause:
+    kind: str     # its name in RIG_ALARM_WATCH_PAGES
+    grave: int    # what is graver than the last page is a page of its own
     keys: str     # the alarms' keys, a full match
     words: str    # the owner's words (Slovak); {who}: what it is about (`_who`)
-    again: bool = False  # it comes again while it lasts
 
 
-# The alarms that stop a production: the only ones that may reach the owner's phone, each only when it is switched on
-# and while a production runs. A lost clock comes again and again (the owner's rule of 13.9.2026), lost pictures and
-# sound too (as camera-box's pager told the owner of them, camera-box#1642).
-PAGES = (
-    Page("stream-box", r"silent:stream-.*", "streamovací počítač neodpovedá, nebeží na ňom OBS alebo doň nejde žiadny obraz"),
-    Page("strih-box", r"silent:strih-.*", "strih neodpovedá, nebeží na ňom program, ktorý strihá, alebo doň nejde žiadny obraz"),
-    Page("production", r"production:.*", "streamovanie má poruchu alebo o sebe nedáva vedieť"),
-    Page("clocks", r"clocks|clock(-service)?:.*", "stratené spoločné hodiny ({who}), hrozí výpadok zvuku a obrazu", True),
-    Page("lost", r"lost:.*", "stráca sa obraz alebo zvuk ({who})", True),
-    Page("network", r"network", "naraz prestala odpovedať väčšina zariadení, pravdepodobne sieť"),
+# What may reach the owner's phone: picture or sound lost in an event of the plan (the owner's rule of 31.12.2026, #466),
+# each cause only when it is switched on. The gravest first.
+CAUSES = (
+    Cause("network", 3, r"network", "naraz prestala odpovedať väčšina zariadení, pravdepodobne sieť"),
+    Cause("strih-box", 2, r"silent:strih-.*", "strih neodpovedá, nebeží na ňom program, ktorý strihá, alebo doň nejde žiadny obraz"),
+    Cause("stream-box", 2, r"silent:stream-.*", "streamovací počítač neodpovedá, nebeží na ňom OBS alebo doň nejde žiadny obraz"),
+    Cause("production", 2, r"production:.*", "streamovanie má poruchu alebo o sebe nedáva vedieť"),
+    Cause("lost", LINES, r"lost:.*", "stráca sa obraz alebo zvuk ({who})"),
 )
+CLOCKS = r"clocks|clock(-service)?:.*"  # no page of their own: named beside what is lost
 
 
 @dataclass
@@ -94,7 +96,6 @@ class Record:
     reason: str = ""
     to: str | None = None    # who took the start
     done: bool = False       # the end was taken, too
-    paged_at: int | None = None  # the owner's phone had it last
     gone: int | None = None  # since when the box does not list it
     trial: bool = False      # it began in our trial or somebody's test that still runs
 
@@ -121,6 +122,9 @@ class Venue:
     # The holds whose alarms are kept back: {"run": whose, "ours": a trial of ours, "start": what began before it is not its,
     # "seen": the last look that saw it}
     quiet: list = field(default_factory=list)
+    # The trouble the owner's phone was told of: {"at": the last page, "seen": the last look with something of it open,
+    # "grave", "lines": the most it was told}
+    paged: dict = field(default_factory=dict)
 
 
 def new_venue(now: int, cursor: dict | None) -> Venue:
@@ -150,10 +154,11 @@ def restore(raw) -> Venue:
     fine = (_is(v.since, int) and _is(v.production, str, None) and _is(v.blind, bool) and _is(v.wrong, dict)
             and _is(v.serving, bool) and all(_is(t, int, None) for t in (v.service, v.away, v.back, v.read))
             and (v.plan == {} or (_is(v.plan["at"], int) and _is(v.plan["runs"], bool) and _is(v.plan["next"], int, None)))
+            and (v.paged == {} or all(_is(v.paged[k], int) for k in ("at", "seen", "grave", "lines")))
             and all(_is(w["run"], str) and _is(w["ours"], bool) and _is(w["start"], int) and _is(w["seen"], int) for w in v.quiet)
             and _is(v.well, dict) and all(_is(t, int) for t in [*v.wrong.values(), *v.well.values()])
             and all(all(_is(x, str) for x in (r.source, r.key, r.words, r.last, r.project, r.reason))
-                    and all(_is(x, int, None) for x in (r.start, r.end, r.gone, r.paged_at))
+                    and all(_is(x, int, None) for x in (r.start, r.end, r.gone))
                     and _is(r.to, str, None) and _is(r.done, bool)
                     and _is(r.trial, bool) for r in v.records))
     if not fine:
@@ -455,13 +460,13 @@ def _at(unix: int | None) -> str:
 
 # --- the owner's phone -------------------------------------------------------------------------------------
 
-def pages_on(words: str) -> list:
-    """The PAGES named in WORDS, split at spaces; ValueError for a name there is none of."""
+def causes_on(words: str) -> list:
+    """The CAUSES named in WORDS, split at spaces; ValueError for a name there is none of."""
     names = words.split()
-    unknown = [n for n in names if n not in [p.kind for p in PAGES]]
+    unknown = [n for n in names if n not in [c.kind for c in CAUSES]]
     if unknown:
-        raise ValueError(f"no such page: {', '.join(unknown)} (there are {', '.join(p.kind for p in PAGES)})")
-    return [p for p in PAGES if p.kind in names]
+        raise ValueError(f"no such page: {', '.join(unknown)} (there are {', '.join(c.kind for c in CAUSES)})")
+    return [c for c in CAUSES if c.kind in names]
 
 
 def _believed(v: Venue, now: int) -> bool:
@@ -470,17 +475,47 @@ def _believed(v: Venue, now: int) -> bool:
             or (v.read is not None and now - max(v.read, v.back) >= BACK_S))
 
 
-def pages_due(v: Venue, on: list, now: int) -> list:
-    """[(page, the open alarms it is about, oldest first)]: what the owner's phone is to be told of V now. One page is
-    about all of its kind, and none is tried within PAGE_GAP_S of the last."""
-    out = []
-    for page in on if v.production == "on" and _believed(v, now) else []:
-        mine = [r for r in v.records if r.source == "box" and re.fullmatch(page.keys, r.key)]
-        last = max((r.paged_at for r in mine if r.paged_at is not None), default=None)
-        lasting = sorted((r for r in mine if r.end is None and not r.trial), key=lambda r: (r.start, r.key))
-        if (last is None or now - last >= PAGE_GAP_S) and any(page.again or r.paged_at is None for r in lasting):
-            out.append((page, lasting))
-    return out
+def _in_event(v: Venue, now: int) -> bool:
+    """An event of the plan runs, or its production still does; also while nobody knows the plan."""
+    return v.serving or not _plan_known(v, now)
+
+
+def _open(v: Venue, keys: str) -> list:
+    """The box's open alarms with such a KEYS, the oldest first."""
+    return sorted((r for r in v.records if r.source == "box" and r.end is None and not r.trial and re.fullmatch(keys, r.key)),
+                  key=lambda r: (r.start, r.key))
+
+
+def page_due(v: Venue, on: list, now: int) -> list:
+    """[(cause, its open alarms)] of ON, the gravest first: what the owner's phone is to be told of V now, [] for nothing.
+    A trouble is one page from its start until nothing of it was open for OVER_S, its event ended or its box was off; one
+    more goes only when it is worse than what was told."""
+    if not _in_event(v, now):
+        v.paged = {}
+        return []
+    if v.production != "on" or not _believed(v, now):
+        return []
+    if v.paged and (now - v.paged["seen"] >= OVER_S or (v.back is not None and v.back > v.paged["seen"])):
+        v.paged = {}
+    found = [(c, rs) for c in on if (rs := _open(v, c.keys))]
+    if not (found and v.paged):
+        return found
+    v.paged["seen"] = now
+    grave, lines = _size(found)
+    # What a silent computer or the network loses belongs to it: more lines are worse only while lines are all there is.
+    worse = grave > v.paged["grave"] or (v.paged["grave"] == LINES and lines > max(MORE - 1, 2 * v.paged["lines"]))
+    return found if worse and now - v.paged["at"] >= PAGE_GAP_S else []
+
+
+def paged(v: Venue, found: list, now: int) -> None:
+    """The owner's phone was told of FOUND (`page_due`)."""
+    grave, lines = _size(found)
+    v.paged = {"at": now, "seen": now, "grave": max(grave, v.paged.get("grave", 0)),
+               "lines": max(lines, v.paged.get("lines", 0))}
+
+
+def _size(found: list) -> tuple:
+    return max(c.grave for c, _ in found), sum(len(rs) for c, rs in found if c.kind == "lost")
 
 
 def _who(r: Record) -> str:
@@ -491,7 +526,11 @@ def _who(r: Record) -> str:
     return r.last.partition(" clock: " if r.key.startswith("clock") else ": ")[0]
 
 
-def page_text(name: str, lasting: list, page: Page, url: str) -> str:
-    who = ", ".join(map(_who, lasting))
-    has = ", ".join(sorted({r.to or r.project for r in lasting}))
-    return f"Rig {name.upper()}, od {_at(lasting[0].start)}: {page.words.format(who=who)}. Hlásenie má {has}. {url}"
+def page_text(name: str, v: Venue, found: list, url: str) -> str:
+    alarms = [r for _, rs in found for r in rs]
+    what = [c.words.format(who=", ".join(map(_who, rs))) for c, rs in found]
+    clocks = _open(v, CLOCKS)
+    if clocks:
+        what.append(f"bez spoločných hodín: {', '.join(map(_who, clocks))}")
+    has = ", ".join(sorted({r.to or r.project for r in alarms}))
+    return f"Rig {name.upper()}, od {_at(min(r.start for r in alarms))}: {'; '.join(what)}. Hlásenie má {has}. {url}"

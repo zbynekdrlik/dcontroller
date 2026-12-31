@@ -135,6 +135,16 @@ fn a_services_reason_is_said_without_what_is_no_words() {
         ("(x)", "(x)"),
         ("health bad: (x)", "(x)"),
         ("2 of 3 (all) sources off", "2 of 3 (all) sources off"),
+        (
+            "no answer: No route to host (os error 113)",
+            "no answer: No route to host",
+        ),
+        // A part's own words are said whole (#454): only a measure goes.
+        (
+            "kamera nemá zapojený kábel (USB-C)",
+            "kamera nemá zapojený kábel (USB-C)",
+        ),
+        ("no lock (mode ACQ)", "no lock (mode ACQ)"),
         ("", ""),
     ] {
         assert_eq!(plain(why), words);
@@ -1064,8 +1074,13 @@ fn a_state_s_word_is_said_and_its_place_stands_in_the_hover() {
     let own = "disk (/srv/rec) is full (98 %)";
     let need = Need::of(&with(own, "/disks/rec/state", "full"));
     assert_eq!(need.says, format!("cam3 shading control: {own}"));
+    // Own words that begin with a path are no place in the status.
+    let own = "/srv/rec is full";
+    let need = Need::of(&with(own, "/disks/rec/state", "full"));
+    assert_eq!(need.says, format!("cam3 shading control: {own}"));
     // A health's word says no more than the state does.
-    let need = Need::of(&with("/tv/3/health is \"bad\"", "/tv/3/health", "bad"));
+    let bad = "/tv/3/health is \"bad\", wanted \"ok\"";
+    let need = Need::of(&with(bad, "/tv/3/health", "bad"));
     assert_eq!(need.says, "cam3 shading control: not working");
 }
 
