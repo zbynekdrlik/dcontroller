@@ -122,7 +122,10 @@ pub fn plain(why: &str) -> &str {
 /// its hover: they say nothing to an operator, #345). A `health`'s word says
 /// no more than the state does.
 fn why(i: &ReadyItem) -> Cow<'_, str> {
-    if !i.why.is_empty() && !i.why.starts_with('/') {
+    // The judge's own words of a field: `<pointer> is <value>, wanted <want>`.
+    let field = i.why.starts_with('/')
+        && (i.why.contains(", wanted ") || i.why.ends_with(" is not in its status"));
+    if !i.why.is_empty() && !field {
         return Cow::Borrowed(&i.why);
     }
     let health = |p: &String| p.ends_with("/health");
