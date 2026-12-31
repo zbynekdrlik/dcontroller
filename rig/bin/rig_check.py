@@ -25,6 +25,7 @@ SHADING_PORT = 8770     # the strih's shading panel: its status (contract v2) sa
 NO_RELAY = "relay-unreachable"
 RATE_OFF = 0.01         # how far a rate may be from the declared one: 59.94 is 60, 50 is not
 ON_PURPOSE = "off on purpose (TEST)"
+NO_PICTURE = "gets no test picture (TEST)"
 NO_SENDER = "its declared sender: not read"
 LINK_RATE_MIN = 0.9     # of a JPEG XS link's 30 pictures: it delivers (what it lost is the rig test's to grade)
 STRIH = "the strih's OBS"
@@ -135,15 +136,18 @@ def versions(snap: dict, cameras: list, pins: dict, pins_are: str) -> tuple:
     return _said(faults, [pins_are])
 
 
-def cameras(first: dict, last: dict, cams: list, want: tuple) -> tuple:
+def cameras(first: dict, last: dict, cams: list, want: tuple, filmed: list | None = None) -> tuple:
     """Each camera's input over the two reads: the format declared (WANT: width, height, pictures a second), pictures
-    counting, not black."""
+    counting, not black. Of one that is not among FILMED (None = all are) only that its computer answers."""
     faults, facts = [], []
     width, height, fps = want
     for cam in cams:
         a, b = first["cams"].get(cam), last["cams"].get(cam)
         if b is None:
             faults.append(f"{cam}: not read")
+            continue
+        if filmed is not None and cam not in filmed:
+            facts.append(f"{cam}: {NO_PICTURE}")
             continue
         bad = []
         size = b["capture_format"] if isinstance(b["capture_format"], dict) else {}

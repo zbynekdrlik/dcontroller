@@ -410,11 +410,12 @@ def box_facts(scripts: Path, venue: str) -> dict:
                 jxs_sender_bind=strih.get("STRIH_JXS_CAMERA_SENDER_BIND", "").strip(), dev_scene=dev_scene)
 
 
-def read_readiness(ports: Ports, url: str, address: str | None = None, test_camera: str | None = None) -> tuple:
+def read_readiness(ports: Ports, url: str, address: str | None = None, test_camera: str | None = None, far: tuple = ()) -> tuple:
     """One read: ("items", [(name, state, why)], [camera of a `screen` item]) | ("unreachable", reason, []) | ("bad",
     reason, []). TEST_CAMERA: the camera
     whose shading relay is off on purpose (the rig stands in TEST): that is its state while the relay does not answer; one
-    that answers without a camera is a fault as ever."""
+    that answers without a camera is a fault as ever. FAR: the cameras its test picture does not reach, on purpose without
+    their picture; one whose computer does not answer (`off`) is a fault."""
     try:
         data = ports.http_json(url, READ_TIMEOUT_S, address)
     except (OSError, http.client.HTTPException) as exc:  # before ValueError: a certificate error is both
@@ -434,6 +435,8 @@ def read_readiness(ports: Ports, url: str, address: str | None = None, test_came
         # `value`: the state's word, since 1.26.3; a server before it has the word in its why alone
         no_relay = it.get("value") == rig_check.NO_RELAY or f'"{rig_check.NO_RELAY}"' in why
         if test_camera and state != "ok" and no_relay and read.get("pointer") == f"/cameras/{test_camera}/control":
+            state, why = rig_check.ON_PURPOSE, ""
+        if test_camera and state == "idle" and name in far:
             state, why = rig_check.ON_PURPOSE, ""
         parsed.append((name, state, why))
         if read.get("kind") == "screen" and isinstance(read.get("target"), str):
@@ -473,7 +476,7 @@ def _changed(answers: list, reads: int) -> str:
 
 
 def readiness(ports: Ports, url: str, abort: threading.Event | None = None, address: str | None = None,
-              test_camera: str | None = None) -> Step:
+              test_camera: str | None = None, far: tuple = ()) -> Step:
     """Read until two reads agree (all ok at once, else after READ_SETTLE_S), at most READ_BUDGET_S."""
     box = f"the venue's dcontroller ({url} at {address})" if address else f"the venue's dcontroller ({url})"
     t0, prev, reads, agreed = ports.monotonic(), None, 0, False
@@ -481,7 +484,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
     answers = []  # {name: state} of each read that had an answer
     screens = []  # every camera one of the reads named with a monitor
     while True:
-        cur = read_readiness(ports, url, address, test_camera)
+        cur = read_readiness(ports, url, address, test_camera, far)
         reads += 1
         if cur[0] == "items":
             seen += [n for n, s, _ in cur[1] if s not in FINE and n not in seen]
@@ -861,6 +864,14 @@ class RigTest:
         """What the mode read says against the run."""
         return [f"{x} and the rig stands in TEST" for x in self._stream_pc_busy()] if self.test_camera else []
 
+    def _far(self) -> tuple:
+        """The cameras without a picture in TEST: the painter's does not reach them (the venue's `no_test_picture`)."""
+        return tuple(self.facts["no_test_picture"]) if self.test_camera else ()
+
+    def _filmed(self) -> list:
+        """The cameras with a picture to judge: all in an event, in TEST those the test picture reaches."""
+        return [c for c in self.boxes["cameras"] if c not in self._far()]
+
     def _cameras_not_ready(self) -> list:
         return [c for c in self.boxes["cameras"] if c in self.unready]
 
@@ -1234,7 +1245,7 @@ class RigTest:
 
     def _ready(self) -> Step:
         """The step `readiness`: an item not ready fails the test, which goes on."""
-        ready = self._judged_ready(readiness(self.ports, self.url, self.abort, self.address, self.test_camera))
+        ready = self._judged_ready(readiness(self.ports, self.url, self.abort, self.address, self.test_camera, self._far()))
         self.screens = ready.screens
         if ready.unready:
             self.unready = ready.unready
@@ -1411,7 +1422,7 @@ class RigCheck(RigTest):
         cams = self.boxes["cameras"]
         first, last, obs = self._two_reads()
         yield "versions", lambda: rig_check.versions(last, cams, *rig_links_check.pins())
-        yield "cameras", lambda: rig_check.cameras(first, last, cams, self.facts["camera_input"])
+        yield "cameras", lambda: rig_check.cameras(first, last, cams, self.facts["camera_input"], self._filmed())
         yield "strih inputs", lambda: self._strih_inputs(first, last, obs["strih"])
         yield "OBS", lambda: rig_check.outputs(obs, *self._event_live(), test=self.test_camera is not None)
         yield "intercom", lambda: rig_check.intercom(last, self.declared["intercom"], self.test_camera)
@@ -1420,7 +1431,7 @@ class RigCheck(RigTest):
     def steps(self) -> None:
         self.need(self.prepare(), error=True)
         done = [s for s in [self.mode()] if s]
-        done.append(self.add(readiness(self.ports, self.url, address=self.address, test_camera=self.test_camera)))
+        done.append(self.add(readiness(self.ports, self.url, address=self.address, test_camera=self.test_camera, far=self._far())))
         for name, judge in self._judged():
             try:
                 ok, lines = judge()

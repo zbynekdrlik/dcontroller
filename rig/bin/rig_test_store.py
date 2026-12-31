@@ -95,9 +95,10 @@ def new_id(venue: str, now: datetime) -> str:
 
 
 def load_venues(path: Path = VENUES) -> dict[str, dict]:
-    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input, test_camera, release}}; every
-    key a non-empty string, `release` what the release test needs of the venue (`_release_facts`), None where there is none,
-    `test_camera` (`cam2`) None at a venue without one, `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
+    """{venue: {lease, readiness_url, readiness_address, cam_login, stream_login, camera_input, test_camera, no_test_picture,
+    release}}; every key a non-empty string, `release` what the release test needs of the venue (`_release_facts`), None where
+    there is none, `test_camera` (`cam2`) None at a venue without one, `no_test_picture` the cameras its picture does not
+    reach (none named: []), `camera_input` (`1920x1080@60`) read as (width, height, pictures a second),
     `readiness_address` None when not named (the URL is then dialled by its own host) and only with an https URL
     (the certificate proves one of our boxes answers there; every venue's box has the same name, so WHICH venue
     answers is this file's word alone)."""
@@ -125,6 +126,13 @@ def load_venues(path: Path = VENUES) -> dict[str, dict]:
         venues[name]["test_camera"] = test_camera = entry.get("test_camera")
         if test_camera is not None and not (isinstance(test_camera, str) and CAMERA.fullmatch(test_camera)):
             raise StoreError(f"{path}: [{name}] test_camera must be like cam2")
+        venues[name]["no_test_picture"] = far = entry.get("no_test_picture", [])
+        if not isinstance(far, list) or not all(isinstance(c, str) and CAMERA.fullmatch(c) for c in far):
+            raise StoreError(f"{path}: [{name}] no_test_picture must name cameras like cam3")
+        if far and test_camera is None:
+            raise StoreError(f"{path}: [{name}] no_test_picture without a test_camera")
+        if test_camera in far:
+            raise StoreError(f"{path}: [{name}] no_test_picture names the test_camera")
         venues[name]["release"] = _release_facts(entry.get("release"), f"{path}: [{name}.release]")
         if venues[name]["release"] and test_camera is None:
             raise StoreError(f"{path}: [{name}] a venue without a test_camera has no release test")

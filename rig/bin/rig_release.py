@@ -154,7 +154,7 @@ class RigRelease(rt.RigTest):
         return rt.Step("prepare", step.ok and not wrong, step.lines + wrong)
 
     def _no_room(self, sizes: list) -> str | None:
-        return decode.no_room(sizes, recorded_s(len(self.boxes["cameras"])), self.ports.free_bytes(str(self.dir)))
+        return decode.no_room(sizes, recorded_s(len(self._filmed())), self.ports.free_bytes(str(self.dir)))
 
     def _mode_faults(self) -> list:
         if self.test_camera is None:
@@ -225,7 +225,7 @@ class RigRelease(rt.RigTest):
         self.sets = live_lock.Sets(self.ports, self.url, self.address, names, rt.REPO,
                                    f"release test {self.id}: its tones go through this set", f"dcontroller rig-test {self.id}",
                                    self.dir / live_lock.KEPT)
-        minutes = math.ceil(hold_s(len(self.boxes["cameras"]), self.youtube) / 60)
+        minutes = math.ceil(hold_s(len(self._filmed()), self.youtube) / 60)
         try:
             with rt._shielded():  # a stop waits for the answer: without its lease nobody could give them back
                 until = self.sets.take(minutes)
@@ -299,10 +299,10 @@ class RigRelease(rt.RigTest):
             for what in cuts.WORDS:
                 strih.light(what)
             strih.clear()
-            strih.cut(self.boxes["cameras"][0])
+            strih.cut(self._filmed()[0])
         self._wait(cuts.SETTLE_S, "set-up")
         self.add(rt.Step("set-up", True, scene + [
-            f"{self.obs_name}: {said}", f"{STRIH}: {' and '.join(cuts.WORDS.values())} on, '{self.boxes['cameras'][0]}' on program",
+            f"{self.obs_name}: {said}", f"{STRIH}: {' and '.join(cuts.WORDS.values())} on, '{self._filmed()[0]}' on program",
             f"found: program '{was['program']}', preview '{was['preview']}'" + "".join(
                 f", {word} {'on' if was[what] else 'off'}" for what, word in cuts.WORDS.items()) + (
                 f", over the program: {cuts.graphic(*was['over'])}, off for the test" if was["over"] else "")]))
@@ -433,7 +433,7 @@ class RigRelease(rt.RigTest):
         return dict(of, E2E_LOAD_PHONES=str(max(PHONES, int(of["E2E_LOAD_PHONES"]))))
 
     def _tones_s(self) -> int:
-        return recorded_s(len(self.boxes["cameras"])) + rt.LOAD_EXTRA_S
+        return recorded_s(len(self._filmed())) + rt.LOAD_EXTRA_S
 
     def _load_s(self) -> int:
         return self._tones_s() + (ON_AIR_S if self.youtube else 0)
@@ -456,7 +456,7 @@ class RigRelease(rt.RigTest):
         with self._step("cuts", STRIH):
             self.counts["before"] = self._counts()
         self._record()
-        for cam in cuts.plan(self.boxes["cameras"]):
+        for cam in cuts.plan(self._filmed()):
             with self._step("cuts", STRIH):
                 self.strih.cut(cam)
             self.made.append((cam, self.ports.time_ns()))
@@ -642,7 +642,7 @@ class RigRelease(rt.RigTest):
     def _judged(self) -> None:
         """Every judgement is made, so one report names every fault."""
         release = self.facts["release"]
-        self._go_on(rt.Step("vswitcher", *judge.counters(self.counts["before"], self.counts["after"], self.boxes["cameras"])))
+        self._go_on(rt.Step("vswitcher", *judge.counters(self.counts["before"], self.counts["after"], self._filmed())))
         self._go_on(rt.Step("Dante loss", *judge.dante(self.losses, release["loss_devices"], *self.window)))
         lines = []
         try:
@@ -763,9 +763,9 @@ class RigRelease(rt.RigTest):
     # -- the run ---------------------------------------------------------------------------------------------
     def _judged_ready(self, ready: rt.Step) -> rt.Step:
         """This test runs between events, when the stage TVs, the test camera's control and more are off: what is not
-        ready is said and fails nothing, what the picture and the sound go through is measured. A camera that is not
-        ready and reads that did not agree stay faults."""
-        if not ready.unready or rt.DISAGREED in ready.unready or set(self.boxes["cameras"]) & set(ready.unready):
+        ready is said and fails nothing, what the picture and the sound go through is measured. A camera it records that is
+        not ready and reads that did not agree stay faults."""
+        if not ready.unready or rt.DISAGREED in ready.unready or set(self._filmed()) & set(ready.unready):
             return ready
         said = len(ready.unready)  # these lines come first
         return rt.Step("readiness", True, [rt.NOT_JUDGED + x for x in ready.lines[:said]] + ready.lines[said:],
@@ -780,14 +780,14 @@ class RigRelease(rt.RigTest):
         mode = self.mode()
         if not mode.ok:
             raise rt.Failed(mode, error=self.test_camera is None)
-        cams = self.boxes["cameras"]
+        cams = self._filmed()
         self._take_lease(rt.Lease(self.ports, self.id, self.venue, self.facts["lease"], hold_s(len(cams), self.youtube),
                                   f"dcontroller release test of {self.venue}: {recorded_s(len(cams)) // 60} min recorded"
                                   f"{', to YouTube too' if self.youtube else ''} (#259)",
                                   "rig-release"))
         self._take_sets()
         self._ready()
-        if away := self._cameras_not_ready():
+        if away := [c for c in self._cameras_not_ready() if c in self._filmed()]:
             self.need(rt.Step("cameras", False, [f"not ready, so nothing is recorded: {' '.join(away)}"]))
         self._versions()
         self._painter()

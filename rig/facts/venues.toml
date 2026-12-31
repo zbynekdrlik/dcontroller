@@ -26,6 +26,9 @@ lease = "snv"
 # the camera whose monitor shows the painter's test picture while the rig stands in TEST (camera-box's rig-mode.sh);
 # its intercom and shading relay are off then. A venue without one (PP) has no TEST
 test_camera = "cam2"
+# the cameras that picture does not reach: cam3 stands behind the stage since 31.12.2026, for the wall's screens, and no
+# HDMI of cam2 gets there (the owner, 1.1.2027). In TEST no test records or judges them; at an event they are as any other
+no_test_picture = ["cam3"]
 # SNV's box: its name resolves to it on dev1
 readiness_url = "https://dcontroller.newlevel.media/api/readiness"
 cam_login = "rig-cam-login"
