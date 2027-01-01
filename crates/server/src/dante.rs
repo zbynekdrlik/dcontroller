@@ -2622,6 +2622,46 @@ mod tests {
         assert_eq!(of(&s, "open"), None);
     }
 
+    /// dstack 1.8.1 (#464, dstack issue 744): a program built with an older
+    /// one reads the repaired rule of its Windows computer as an open filter.
+    #[test]
+    fn of_a_computers_filter_only_its_devices_with_the_newest_dstack_speak() {
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        let with = |name: &str, last: u8, version: Option<&str>, open: bool| {
+            let mut d = dev(name, last);
+            if let Some(v) = version {
+                let key = dstack::announce::VERSION_KEY;
+                d.txt.insert(key.into(), v.into());
+            }
+            if open {
+                let key = dstack::announce::LEG_FILTER_KEY;
+                d.txt.insert(key.into(), "open".into());
+            }
+            d
+        };
+        let open = |s: &State| -> Vec<String> {
+            let devices = s.view().devices.into_iter();
+            let open = devices.filter(|d| d.leg_filter.as_deref() == Some("open"));
+            open.map(|d| d.name).collect()
+        };
+        s.apply(Change::Added(with("songs", 1, Some("1.7.1"), true)));
+        s.apply(Change::Added(with("wall", 1, Some("1.6.1"), true)));
+        // Another computer's, and one that says no version.
+        s.apply(Change::Added(with("other", 2, Some("1.6.1"), true)));
+        s.apply(Change::Added(with("mute", 3, None, true)));
+        assert_eq!(
+            open(&s),
+            ["mute", "other", "songs"],
+            "the newest one's word"
+        );
+        // 1.10 is newer than 1.9 and 1.7.
+        s.apply(Change::Added(with("send", 1, Some("1.10.0"), false)));
+        assert_eq!(open(&s), ["mute", "other"]);
+        // What the newest says stands.
+        s.apply(Change::Changed(with("send", 1, Some("1.10.0"), true)));
+        assert_eq!(open(&s), ["mute", "other", "send"]);
+    }
+
     #[test]
     fn where_a_devices_mdns_runs_comes_from_its_arc_record() {
         // dstack v0.6.298 (#307, dstack#612): `dstack_mdns=process` only
