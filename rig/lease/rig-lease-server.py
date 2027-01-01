@@ -56,6 +56,9 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
   POST /rig-test/start, GET /rig-test.json -> dcontroller#259 step 3: start a venue's rig test (bearer token of
                           --rig-test-token-file) and read the running tests, the last reports and who holds each
                           venue; logic and contract in rig/lease/rig_test_routes.py, the runner rig/bin/rig-test.
+  POST /rig-change/take, /rig-change/give -> dcontroller#478: a computer that updates itself holds its part of the lease
+                          for some minutes, asked by its venue's box (the rig test's bearer token); logic and contract in
+                          rig/lease/rig_change_routes.py.
   any other METHOD (PUT/DELETE/OPTIONS/...) -> the stdlib default 501 Not Implemented.
 
 No authentication on the GET routes: the lease payload is a boolean + holder metadata (repo/run_id/job/timestamps) +
@@ -93,6 +96,7 @@ from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import rig_change_routes as rcr  # noqa: E402
 import rig_lease_booking as rlb  # noqa: E402
 import rig_lease_queue as rlq  # noqa: E402
 import rig_lease_state as rls  # noqa: E402
@@ -259,6 +263,14 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
         path = self._request_path()
         if path == rtr.START_PATH and self.rig_test is not None:
             reply = self.rig_test.start(self.headers.get("Authorization"), self._body(rtr.MAX_BODY))
+            log(f"POST {path} -> {reply.status} {reply.payload.get('error', '')} {reply.note}".rstrip())
+            self._send(reply.status, "application/json", json.dumps(reply.payload).encode("utf-8"), no_store=True)
+            return
+        if path in rcr.PATHS and self.rig_test is not None:
+            raw = self._body(rcr.MAX_BODY)
+            with self._write_lock:
+                reply = rcr.handle(path, self.headers.get("Authorization"), raw, self.rig_test.venues, self.lease_dir,
+                                   self.stale_secs, self.rig_test.token_file)
             log(f"POST {path} -> {reply.status} {reply.payload.get('error', '')} {reply.note}".rstrip())
             self._send(reply.status, "application/json", json.dumps(reply.payload).encode("utf-8"), no_store=True)
             return

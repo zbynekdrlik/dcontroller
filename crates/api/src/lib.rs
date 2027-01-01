@@ -16,6 +16,8 @@ pub mod resend;
 pub use rename::*;
 mod mapshow;
 pub use mapshow::*;
+mod maychange;
+pub use maychange::*;
 mod machine;
 pub use machine::*;
 mod scene;

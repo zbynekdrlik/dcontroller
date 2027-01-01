@@ -24,6 +24,7 @@ pub mod locks;
 pub mod losses;
 pub mod machine;
 pub mod mapshow;
+pub mod maychange;
 pub mod mdns;
 pub mod meters;
 pub mod netcfg;
@@ -1322,6 +1323,9 @@ pub fn app(web_dir: &Path, shared: Shared) -> Router {
         .route("/api/locks/take", axum::routing::post(locks::take))
         .route("/api/locks/give", axum::routing::post(locks::give))
         .route("/api/locks/person", axum::routing::post(locks::person))
+        .route("/api/may-change/give", post(maychange::give))
+        .route("/api/may-change/{computer}", get(maychange::read))
+        .route("/api/may-change/{computer}/take", post(maychange::take))
         .route("/api/rigtest", get(rigtest::now_route))
         .route("/api/rigtest/start", post(rigtest::start_route))
         .route("/api/switches", get(switches::api::report_route))

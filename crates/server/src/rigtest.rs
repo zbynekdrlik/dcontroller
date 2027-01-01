@@ -21,11 +21,15 @@
 //!   venue's runs and who holds its lease only, its RFC 3339 times as unix
 //!   seconds.
 //!
+//! - `hold` and `give` (#478, `maychange`) → its `POST /rig-change/take` and
+//!   `/rig-change/give`, with the same token: a computer's short hold of its
+//!   own part of the lease.
+//!
 //! Every answer to the page is a 200 (a refusal `ok: false`, an unread rig
 //! server `error`), so the browser logs none. Without `[rig_test]` both say
 //! [`NOT_HERE`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -62,6 +66,8 @@ pub const NO_CAMERAS: &str = "not started: the rig server cannot put cameras bac
 pub const NO_LEASE: &str = "the rig server does not say it";
 /// The longest venue name (the page's confirm stays under 60 characters).
 const VENUE_LEN: usize = 16;
+/// The longest name of a computer and of a part of the lease.
+const COMPUTER_LEN: usize = 40;
 
 /// `[rig_test]` in the box's config: site facts, never in code.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -74,6 +80,10 @@ pub struct Config {
     /// The bearer token's file (`root:mcontrol 0640`), read at each
     /// start.
     pub token_file: PathBuf,
+    /// The venue's computers that update themselves (#478), by their name:
+    /// the part of the rig's lease each is in (`cam2 = "snv-cams"`).
+    #[serde(default)]
+    pub computers: BTreeMap<String, String>,
 }
 
 impl Config {
@@ -81,6 +91,12 @@ impl Config {
     fn base(&self) -> &str {
         self.url.trim_end_matches('/')
     }
+}
+
+/// A short name of lowercase letters, digits and `-`.
+fn short_name(n: &str, longest: usize) -> bool {
+    let word = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    !n.is_empty() && n.len() <= longest && n.chars().all(word)
 }
 
 /// What is wrong with `[rig_test]`, if anything: the url is `http://` and
@@ -102,12 +118,7 @@ pub fn check(c: &Config) -> Result<(), String> {
             c.url
         ));
     }
-    let venue_ok = !c.venue.is_empty()
-        && c.venue.len() <= VENUE_LEN
-        && c.venue
-            .chars()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
-    if !venue_ok {
+    if !short_name(&c.venue, VENUE_LEN) {
         return Err(format!(
             "[rig_test] venue {:?}: 1 to {VENUE_LEN} lowercase letters, digits or '-'",
             c.venue
@@ -118,6 +129,14 @@ pub fn check(c: &Config) -> Result<(), String> {
             "[rig_test] token_file {}: an absolute path",
             c.token_file.display()
         ));
+    }
+    for (computer, part) in &c.computers {
+        if !short_name(computer, COMPUTER_LEN) || !short_name(part, COMPUTER_LEN) {
+            return Err(format!(
+                "[rig_test.computers] {computer:?} = {part:?}: a computer and its part of the \
+                 lease, each 1 to {COMPUTER_LEN} lowercase letters, digits or '-'"
+            ));
+        }
     }
     Ok(())
 }
@@ -410,6 +429,23 @@ pub fn of_venue(list: List, venue: &str) -> (Vec<rt::Running>, Vec<rt::Report>) 
     (running, runs)
 }
 
+/// Why a hold was not taken or given back: the status to answer with, and
+/// words.
+pub type Refusal = (StatusCode, String);
+
+/// The rig server's answer to a take.
+#[derive(Deserialize)]
+struct Took {
+    lease: String,
+    until: Option<String>,
+}
+
+/// Its refusal.
+#[derive(Default, Deserialize)]
+struct Said {
+    error: String,
+}
+
 /// The forwarding: `[rig_test]` (none: [`NOT_HERE`]), one start at a time,
 /// and the last read's error, logged once per change (the page reads every
 /// 10 s).
@@ -520,6 +556,78 @@ impl RigTest {
             warn!(venue = %cfg.venue, why = %reply.message, "rig test: not started");
         }
         reply
+    }
+
+    /// The part of the lease that `computer` of this venue is in.
+    pub fn part_of(&self, computer: &str) -> Option<&str> {
+        let part = self.cfg.as_ref()?.computers.get(computer)?;
+        Some(part)
+    }
+
+    /// Takes `computer`'s part of the lease for `req`; else the status to
+    /// answer with, and why.
+    pub fn hold(&self, computer: &str, req: &api::ChangeTake) -> Result<api::ChangeTaken, Refusal> {
+        let body = serde_json::json!({
+            "venue": self.cfg.as_ref().map(|c| &c.venue),
+            "part": self.part_of(computer),
+            "computer": computer,
+            "minutes": req.minutes,
+            "who": req.who,
+            "reason": req.reason,
+        });
+        let took: Took = self.change("take", &body)?;
+        // Held, and its end does not read: its minutes from now.
+        let until = unix_of(took.until.as_deref())
+            .unwrap_or_else(|| crate::history::unix_now() + req.minutes * 60);
+        Ok(api::ChangeTaken {
+            lease: took.lease,
+            until,
+        })
+    }
+
+    /// Gives a hold of [`Self::hold`] back; false when it was over already.
+    pub fn give(&self, lease: &str) -> Result<bool, Refusal> {
+        let given: api::LockGiven = self.change("give", &serde_json::json!({ "lease": lease }))?;
+        Ok(given.given)
+    }
+
+    /// One `POST /rig-change/{what}`: its answer read. A 400 and a 409 are
+    /// the rig server's word on the asker; all else is ours to say as not
+    /// known.
+    fn change<T: serde::de::DeserializeOwned>(
+        &self,
+        what: &str,
+        body: &serde_json::Value,
+    ) -> Result<T, Refusal> {
+        let down = |why: String| {
+            warn!(what, %why, "rig change: not done");
+            (StatusCode::SERVICE_UNAVAILABLE, why)
+        };
+        let cfg = (self.cfg.as_ref()).ok_or_else(|| down(NOT_HERE.to_owned()))?;
+        let token = services::state::load_token(&cfg.token_file).map_err(down)?;
+        let bearer = format!("Bearer {}", token.expose());
+        let a = services::send(
+            &self.agent,
+            "POST",
+            &format!("{}/rig-change/{what}", cfg.base()),
+            START_WAIT,
+            &[("Authorization", &bearer)],
+            Some(&body.to_string()),
+        )
+        .map_err(|e| down(format!("the rig server did not answer: {e}")))?;
+        match a.code {
+            200 => serde_json::from_str(&a.body)
+                .map_err(|e| down(format!("the rig server's answer did not read: {e}"))),
+            400 | 409 => {
+                let said: Said = serde_json::from_str(&a.body).unwrap_or_default();
+                let code = StatusCode::from_u16(a.code).unwrap_or(StatusCode::CONFLICT);
+                Err((code, said.error))
+            }
+            _ => Err(down(format!(
+                "the rig server answered {}",
+                services::refusal(&a)
+            ))),
+        }
     }
 
     /// `GET /api/rigtest`: this venue's runs and lease as the rig server

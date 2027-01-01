@@ -202,8 +202,9 @@ pub fn device_of(e: &ChangeEntry) -> Option<&str> {
         // A rig service (#197) is no Dante device, nor a device on a
         // switch port (#215: a MAC, its name the PC's or several devices'),
         // nor a tally light's service (#246), nor a venue's rig test
-        // (#259), nor its events (#386), nor a set's lock (#406).
-        ("service" | "port" | "tally" | "rig-test" | "event" | "lock", _) => None,
+        // (#259), nor its events (#386), nor a set's lock (#406), nor a
+        // computer that updates itself (#478).
+        ("service" | "port" | "tally" | "rig-test" | "event" | "lock" | "computer", _) => None,
         _ if e.rx_device.is_empty() => None,
         _ => Some(&e.rx_device),
     }
