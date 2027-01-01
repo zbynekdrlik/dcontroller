@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
 
 // #163: the server checks each connected subscription against its
@@ -6,7 +7,7 @@ import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
 // real unicast flow to itself for it: the live read names that flow on the
 // RX row. dstack-dev cannot hold a flow with an empty slot (`tx-end` ends the
 // whole flow, and the receiver then reports the subscription stopped), so
-// the flagged path (alarm, red line, tiles, log) is covered by the unit
+// the flagged path of such a slot (alarm, red line, tiles, log) is covered by the unit
 // tests in crates/server/src/carriage and crates/web/src/carriage.rs.
 const DEVICE = "dc-e2e-device";
 
@@ -65,5 +66,50 @@ test("a subscription a live flow carries names its flow on the RX row, with no a
       .filter({ has: page.getByRole("cell", { name: "Spare 3", exact: true }) })
       .getByTestId("rx-carriage"),
   ).toHaveCount(0);
+  expect(msgs).toEqual([]);
+});
+
+// #473: SongPlayer's flow to the FOH card stood on both sides and its packets
+// were dropped on the way (SNV, 1.1.2027); every page said connected. The
+// same here: a packet filter of this namespace drops what goes to the port
+// the flow is received at, and nothing else.
+test("a connection that gets nothing is said on every page, its row and its line, and goes when sound comes again", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await page.goto(`/#map/device/${DEVICE}`);
+  await expect
+    .poll(async () => (await stageL(page))?.state, { timeout: 90_000, intervals: [2_000] })
+    .toBe("carried");
+  const port = (await stageL(page))!.flow!.match(/:(\d+)$/)![1];
+  const nft = (...args: string[]) => execFileSync("nft", args, { stdio: "pipe" });
+  const alarm = page.getByTestId("carriage-alarm");
+  try {
+    nft("add", "table", "inet", "e2e_silent");
+    nft("add", "chain", "inet", "e2e_silent", "in", "{ type filter hook input priority 0; }");
+    nft("add", "rule", "inet", "e2e_silent", "in", "udp", "dport", port, "drop");
+    await expect(alarm).toContainText(`Subscribed, but gets nothing: ${DEVICE}`, { timeout: 100_000 });
+    await expect(alarm).toContainText("Stage L");
+    const row = page
+      .getByTestId("map-device-body")
+      .getByTestId("rx-channel")
+      .filter({ has: page.getByRole("cell", { name: "Stage L", exact: true }) });
+    await expect(row.getByTestId("rx-carriage")).toHaveAttribute("data-state", "silent", { timeout: 15_000 });
+    await expect(row.getByTestId("rx-carriage")).toHaveText(/nothing arrives, slot \d+ unicast/);
+    await expect(row.getByTestId("rx-carriage")).toHaveClass(/bad/);
+  } finally {
+    nft("delete", "table", "inet", "e2e_silent");
+  }
+  await expect(alarm).toHaveCount(0, { timeout: 60_000 });
+  expect((await stageL(page))!.state).toBe("carried");
+  // Both ends of it are in the log of changes.
+  const log = await page.evaluate(() => fetch("/api/changes").then((r) => r.text()));
+  expect(log).toContain("nothing arrives, slot");
+  expect(log).toContain("arrives again: slot");
   expect(msgs).toEqual([]);
 });
