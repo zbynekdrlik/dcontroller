@@ -857,6 +857,18 @@ impl State {
 
     /// The JSON view.
     pub fn view(&self) -> api::Devices {
+        // A computer has one Dante-leg filter, whatever runs there, and a
+        // program built before a rule of it changed reads the new one as
+        // open (dstack 1.8.1, #464): the newest dstack at an address says.
+        let mut newest: BTreeMap<Ipv4Addr, Vec<u32>> = BTreeMap::new();
+        for e in self.devices.values() {
+            if let Some(v) = stack_version(&e.device) {
+                let n = newest.entry(*e.device.arc.ip()).or_default();
+                *n = v.max(std::mem::take(n));
+            }
+        }
+        let speaks =
+            |d: &Device| stack_version(d).is_none_or(|v| newest.get(d.arc.ip()) == Some(&v));
         api::Devices {
             enabled: self.enabled,
             interface: self.interface.clone(),
@@ -891,7 +903,11 @@ impl State {
                     network: e.network.clone().and_then(Result::ok),
                     network_error: e.network.clone().and_then(Result::err),
                     port_mode: e.port_mode,
-                    leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
+                    leg_filter: e
+                        .device
+                        .leg_filter()
+                        .filter(|_| speaks(&e.device))
+                        .map(|v| v.word().to_owned()),
                     resend_missing: e.device.resend_missing().map(|m| m.word().to_owned()),
                     mdns_via: e.device.mdns_via().map(|v| v.word().to_owned()),
                     dstack: e.device.txt.get(dstack::announce::VERSION_KEY).cloned(),
@@ -908,6 +924,13 @@ impl State {
                 .collect(),
         }
     }
+}
+
+/// The dstack version a device says it runs, its numbers in order; `None`
+/// when it says none, or not one of numbers.
+fn stack_version(d: &Device) -> Option<Vec<u32>> {
+    let v = d.txt.get(dstack::announce::VERSION_KEY)?;
+    v.split('.').map(|n| n.parse().ok()).collect()
 }
 
 /// The model name to show: mDNS `router_info` (the board name, readable),
