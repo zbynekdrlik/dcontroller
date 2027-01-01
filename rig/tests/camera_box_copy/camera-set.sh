@@ -148,7 +148,7 @@
 # leg, not a card fault: post-deploy, cam5's capture chroma reads a flat static frame
 # (`rough=0.1`, healthy baseline 7.1-8.0) while cam6/cam7 on the SAME new splitter read colour
 # (`rough=8.7-9.5`/`8.8`) in the same minute — the exact proven-good-sibling DEAD_PORT signature
-# from `.claude/rules/splitter-port-health-watchdog.md`. Live E2E run 33163294977's [1/8]
+# from the git history (issue 739 / 1128). Live E2E run 33163294977's [1/8]
 # frozen-camera-gate FAILED on NDI cam5 (identical pixel hash across both 3.5s samples) while
 # every other camera changed, so leaving it active blocks the WHOLE fleet's E2E gate on one dead
 # leg. The box itself is healthy (60.0 fps captured, card registers clean) and reachable, so a
@@ -172,7 +172,7 @@
 #         wedge symptom reproduces again, that is tracked as its own fresh episode, not a reason
 #         to keep this membership exclusion standing on stale evidence.
 #   cam5: svc active, capture chroma "u_dev=5.8 v_dev=7.8 rough=7.8 -> colour" -- clears the
-#         ~7 healthy-baseline bar from `.claude/rules/splitter-port-health-watchdog.md` (the
+#         ~7 healthy-baseline bar from the git history (issue 739 / 1128) (the
 #         DEAD_PORT signature that retired it on issue 1217 was rough=0.1, a flat static frame;
 #         7.8 is squarely in the same 7.1-8.0 range cam6/cam7 read healthy at).
 # cam2 was ALSO rebooted and confirmed healthy after the same cable reseat (already active, no
@@ -246,6 +246,18 @@ if [ "$_camera_set_default" = 1 ] && [ -n "${CAMERA_MEASURE_EXCLUDE:-}" ]; then
   echo "NOTE: issue 1547: ${CAMERA_MEASURE_EXCLUDE} OUT of the measured set (CAMERA_MEASURE_EXCLUDE, no picture) -- measured: ${_camera_set_keep:-none}; it stays open until measured again" >&2
   CAMERA_ACTIVE_SET="$_camera_set_keep"
 fi
+
+# Cameras without a test picture (owner 1.1.2027, dcontroller issue 464): cam3 stands under the stage and no HDMI
+# from cam2 reaches it. It is a camera at an event and the computer of the wall, but TEST never counts on its picture.
+CAMERA_NO_TEST_PICTURE="${CAMERA_NO_TEST_PICTURE-cam3}"
+# camera_test_set -> the active cameras that get the test picture, space-separated on stdout. Pure.
+camera_test_set() {
+  local c out=""
+  for c in ${CAMERA_ACTIVE_SET:-}; do
+    case " $CAMERA_NO_TEST_PICTURE " in *" $c "*) ;; *) out="${out:+$out }$c" ;; esac
+  done
+  printf '%s' "$out"
+}
 
 # CAMERA_ALIGN_SET (the on-air strih cameras the #1003 floor-3 per-run aligner keeps phase-aligned)
 # is resolved further down, right after camera_strih_route: since issue 1413 it is DERIVED from

@@ -4,10 +4,10 @@
 # `rig_artifacts.py fetch` does it ahead of a run. A new version is a change of this file (a release).
 
 [mediabox-helpers]
-# mediabox's helper bundle (camera-box release asset): the box facts (scripts/strih-boxes/*.env), the pins
+# mediabox's helper bundle (a release asset): the box facts (scripts/strih-boxes/*.env), the pins
 # (scripts/*.pin), camera-set.sh and obs_phase2.py that the event load and the grade read.
-url = "https://github.com/zbynekdrlik/mediabox/releases/download/v2.1.0/mediabox-helpers.tar.gz"
-sha256 = "ac7a97ab9ebbfbbf4920d908ca637ad0c0d4de69c7a1f8f598d2c42dd409b808"
+url = "https://github.com/zbynekdrlik/mediabox/releases/download/v2.8.0/mediabox-helpers.tar.gz"
+sha256 = "8c7e66a6adc3e4b2aaa29e902c4cf4d83d816a18b68d9b0da7fa35d98d177058"
 
 [probe-tools]
 # vstack's measuring tools (vstack#72): ndi-recv-probe is the cambox monitors' NDI receive of the event load,
