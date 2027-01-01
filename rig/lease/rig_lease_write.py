@@ -244,7 +244,7 @@ def _line(lease_dir: str, repo: str, run_id: str, run_url: str, job: str, hold: 
     return rlq.queue(lease_dir, now)
 
 
-def _clear_ticket(lease_dir: str, repo: str, run_id: str) -> None:
+def clear_ticket(lease_dir: str, repo: str, run_id: str) -> None:
     try:
         rlq.clear(lease_dir, run_id, repo)
     except OSError as exc:
@@ -309,15 +309,17 @@ def _no_consent(what: dict, repo: str, admission, hold: int, atoms, note: str) -
                        "window": rlb.window_text(repo), "max_hold_s": hold}, note)
 
 
-def acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None = None) -> Reply:
-    """POST /rig-lease/acquire -> its Reply (a bad field is a 400 Reply, never an exception)."""
+def acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None = None,
+            silent_s: int = REMOTE_STALE_SECS) -> Reply:
+    """POST /rig-lease/acquire -> its Reply (a bad field is a 400 Reply, never an exception). `silent_s`: how long this
+    holder may go without a beat (a hold nobody beats for, rig_change_routes: its whole length)."""
     try:
-        return _acquire(lease_dir, body, stale_secs, now)
+        return _acquire(lease_dir, body, stale_secs, now, silent_s)
     except Reply as reply:
         return reply
 
 
-def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) -> Reply:
+def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None, silent_s: int) -> Reply:
     repo = _field(body, "repo", _REPO)
     run_id = _field(body, "run_id", _RUN_ID)
     run_url = _field(body, "run_url", _RUN_URL)
@@ -330,7 +332,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
     if not admission.ok:
         if admission.begins is None:
             _ask(lease_dir, repo=repo, run_id=run_id, job=job, kind="acquire", max_hold_s=hold, reason=reason, atoms=atoms, now=now)
-        _clear_ticket(lease_dir, repo, run_id)  # a peer stops on a 403: its place must not block the line
+        clear_ticket(lease_dir, repo, run_id)  # a peer stops on a 403: its place must not block the line
         return _no_consent({"acquired": False, "error": "booking_required"}, repo, admission, hold, atoms, note)
     line = _line(lease_dir, repo, run_id, run_url, job, hold, reason, now, atoms)
     ahead = _waiter_ahead(line, repo, run_id, atoms)
@@ -348,7 +350,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
         [repo, run_id, run_url, job, release_at, str(stale_secs)],
         {
             "RIG_LEASE_HOLDER_LEASE_ID": lease_id,
-            "RIG_LEASE_HOLDER_STALE_SECS": str(REMOTE_STALE_SECS),
+            "RIG_LEASE_HOLDER_STALE_SECS": str(silent_s),
             "RIG_LEASE_HOLDER_MAX_HOLD_SECS": str(hold),
             "RIG_LEASE_HOLDER_DECLARED_HOLD_SECS": str(hold),
             "RIG_LEASE_HOLDER_REASON": reason,
@@ -359,7 +361,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None) 
     )
     holder = rlho.record_by_lease_id(lease_dir, lease_id)
     if r.returncode == 0 and holder is not None:
-        _clear_ticket(lease_dir, repo, run_id)
+        clear_ticket(lease_dir, repo, run_id)
         if admission.booking is not None:
             _bind(lease_dir, repo, run_id, hold, now, atoms)
         return Reply(200, {
