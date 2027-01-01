@@ -28,6 +28,7 @@ Web Dante controller, so Dante control does not depend on a Windows PC with Dant
 - The broadcast's sound beside its picture (`[lipsync]`, `/api/lipsync`, the Lip sync tile and its button) → `.claude/rules/lipsync.md` (auto-loads on the `lipsync` files)
 - The plan of events (`/api/events`, the Events page, who is told) → `docs/HANDOVER.md` "The plan of the venue's events", `rig/README.md` "The event watch"
 - Who works in the band's / master's Ableton (`[[lock]]`, `/api/locks`) → `docs/work-locks.md`
+- May a computer change a program now (`/api/may-change`, `[rig_test.computers]`) → `docs/may-change.md`
 - The rig test from the page (`[rig_test]`, `/api/rigtest`, the Rig test page) → `.claude/rules/rigtest.md` (auto-loads on the `rigtest` files)
 - Rig services, contract v2, what a machine join may do → `.claude/rules/services.md` (auto-loads on `crates/server/src/services*`, `crates/api/src/service*`, `crates/api/src/machines*`)
 - Switch ports (MNDP, SNMP, MAC table) → `.claude/rules/switches.md` (auto-loads on `crates/server/src/switches*`, the web's switch files, `e2e/fake-switch.ts`)

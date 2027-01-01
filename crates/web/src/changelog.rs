@@ -21,7 +21,7 @@ fn value_text(kind: &str, n: &Option<String>) -> String {
     match (kind, n) {
         // A tally light, a rig test start (#259), an event or a lock: no
         // value is a dash, never "default".
-        ("tally" | "rig-test" | "event" | "lock", None) => "\u{2014}".to_owned(),
+        ("tally" | "rig-test" | "event" | "lock" | "computer", None) => "\u{2014}".to_owned(),
         _ => name_text(n),
     }
 }
@@ -44,6 +44,7 @@ fn by_name(kind: &str) -> bool {
             | "rig-test"
             | "event"
             | "lock"
+            | "computer"
     )
 }
 
@@ -117,6 +118,8 @@ fn change_target(ix: &chan::Index, e: &ChangeEntry) -> String {
         // Who works in a set (#406): the lock's name.
         ("lock", "person-back" | "give") => format!("{} given back", e.rx_label),
         ("lock", _) => format!("{} taken", e.rx_label),
+        // A computer that updates itself (#478): asked what it changes.
+        ("computer", _) => format!("{} changes itself", e.rx_label),
         // A tally light's number (#246): its letter, its service.
         ("tally", w) => format!("tally light {w} @ {} {}", e.rx_label, e.rx_device),
         // A device seen on a new switch port (#215), by its name and MAC.
@@ -442,12 +445,21 @@ mod tests {
     /// and the page said "nothing" before, asked and after.
     #[test]
     fn the_events_and_the_locks_show_their_words() {
-        for kind in ["event", "lock"] {
+        for kind in ["event", "lock", "computer"] {
             assert!(by_name(kind), "{kind}");
             assert_eq!(value_text(kind, &Some("free".into())), "free");
             assert_eq!(value_text(kind, &None), "\u{2014}");
         }
         assert!(!by_name("subscription"));
+        let e = ChangeEntry {
+            kind: "computer".into(),
+            what: "take".into(),
+            rx_label: "stream-snv".into(),
+            ..ChangeEntry::default()
+        };
+        let ix = chan::Index::default();
+        assert_eq!(change_target(&ix, &e), "stream-snv changes itself");
+        assert_eq!(changes::device_of(&e), None);
     }
 
     #[test]

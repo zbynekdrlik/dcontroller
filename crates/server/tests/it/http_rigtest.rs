@@ -14,10 +14,10 @@ use tower::ServiceExt;
 
 use crate::common::{off, post_as_op, web};
 
-const TOKEN: &str = "rig-test-token-of-the-box";
+pub const TOKEN: &str = "rig-test-token-of-the-box";
 
 /// What the stand-in heard: method and path, `Authorization`, body.
-type Heard = Arc<Mutex<Vec<(String, Option<String>, String)>>>;
+pub type Heard = Arc<Mutex<Vec<(String, Option<String>, String)>>>;
 
 /// dev1's rig server on loopback (an external network service: a test
 /// double is allowed), speaking its contract: a start with the token is
@@ -35,7 +35,9 @@ fn rig_server() -> (String, Heard) {
 
 /// The same, its list's end after the runs as `leases` says it (nothing: a
 /// rig server installed before it said them).
-fn rig_server_with(leases: &'static str) -> (String, Heard) {
+/// A computer's hold (#478) with the token is given, but of `strih-pp`.
+pub fn rig_server_with(leases: &str) -> (String, Heard) {
+    let leases = leases.to_owned();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let heard: Heard = Arc::default();
@@ -95,8 +97,22 @@ fn rig_server_with(leases: &'static str) -> (String, Heard) {
                         {"id": "pp-0", "venue": "pp", "minutes": 10, "started": "2026-12-18T16:00:00Z",
                          "ended": "2026-12-18T16:10:30Z", "verdict": "fail",
                          "steps": [{"step": "readiness", "ok": false, "lines": ["resolume-pp off: not answering"]}]}]"#,
-                     leases, "}"].concat(),
+                     &leases, "}"].concat(),
                 ),
+                p if p.starts_with("POST /rig-change/")
+                    && auth.as_deref() != Some(&format!("Bearer {TOKEN}")) =>
+                {
+                    (401, r#"{"error": "unauthorized"}"#.to_owned())
+                }
+                "POST /rig-change/take" if body.contains("strih-pp") => (
+                    409,
+                    r#"{"error": "held by o/quick: a soak"}"#.to_owned(),
+                ),
+                "POST /rig-change/take" => (
+                    200,
+                    r#"{"lease": "0123abcd", "until": "2027-01-02T10:05:00Z"}"#.to_owned(),
+                ),
+                "POST /rig-change/give" => (200, r#"{"given": true}"#.to_owned()),
                 _ => (404, r#"{"error": "not found"}"#.to_owned()),
             };
             let _ = write!(
@@ -144,13 +160,13 @@ fn rig_server_saying(code: u16, answer: &'static str) -> (String, Arc<Mutex<Vec<
 }
 
 /// An address nothing listens on: a port bound, then let go.
-fn nobody() -> String {
+pub fn nobody() -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     l.local_addr().unwrap().to_string()
 }
 
 /// The box's token file, as provisioned: `0640`.
-fn token_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
+pub fn token_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let f = dir.path().join("rig-test.token");
     std::fs::write(&f, format!("{TOKEN}\n")).unwrap();

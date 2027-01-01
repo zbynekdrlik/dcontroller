@@ -5,6 +5,7 @@ fn cfg(url: &str, venue: &str, file: &str) -> Config {
         url: url.into(),
         venue: venue.into(),
         token_file: PathBuf::from(file),
+        computers: BTreeMap::new(),
     }
 }
 
@@ -40,6 +41,25 @@ fn the_config_takes_a_bare_http_host_a_short_venue_and_an_absolute_token_file() 
     let e = check(&cfg("http://h:1", "pp", "rig-test.token")).unwrap_err();
     assert!(e.contains("absolute"), "{e}");
     assert_eq!(cfg("http://h:1/", "pp", file).base(), "http://h:1");
+}
+
+/// #478: the computers that update themselves, each with its part of the
+/// lease; who asks says the name, so it is a plain word.
+#[test]
+fn the_computers_of_the_config_are_short_names() {
+    let with = |computer: &str, part: &str| Config {
+        computers: BTreeMap::from([(computer.to_owned(), part.to_owned())]),
+        ..cfg("http://h:1", "snv", "/t")
+    };
+    assert_eq!(check(&with("cam2", "snv-cams")), Ok(()));
+    for (computer, part) in [("", "x"), ("Cam2", "x"), ("cam2", ""), ("cam2", "a,b")] {
+        let e = check(&with(computer, part)).unwrap_err();
+        assert!(e.contains("[rig_test.computers]"), "{e}");
+    }
+    let rig = RigTest::new(Some(with("cam2", "snv-cams")));
+    assert_eq!(rig.part_of("cam2"), Some("snv-cams"));
+    assert_eq!(rig.part_of("cam3"), None);
+    assert_eq!(RigTest::new(None).part_of("cam2"), None);
 }
 
 #[test]

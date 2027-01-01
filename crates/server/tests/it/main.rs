@@ -12,6 +12,7 @@ mod http_leader;
 mod http_lipsync;
 mod http_locks;
 mod http_machine;
+mod http_maychange;
 mod http_ports;
 mod http_readiness;
 mod http_rigtest;
