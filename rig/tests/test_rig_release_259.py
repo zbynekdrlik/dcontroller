@@ -91,6 +91,22 @@ def test_the_windows_have_the_names_of_the_cuts_that_were_made(ports, tmp_path):
     assert all(60e9 <= w["end_ns"] - w["start_ns"] < 61e9 for w in seen[0])
 
 
+def test_a_camera_the_test_picture_does_not_reach_is_not_recorded(tmp_path, monkeypatch):
+    """SNV's cam3 since 31.12.2026: behind the stage, black in TEST. Its box goes on sending."""
+    far = CAMS[-1]
+    black = {"items": [{"name": c, "state": "ok", "why": ""} for c in CAMS[:-1]]
+             + [{"name": far, "state": "idle", "why": "health bad: the picture is black (luma p99 0)"}]}
+    ports = ReleasePorts(tmp_path, monkeypatch, reads=[black])
+    venues = rt.store.load_venues()
+    venues["pp"]["no_test_picture"] = [far]
+    monkeypatch.setattr(rt.store, "load_venues", lambda: venues)
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and report["verdict"] == "pass", report
+    cut = [body["source"] for kind, what, body in (c for c in ports.calls if c[0] == "vsw") if what == "program"]
+    assert far not in cut and set(CAMS[:-1]) <= set(cut)
+    assert f"{far}: off on purpose (TEST)" in lines(report, "readiness")
+
+
 def test_the_decoder_gets_what_was_recorded_and_the_painters_own_id(ports, tmp_path):
     release(ports, tmp_path)
     of = {(a[a.index("--extract-partial") + 1] if "--extract-partial" in a else "merge"): a for a in ports.decoded()}
