@@ -656,6 +656,7 @@ impl State {
                             device: &t.device.name,
                             channels: &t.channels.as_ref()?.tx,
                             flows: t.flows.as_ref().and_then(|f| f.as_ref().ok()),
+                            unheard: t.device.unheard(),
                             read_failed: t.error.is_some(),
                         })
                     });
@@ -1926,6 +1927,74 @@ mod tests {
             log[0].message,
             "arrives again: slot 1 unicast 1,- -> 10.0.0.7:14593"
         );
+    }
+
+    /// #476: dstack's own receiver lets go of a flow that brings nothing
+    /// after 6 s and says "Unresolved"; its transmitter (dstack 1.9.0) says
+    /// that the sound does not reach it.
+    #[test]
+    fn a_receiver_its_transmitter_does_not_reach_is_flagged_and_cleared() {
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        let (listener, player) = (dev("listener", 7), dev("songplayer", 8));
+        let now = Instant::now();
+        let read = |s: &mut State, rx: api::Channels, n: u64| {
+            let at = |channels| Read {
+                channels,
+                ..Read::default()
+            };
+            let tx = api::Channels {
+                tx: vec![api::TxChannel {
+                    channel: 1,
+                    label: "Mic".into(),
+                }],
+                rx: vec![],
+            };
+            s.record(&listener, Ok(at(rx)), now, n);
+            s.record(&player, Ok(at(tx)), now, n);
+        };
+        let looks = || rxs("pending", "Unresolved", Some("songplayer"));
+        for d in [&listener, &player] {
+            s.apply(Change::Added(d.clone()));
+        }
+        read(&mut s, looks(), 1);
+        assert!(s.check_carriage(now, 1).is_empty());
+        assert!(!s.carried.contains_key("listener"), "its own word says it");
+
+        let says = |to: Option<&str>| {
+            let mut d = player.clone();
+            if let Some(a) = to {
+                let key = dstack::announce::UNHEARD_KEY;
+                d.txt.insert(key.into(), a.into());
+            }
+            Change::Changed(d)
+        };
+        s.apply(says(Some("10.0.0.7:14401")));
+        s.check_carriage(now, 2);
+        assert!(!s.carried["listener"][0].flagged, "not before a new read");
+        read(&mut s, looks(), 3);
+        let log = s.check_carriage(now, 3);
+        let shown = &s.carried["listener"][0];
+        assert!(shown.flagged && shown.silent());
+        assert_eq!(
+            log[0].message,
+            "2 · Vox ← songplayer 1 · Mic: nothing arrives, unicast -> 10.0.0.7:14401"
+        );
+
+        // A receiver whose subscription ended for a reason of its own says
+        // that reason.
+        read(
+            &mut s,
+            rxs("error", "No more flows (Tx)", Some("songplayer")),
+            4,
+        );
+        s.check_carriage(now, 4);
+        assert!(!s.carried.contains_key("listener"));
+
+        read(&mut s, looks(), 5);
+        s.check_carriage(now, 5);
+        s.apply(says(None));
+        s.check_carriage(now, 6);
+        assert!(!s.carried.contains_key("listener"));
     }
 
     #[test]
