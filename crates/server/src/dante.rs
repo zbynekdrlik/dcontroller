@@ -627,7 +627,8 @@ impl State {
     }
 
     /// Checks every connected subscription against its transmitter's last
-    /// read flows (#163): the log entries of subscriptions flagged or no
+    /// read flows (#163), and one the receiver only looks for against its
+    /// transmitter's word (#476): the log entries of subscriptions flagged or no
     /// longer flagged. A subscription first read as not carried makes its
     /// receiver and transmitter due within [`carriage::RECHECK`] and
     /// watched.
@@ -645,7 +646,8 @@ impl State {
                 let Some(source) = r.source.as_ref() else {
                     continue;
                 };
-                if r.state.as_deref() != Some("connected") {
+                let connected = r.state.as_deref() == Some("connected");
+                if !connected && r.state.as_deref() != Some("pending") {
                     continue;
                 }
                 let tx = self
@@ -660,6 +662,14 @@ impl State {
                             read_failed: t.error.is_some(),
                         })
                     });
+                let found = if connected {
+                    let kind = carriage::Kind::of(r.status.as_deref());
+                    carriage::check(&e.device.name, &addrs, source, kind, tx)
+                } else if let Some(v) = carriage::unresolved(&addrs, source, tx) {
+                    v
+                } else {
+                    continue;
+                };
                 let (tx_channel, verdict) = if e.error.is_some() {
                     // Its kept rows may be old: nothing to confirm with.
                     (
@@ -667,8 +677,7 @@ impl State {
                         carriage::Verdict::Unknown("the receiver's last read failed"),
                     )
                 } else {
-                    let kind = carriage::Kind::of(r.status.as_deref());
-                    carriage::check(&e.device.name, &addrs, source, kind, tx)
+                    found
                 };
                 let verdict = match verdict {
                     carriage::Verdict::Carried(f)
@@ -1426,6 +1435,13 @@ fn run(
                         }
                         None => {}
                     }
+                }
+                // A receiver its sound does not reach (#476), one off our
+                // list too.
+                if let Change::Added(d) | Change::Changed(d) = &change
+                    && let Some(to) = d.unheard()
+                {
+                    warn!(device = %d.name, receiver = %to, "dante: the device says its sound does not reach a receiver (dstack_unheard)");
                 }
                 // Why its lost packets are not asked again (#164).
                 if let Change::Added(d) | Change::Changed(d) = &change

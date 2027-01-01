@@ -248,8 +248,22 @@ pub fn check(
         .copied()
         .find(|f| f.channels.contains(&n))
         .or_else(|| (kind != Kind::Unicast).then(multicast).flatten());
+    // The transmitter's word names an address, not channels, and a port the
+    // receiver may have changed since: with several flows to this receiver
+    // only the one at that port is meant.
+    let unheard = |f: &TxFlow| {
+        tx.unheard.is_some_and(|a| {
+            !f.multicast()
+                && receiver.contains(a.ip())
+                && (to_rx.len() == 1 || f.destinations.contains(&a))
+        })
+    };
     let verdict = if let Some(f) = carrier {
-        Verdict::Carried(slots_text(f))
+        if unheard(f) {
+            Verdict::Silent(slots_text(f))
+        } else {
+            Verdict::Carried(slots_text(f))
+        }
     } else if to_rx.is_empty() {
         if rx_device.eq_ignore_ascii_case(tx.device) {
             Verdict::Unknown("its own channel, routed inside the device")
@@ -265,13 +279,18 @@ pub fn check(
 }
 
 /// A subscription the receiver (at `receiver`) only looks for, with no flow
-/// to check: that nothing arrives, when its transmitter says so.
+/// to check: that nothing arrives, when its transmitter says so
+/// (dstack's own receivers let go of a flow that brings nothing and look
+/// for it again, #476). `None` when it does not, or has no such channel.
 pub fn unresolved(
-    _receiver: &[Ipv4Addr],
-    _source: &api::Source,
-    _tx: Option<Tx>,
+    receiver: &[Ipv4Addr],
+    source: &api::Source,
+    tx: Option<Tx>,
 ) -> Option<(Option<u16>, Verdict)> {
-    None
+    let tx = tx?;
+    let to = tx.unheard.filter(|a| receiver.contains(a.ip()))?;
+    let n = tx_number(tx.channels, &source.channel)?;
+    Some((Some(n), Verdict::Silent(format!("unicast -> {to}"))))
 }
 
 /// One checked subscription.
