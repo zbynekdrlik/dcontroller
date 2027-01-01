@@ -47,6 +47,7 @@ fn verdict(flows: &[TxFlow], channel: &str) -> (Option<u16>, Verdict) {
             device: "iem-mixer",
             channels: &ch,
             flows: Some(&listed),
+            unheard: None,
             read_failed: false,
         }),
     )
@@ -68,6 +69,7 @@ fn verdict_as(flows: &[TxFlow], kind: Kind) -> Verdict {
             device: "iem-mixer",
             channels: &ch,
             flows: Some(&listed),
+            unheard: None,
             read_failed: false,
         }),
     )
@@ -209,6 +211,7 @@ fn a_flow_to_the_receiver_s_second_address_counts() {
             device: "iem-mixer",
             channels: &ch,
             flows: Some(&listed),
+            unheard: None,
             read_failed: false,
         }),
     );
@@ -223,6 +226,7 @@ fn what_cannot_be_checked_is_unknown_and_never_bad() {
         device: "iem-mixer",
         channels: &ch,
         flows,
+        unheard: None,
         read_failed: false,
     };
     let k = Kind::Other;
@@ -255,6 +259,7 @@ fn what_cannot_be_checked_is_unknown_and_never_bad() {
     assert!(matches!(v, Verdict::Unknown(_)));
     // The transmitter's last read failed: what is kept may be old.
     let failed = Tx {
+        unheard: None,
         read_failed: true,
         ..tx(Some(&listed))
     };
@@ -685,4 +690,72 @@ mod in_state {
         assert_eq!(moved(Some(&b), &b), Vec::<String>::new());
         assert_eq!(moved(Some(&a), &b), vec!["iem-mixer".to_owned()]);
     }
+}
+
+/// dstack 1.9.0 (#476): a transmitter names the receiver its sound does not
+/// reach, `dstack_unheard=<address>:<port>`.
+fn told(flows: &[TxFlow], channel: &str, kind: Kind, told: &str) -> Verdict {
+    let listed = Flows {
+        slots: 32,
+        flows: flows.to_vec(),
+        unread: 0,
+    };
+    let ch = tx_channels();
+    let tx = Tx {
+        device: "iem-mixer",
+        channels: &ch,
+        flows: Some(&listed),
+        unheard: told.parse().ok(),
+        read_failed: false,
+    };
+    check("tascam", &[RX_IP], &src(channel), kind, Some(tx)).1
+}
+
+#[test]
+fn a_flow_its_transmitter_says_is_not_heard_gets_nothing() {
+    let one = [flow(1, &[6, 0], "10.0.0.5:14597", false)];
+    let silent = Verdict::Silent("slot 1 unicast 6,- -> 10.0.0.5:14597".into());
+    assert_eq!(told(&one, "ch 6", Kind::Unicast, "10.0.0.5:14597"), silent);
+    // The port it was first told of: the card names a new one each time,
+    // and there is no other flow it could mean.
+    assert_eq!(told(&one, "ch 6", Kind::Unicast, "10.0.0.5:14593"), silent);
+    // Another receiver's.
+    assert!(!told(&one, "ch 6", Kind::Unicast, "10.0.0.9:14597").bad());
+    // Of two flows to it only the one at that port; neither when the port
+    // is of none: a sound that is well is never called silent.
+    let two = [
+        flow(1, &[6, 0], "10.0.0.5:14597", false),
+        flow(2, &[7, 0], "10.0.0.5:14599", false),
+    ];
+    assert_eq!(told(&two, "ch 6", Kind::Unicast, "10.0.0.5:14597"), silent);
+    assert!(!told(&two, "ch 7", Kind::Unicast, "10.0.0.5:14597").bad());
+    assert!(!told(&two, "ch 6", Kind::Unicast, "10.0.0.5:14501").bad());
+    // A multicast flow asks nobody whether it is heard.
+    let group = [flow(1, &[6], "239.255.0.1:4321", true)];
+    assert!(!told(&group, "ch 6", Kind::Multicast, "10.0.0.5:14597").bad());
+}
+
+#[test]
+fn a_receiver_that_looks_for_a_channel_it_is_sent_gets_nothing() {
+    let ch = tx_channels();
+    let of = |channel: &str, unheard: Option<&str>| {
+        let tx = Tx {
+            device: "iem-mixer",
+            channels: &ch,
+            flows: None,
+            unheard: unheard.map(|a| a.parse().unwrap()),
+            read_failed: false,
+        };
+        unresolved(&[RX_IP], &src(channel), Some(tx))
+    };
+    assert_eq!(
+        of("ch 6", Some("10.0.0.5:14401")),
+        Some((Some(6), Verdict::Silent("unicast -> 10.0.0.5:14401".into())))
+    );
+    // Its transmitter says nothing of it, or has no such channel: that it
+    // finds none is the receiver's own word.
+    assert_eq!(of("ch 6", None), None);
+    assert_eq!(of("ch 6", Some("10.0.0.9:14401")), None);
+    assert_eq!(of("gone", Some("10.0.0.5:14401")), None);
+    assert_eq!(unresolved(&[RX_IP], &src("ch 6"), None), None);
 }

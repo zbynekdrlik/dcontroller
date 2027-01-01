@@ -15,10 +15,12 @@
 //! A flow that stands on both sides is not yet sound: on 1.1.2027 the FOH
 //! card got no packet of SongPlayer's for 16 minutes while the flow was
 //! listed (#473). So one the receiver's own heartbeats say nothing arrives
-//! on (`latency::Quiet`) is [`Verdict::Silent`], and goes the same way.
+//! on (`latency::Quiet`) is [`Verdict::Silent`], and goes the same way. So is
+//! one whose transmitter says its sound does not reach this receiver
+//! (`dstack_unheard`, #476), also when the receiver only looks for it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::time::Duration;
 
 use dstack::arc::flows::{Flows, TxFlow};
@@ -94,13 +96,15 @@ impl Verdict {
 }
 
 /// The transmitter's side as last read: its name, TX channels and flows
-/// (`None`: not read at its last read, or the read failed), and whether
-/// its last read failed (what is kept of it may be old).
+/// (`None`: not read at its last read, or the read failed), the receiver it
+/// says its sound does not reach (`dstack_unheard`, #476), and whether its
+/// last read failed (what is kept of it may be old).
 #[derive(Debug, Clone, Copy)]
 pub struct Tx<'a> {
     pub device: &'a str,
     pub channels: &'a [api::TxChannel],
     pub flows: Option<&'a Flows>,
+    pub unheard: Option<SocketAddrV4>,
     pub read_failed: bool,
 }
 
@@ -246,8 +250,22 @@ pub fn check(
         .copied()
         .find(|f| f.channels.contains(&n))
         .or_else(|| (kind != Kind::Unicast).then(multicast).flatten());
+    // The transmitter's word names an address, not channels, and a port the
+    // receiver may have changed since: with several flows to this receiver
+    // only the one at that port is meant.
+    let unheard = |f: &TxFlow| {
+        tx.unheard.is_some_and(|a| {
+            !f.multicast()
+                && receiver.contains(a.ip())
+                && (to_rx.len() == 1 || f.destinations.contains(&a))
+        })
+    };
     let verdict = if let Some(f) = carrier {
-        Verdict::Carried(slots_text(f))
+        if unheard(f) {
+            Verdict::Silent(slots_text(f))
+        } else {
+            Verdict::Carried(slots_text(f))
+        }
     } else if to_rx.is_empty() {
         if rx_device.eq_ignore_ascii_case(tx.device) {
             Verdict::Unknown("its own channel, routed inside the device")
@@ -260,6 +278,21 @@ pub fn check(
         Verdict::Missing(slots_text(to_rx[0]))
     };
     (Some(n), verdict)
+}
+
+/// A subscription the receiver (at `receiver`) only looks for, with no flow
+/// to check: that nothing arrives, when its transmitter says so
+/// (dstack's own receivers let go of a flow that brings nothing and look
+/// for it again, #476). `None` when it does not, or has no such channel.
+pub fn unresolved(
+    receiver: &[Ipv4Addr],
+    source: &api::Source,
+    tx: Option<Tx>,
+) -> Option<(Option<u16>, Verdict)> {
+    let tx = tx?;
+    let to = tx.unheard.filter(|a| receiver.contains(a.ip()))?;
+    let n = tx_number(tx.channels, &source.channel)?;
+    Some((Some(n), Verdict::Silent(format!("unicast -> {to}"))))
 }
 
 /// One checked subscription.

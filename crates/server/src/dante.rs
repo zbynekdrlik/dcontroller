@@ -627,7 +627,8 @@ impl State {
     }
 
     /// Checks every connected subscription against its transmitter's last
-    /// read flows (#163): the log entries of subscriptions flagged or no
+    /// read flows (#163), and one the receiver only looks for against its
+    /// transmitter's word (#476): the log entries of subscriptions flagged or no
     /// longer flagged. A subscription first read as not carried makes its
     /// receiver and transmitter due within [`carriage::RECHECK`] and
     /// watched.
@@ -645,7 +646,8 @@ impl State {
                 let Some(source) = r.source.as_ref() else {
                     continue;
                 };
-                if r.state.as_deref() != Some("connected") {
+                let connected = r.state.as_deref() == Some("connected");
+                if !connected && r.state.as_deref() != Some("pending") {
                     continue;
                 }
                 let tx = self
@@ -656,9 +658,18 @@ impl State {
                             device: &t.device.name,
                             channels: &t.channels.as_ref()?.tx,
                             flows: t.flows.as_ref().and_then(|f| f.as_ref().ok()),
+                            unheard: t.device.unheard(),
                             read_failed: t.error.is_some(),
                         })
                     });
+                let found = if connected {
+                    let kind = carriage::Kind::of(r.status.as_deref());
+                    carriage::check(&e.device.name, &addrs, source, kind, tx)
+                } else if let Some(v) = carriage::unresolved(&addrs, source, tx) {
+                    v
+                } else {
+                    continue;
+                };
                 let (tx_channel, verdict) = if e.error.is_some() {
                     // Its kept rows may be old: nothing to confirm with.
                     (
@@ -666,8 +677,7 @@ impl State {
                         carriage::Verdict::Unknown("the receiver's last read failed"),
                     )
                 } else {
-                    let kind = carriage::Kind::of(r.status.as_deref());
-                    carriage::check(&e.device.name, &addrs, source, kind, tx)
+                    found
                 };
                 let verdict = match verdict {
                     carriage::Verdict::Carried(f)
@@ -1426,6 +1436,13 @@ fn run(
                         None => {}
                     }
                 }
+                // A receiver its sound does not reach (#476), one off our
+                // list too.
+                if let Change::Added(d) | Change::Changed(d) = &change
+                    && let Some(to) = d.unheard()
+                {
+                    warn!(device = %d.name, receiver = %to, "dante: the device says its sound does not reach a receiver (dstack_unheard)");
+                }
                 // Why its lost packets are not asked again (#164).
                 if let Change::Added(d) | Change::Changed(d) = &change
                     && let Some(m) = d.resend_missing()
@@ -1926,6 +1943,76 @@ mod tests {
             log[0].message,
             "arrives again: slot 1 unicast 1,- -> 10.0.0.7:14593"
         );
+    }
+
+    /// #476: dstack's own receiver lets go of a flow that brings nothing
+    /// after 6 s and says "Unresolved"; its transmitter (dstack 1.9.0) says
+    /// that the sound does not reach it.
+    #[test]
+    fn a_receiver_its_transmitter_does_not_reach_is_flagged_and_cleared() {
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        let (listener, player) = (dev("listener", 7), dev("songplayer", 8));
+        let now = Instant::now();
+        let read = |s: &mut State, rx: api::Channels, n: u64| {
+            // As the list has it now: a read of an older record is dropped.
+            let player = s.target("songplayer").unwrap().1;
+            let at = |channels| Read {
+                channels,
+                ..Read::default()
+            };
+            let tx = api::Channels {
+                tx: vec![api::TxChannel {
+                    channel: 1,
+                    label: "Mic".into(),
+                }],
+                rx: vec![],
+            };
+            s.record(&listener, Ok(at(rx)), now, n);
+            s.record(&player, Ok(at(tx)), now, n);
+        };
+        let looks = || rxs("pending", "Unresolved", Some("songplayer"));
+        for d in [&listener, &player] {
+            s.apply(Change::Added(d.clone()));
+        }
+        read(&mut s, looks(), 1);
+        assert!(s.check_carriage(now, 1).is_empty());
+        assert!(!s.carried.contains_key("listener"), "its own word says it");
+
+        let says = |to: Option<&str>| {
+            let mut d = player.clone();
+            if let Some(a) = to {
+                let key = dstack::announce::UNHEARD_KEY;
+                d.txt.insert(key.into(), a.into());
+            }
+            Change::Changed(d)
+        };
+        s.apply(says(Some("10.0.0.7:14401")));
+        s.check_carriage(now, 2);
+        assert!(!s.carried["listener"][0].flagged, "not before a new read");
+        read(&mut s, looks(), 3);
+        let log = s.check_carriage(now, 3);
+        let shown = &s.carried["listener"][0];
+        assert!(shown.flagged && shown.silent());
+        assert_eq!(
+            log[0].message,
+            "2 · Vox ← songplayer 1 · Mic: nothing arrives, unicast -> 10.0.0.7:14401"
+        );
+
+        // A receiver whose subscription ended for a reason of its own says
+        // that reason.
+        read(
+            &mut s,
+            rxs("error", "No more flows (Tx)", Some("songplayer")),
+            4,
+        );
+        s.check_carriage(now, 4);
+        assert!(!s.carried.contains_key("listener"));
+
+        read(&mut s, looks(), 5);
+        s.check_carriage(now, 5);
+        s.apply(says(None));
+        s.check_carriage(now, 6);
+        assert!(!s.carried.contains_key("listener"));
     }
 
     #[test]
