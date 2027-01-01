@@ -857,6 +857,18 @@ impl State {
 
     /// The JSON view.
     pub fn view(&self) -> api::Devices {
+        // A computer has one Dante-leg filter, whatever runs there, and a
+        // program built before a rule of it changed reads the new one as
+        // open (dstack 1.8.1, #464): the newest dstack at an address says.
+        let mut newest: BTreeMap<Ipv4Addr, Vec<u32>> = BTreeMap::new();
+        for e in self.devices.values() {
+            if let Some(v) = stack_version(&e.device) {
+                let n = newest.entry(*e.device.arc.ip()).or_default();
+                *n = v.max(std::mem::take(n));
+            }
+        }
+        let speaks =
+            |d: &Device| stack_version(d).is_none_or(|v| newest.get(d.arc.ip()) == Some(&v));
         api::Devices {
             enabled: self.enabled,
             interface: self.interface.clone(),
@@ -891,7 +903,11 @@ impl State {
                     network: e.network.clone().and_then(Result::ok),
                     network_error: e.network.clone().and_then(Result::err),
                     port_mode: e.port_mode,
-                    leg_filter: e.device.leg_filter().map(|v| v.word().to_owned()),
+                    leg_filter: e
+                        .device
+                        .leg_filter()
+                        .filter(|_| speaks(&e.device))
+                        .map(|v| v.word().to_owned()),
                     resend_missing: e.device.resend_missing().map(|m| m.word().to_owned()),
                     mdns_via: e.device.mdns_via().map(|v| v.word().to_owned()),
                     dstack: e.device.txt.get(dstack::announce::VERSION_KEY).cloned(),
@@ -908,6 +924,13 @@ impl State {
                 .collect(),
         }
     }
+}
+
+/// The dstack version a device says it runs, its numbers in order; `None`
+/// when it says none, or not one of numbers.
+fn stack_version(d: &Device) -> Option<Vec<u32>> {
+    let v = d.txt.get(dstack::announce::VERSION_KEY)?;
+    v.split('.').map(|n| n.parse().ok()).collect()
 }
 
 /// The model name to show: mDNS `router_info` (the board name, readable),
@@ -2620,6 +2643,46 @@ mod tests {
         // Filtered again: the key goes, and the word with it.
         s.apply(Change::Changed(with("open", 1, None)));
         assert_eq!(of(&s, "open"), None);
+    }
+
+    /// dstack 1.8.1 (#464, dstack issue 744): a program built with an older
+    /// one reads the repaired rule of its Windows computer as an open filter.
+    #[test]
+    fn of_a_computers_filter_only_its_devices_with_the_newest_dstack_speak() {
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        let with = |name: &str, last: u8, version: Option<&str>, open: bool| {
+            let mut d = dev(name, last);
+            if let Some(v) = version {
+                let key = dstack::announce::VERSION_KEY;
+                d.txt.insert(key.into(), v.into());
+            }
+            if open {
+                let key = dstack::announce::LEG_FILTER_KEY;
+                d.txt.insert(key.into(), "open".into());
+            }
+            d
+        };
+        let open = |s: &State| -> Vec<String> {
+            let devices = s.view().devices.into_iter();
+            let open = devices.filter(|d| d.leg_filter.as_deref() == Some("open"));
+            open.map(|d| d.name).collect()
+        };
+        s.apply(Change::Added(with("songs", 1, Some("1.7.1"), true)));
+        s.apply(Change::Added(with("wall", 1, Some("1.6.1"), true)));
+        // Another computer's, and one that says no version.
+        s.apply(Change::Added(with("other", 2, Some("1.6.1"), true)));
+        s.apply(Change::Added(with("mute", 3, None, true)));
+        assert_eq!(
+            open(&s),
+            ["mute", "other", "songs"],
+            "the newest one's word"
+        );
+        // 1.10 is newer than 1.9 and 1.7.
+        s.apply(Change::Added(with("send", 1, Some("1.10.0"), false)));
+        assert_eq!(open(&s), ["mute", "other"]);
+        // What the newest says stands.
+        s.apply(Change::Changed(with("send", 1, Some("1.10.0"), true)));
+        assert_eq!(open(&s), ["mute", "other", "send"]);
     }
 
     #[test]
