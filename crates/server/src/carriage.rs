@@ -49,6 +49,8 @@ pub enum Verdict {
     Missing(String),
     /// No flow goes to the receiver and no multicast flow carries it.
     NoFlow,
+    /// A flow carries it, and not one packet of it arrives (#473): that flow.
+    Silent(String),
     /// Not checked, and never flagged: why.
     Unknown(&'static str),
 }
@@ -58,7 +60,7 @@ impl Verdict {
     pub fn bad(&self) -> bool {
         matches!(
             self,
-            Verdict::EmptySlot(_) | Verdict::Missing(_) | Verdict::NoFlow
+            Verdict::EmptySlot(_) | Verdict::Missing(_) | Verdict::NoFlow | Verdict::Silent(_)
         )
     }
 
@@ -69,6 +71,7 @@ impl Verdict {
             Verdict::EmptySlot(_) => "empty-slot",
             Verdict::Missing(_) => "missing",
             Verdict::NoFlow => "no-flow",
+            Verdict::Silent(_) => "silent",
             Verdict::Unknown(_) => "unknown",
         }
     }
@@ -76,7 +79,10 @@ impl Verdict {
     /// The flow it names.
     pub fn flow(&self) -> Option<String> {
         match self {
-            Verdict::Carried(f) | Verdict::EmptySlot(f) | Verdict::Missing(f) => Some(f.clone()),
+            Verdict::Carried(f)
+            | Verdict::EmptySlot(f)
+            | Verdict::Missing(f)
+            | Verdict::Silent(f) => Some(f.clone()),
             Verdict::NoFlow | Verdict::Unknown(_) => None,
         }
     }

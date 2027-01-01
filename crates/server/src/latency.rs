@@ -169,6 +169,54 @@ pub fn remember(beat: &Beat, last: &mut BTreeMap<u16, u32>) {
     }
 }
 
+/// How many heartbeats in a row say 0 for a flow that should be running
+/// before it gets nothing (#473): one a second. A transmitter that starts
+/// again is back sooner, or leaves the subscription unconnected.
+pub const SILENT_BEATS: u32 = 10;
+/// A receiver not heard for longer is unknown, not silent.
+pub const HEARD: Duration = Duration::from_secs(5);
+
+/// A receiver's flows over ARC, and when that read began.
+#[derive(Debug, Clone)]
+pub struct ReadFlows {
+    pub at: Instant,
+    pub flows: BTreeMap<u16, FlowInfo>,
+}
+
+/// Which flows of one receiver get nothing (#473). A receiver says each
+/// second how late a flow's latest packet came; a second without a packet
+/// reads 0, and so does a slot without a flow. So a slot counts only once
+/// its flows were read after it fell silent and it still feeds a channel:
+/// a change of the patch moves a channel to another slot up to a minute
+/// before the description here follows.
+#[derive(Debug, Default)]
+pub struct Quiet {
+    /// Per slot that reads 0: since when, and for how many heartbeats.
+    zero: BTreeMap<u16, (Instant, u32)>,
+    heard: Option<Instant>,
+}
+
+impl Quiet {
+    /// Counts one heartbeat's samples (one that carries them).
+    pub fn beat(&mut self, samples: &[Sample], now: Instant) {
+        self.heard = Some(now);
+        let _ = samples;
+    }
+
+    /// The flows that get nothing, by what they feed.
+    pub fn silent(&self, read: &ReadFlows, now: Instant) -> Vec<FlowInfo> {
+        let _ = (read, now, &self.zero);
+        Vec::new()
+    }
+
+    /// Whether a slot is silent long enough and the flows, read at `read`,
+    /// were not read since it fell silent: they are read again now.
+    pub fn asks(&self, read: Instant) -> bool {
+        let _ = read;
+        false
+    }
+}
+
 /// Starts the recorder: the heartbeat thread, and the flows thread that
 /// keeps each receiver's flows read (so a slow device never holds the
 /// heartbeats up).
@@ -492,6 +540,77 @@ mod tests {
             beat_samples(&beat(50_003), &active, &mut last, 3)[0].late,
             3
         );
+    }
+
+    fn music() -> FlowInfo {
+        FlowInfo {
+            channels: vec!["CG IN L".into(), "CG IN R".into()],
+            sources: vec!["songplayer-snv".into()],
+            ..FlowInfo::default()
+        }
+    }
+
+    /// Each slot's peak in one heartbeat.
+    fn peaks(of: &[(u16, u32)]) -> Vec<Sample> {
+        of.iter()
+            .map(|&(slot, peak_us)| Sample {
+                slot,
+                t: 0,
+                peak_us,
+                late: 0,
+            })
+            .collect()
+    }
+
+    /// SNV, 1.1.2027, 16:39:37 to 16:55:30 CET: SongPlayer's flow to the FOH
+    /// card read 0 every second, the card's other flows as always (#473).
+    #[test]
+    fn a_flow_that_reads_nothing_is_silent_once_its_flows_were_read_again() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let flows = |read: u64| ReadFlows {
+            at: at(read),
+            flows: [(1, music()), (3, FlowInfo::default())].into(),
+        };
+        let mut q = Quiet::default();
+        q.beat(&peaks(&[(1, 2031), (3, 62)]), at(1));
+        for s in 2..=10 {
+            q.beat(&peaks(&[(1, 0), (3, 62)]), at(s));
+        }
+        assert!(!q.asks(at(0)), "nine seconds are a program that starts");
+        q.beat(&peaks(&[(1, 0), (3, 62)]), at(11));
+        assert!(q.asks(at(0)), "its flows are read again at once");
+        assert!(
+            q.silent(&flows(0), at(11)).is_empty(),
+            "the flows read before it fell silent may be another patch's"
+        );
+        assert!(!q.asks(at(12)));
+        assert_eq!(q.silent(&flows(12), at(12)), [music()]);
+        // The slot no longer feeds anything: unpatched.
+        let bare = ReadFlows {
+            at: at(12),
+            flows: BTreeMap::new(),
+        };
+        assert!(q.silent(&bare, at(12)).is_empty());
+        // One packet is enough: it receives.
+        q.beat(&peaks(&[(1, 1958), (3, 62)]), at(13));
+        assert!(q.silent(&flows(12), at(13)).is_empty() && !q.asks(at(0)));
+    }
+
+    #[test]
+    fn a_receiver_that_is_not_heard_is_unknown_and_not_silent() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let read = ReadFlows {
+            at: at(12),
+            flows: [(1, music())].into(),
+        };
+        let mut q = Quiet::default();
+        for s in 1..=12 {
+            q.beat(&peaks(&[(1, 0)]), at(s));
+        }
+        assert_eq!(q.silent(&read, at(14)), [music()]);
+        assert!(q.silent(&read, at(18)).is_empty());
     }
 
     #[test]
