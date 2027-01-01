@@ -5,7 +5,6 @@
 //! ([`super::host::ServerHost`], #217) is this box's mcontrol server:
 //! a rename its sender asks re-routes receivers only through it.
 
-use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +14,7 @@ use std::time::Duration;
 use dstack_far::bridge::{Bridge, Options};
 use dstack_far::rename::RenameHost;
 use tracing::{error, info};
+use wstack_keep::{For, replace};
 
 use super::{BridgeConfig, BridgeJson, StatusFile, on_leg, status_path};
 use crate::Config;
@@ -29,14 +29,10 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Writes `file` to `path` whole (a temporary file renamed over it), so a
-/// reader never sees half of it.
+/// Writes `file` to `path` whole, so a reader never sees half of it.
 pub fn write_status(path: &Path, file: &StatusFile) -> std::io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(&serde_json::to_vec(file).map_err(std::io::Error::other)?)?;
-    f.sync_data()?;
-    std::fs::rename(&tmp, path)
+    let text = serde_json::to_vec(file).map_err(std::io::Error::other)?;
+    replace(path, &text, For::Everybody)
 }
 
 /// Runs `sender`'s bridge from `cfg` until `stop` (SIGTERM) or the bridge

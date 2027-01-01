@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use wstack_keep::{For, replace};
 
 /// What the file holds, `what` it is in its error's words; none when there
 /// is no file yet.
@@ -20,29 +21,15 @@ pub(super) fn load<T: DeserializeOwned + Default>(path: &Path, what: &str) -> Re
     }
 }
 
-/// Writes the file whole: a temporary file beside it, on the disk
-/// (`sync_all`) before it is renamed over the file, then the directory
-/// synced, so neither a crash nor a power cut leaves half a file or an
-/// empty one.
+/// Writes the file whole (`wstack-keep`): neither a crash nor a power cut
+/// leaves half a file or an empty one. Its directory is made when there is
+/// none.
 pub(super) fn save<T: Serialize>(path: &Path, all: &T) -> Result<(), String> {
-    let dir = path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let dir = path.parent().unwrap_or(Path::new(""));
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let text = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    let write = |tmp: &Path| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(tmp)?;
-        std::io::Write::write_all(&mut f, text.as_bytes())?;
-        f.sync_all()
-    };
-    write(&tmp).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename to {}: {e}", path.display()))?;
-    // The rename itself on the disk: the directory's entry.
-    std::fs::File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| format!("sync {}: {e}", dir.display()))
+    replace(path, text.as_bytes(), For::Everybody)
+        .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 #[cfg(test)]
