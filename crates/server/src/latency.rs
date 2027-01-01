@@ -12,7 +12,7 @@
 //! channels, sources) and records a changed description; every
 //! [`ROLLUP_EVERY`] it rolls the history up.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -169,6 +169,71 @@ pub fn remember(beat: &Beat, last: &mut BTreeMap<u16, u32>) {
     }
 }
 
+/// How many heartbeats in a row say 0 for a flow that should be running
+/// before it gets nothing (#473): one a second. A transmitter that starts
+/// again is back sooner, or leaves the subscription unconnected.
+pub const SILENT_BEATS: u32 = 10;
+/// A receiver not heard for longer is unknown, not silent.
+pub const HEARD: Duration = Duration::from_secs(5);
+
+/// A receiver's flows over ARC, and when that read began.
+#[derive(Debug, Clone)]
+pub struct ReadFlows {
+    pub at: Instant,
+    pub flows: BTreeMap<u16, FlowInfo>,
+}
+
+/// Which flows of one receiver get nothing (#473). A receiver says each
+/// second how late a flow's latest packet came; a second without a packet
+/// reads 0, and so does a slot without a flow. So a slot counts only once
+/// its flows were read after it fell silent and it still feeds a channel:
+/// a change of the patch moves a channel to another slot up to a minute
+/// before the description here follows.
+#[derive(Debug, Default)]
+pub struct Quiet {
+    /// Per slot that reads 0: since when, and for how many heartbeats.
+    zero: BTreeMap<u16, (Instant, u32)>,
+    heard: Option<Instant>,
+}
+
+impl Quiet {
+    /// Counts one heartbeat's samples (one that carries them).
+    pub fn beat(&mut self, samples: &[Sample], now: Instant) {
+        self.heard = Some(now);
+        let zero = |slot: u16| samples.iter().any(|s| s.slot == slot && s.peak_us == 0);
+        self.zero.retain(|slot, _| zero(*slot));
+        for s in samples.iter().filter(|s| s.peak_us == 0) {
+            let z = self.zero.entry(s.slot).or_insert((now, 0));
+            z.1 = z.1.saturating_add(1);
+        }
+    }
+
+    /// The flows that get nothing, by what they feed.
+    pub fn silent(&self, read: &ReadFlows, now: Instant) -> Vec<FlowInfo> {
+        if self.heard.is_none_or(|at| now.duration_since(at) > HEARD) {
+            return Vec::new();
+        }
+        self.long()
+            .filter(|(_, since)| *since <= read.at)
+            .filter_map(|(slot, _)| read.flows.get(&slot).cloned())
+            .collect()
+    }
+
+    /// Whether a slot is silent long enough and the flows, read at `read`,
+    /// were not read since it fell silent: they are read again now.
+    pub fn asks(&self, read: Instant) -> bool {
+        self.long().any(|(_, since)| since > read)
+    }
+
+    /// The slots silent for [`SILENT_BEATS`], and since when.
+    fn long(&self) -> impl Iterator<Item = (u16, Instant)> + '_ {
+        self.zero
+            .iter()
+            .filter(|(_, (_, beats))| *beats >= SILENT_BEATS)
+            .map(|(slot, (since, _))| (*slot, *since))
+    }
+}
+
 /// Starts the recorder: the heartbeat thread, and the flows thread that
 /// keeps each receiver's flows read (so a slow device never holds the
 /// heartbeats up).
@@ -192,9 +257,18 @@ pub fn start(dante: Shared, store: Arc<Store>, stop: Arc<AtomicBool>) {
         .expect("spawn the recorder");
 }
 
-/// Each receiver's flows as last read, by name (lowercase); shared, so a
-/// heartbeat takes them without copying.
-type Flows = Arc<Mutex<HashMap<String, Arc<BTreeMap<u16, FlowInfo>>>>>;
+/// What the heartbeats and the flows thread tell each other.
+#[derive(Default)]
+struct Described {
+    /// Each receiver's flows as last read, by name (lowercase); shared, so
+    /// a heartbeat takes them without copying.
+    flows: HashMap<String, Arc<ReadFlows>>,
+    /// Receivers whose flows are read again before [`FLOWS_EVERY`] is over
+    /// ([`Quiet::asks`]).
+    again: BTreeSet<String>,
+}
+
+type Flows = Arc<Mutex<Described>>;
 
 /// What the recorder keeps per receiver.
 #[derive(Default)]
@@ -206,6 +280,33 @@ struct Receiving {
     held: Option<Vec<Sample>>,
     buffer: Vec<Sample>,
     stored: u64,
+    quiet: Quiet,
+    /// Its flows that get nothing, as last told ([`tell`]).
+    silent: Vec<FlowInfo>,
+}
+
+/// Tells the device state which flows of `r` get nothing now, when that
+/// changed: a write lock a second for every receiver would hold up the pages.
+fn tell(dante: &Shared, r: &mut Receiving, now: Vec<FlowInfo>) {
+    if now == r.silent {
+        return;
+    }
+    let from = |f: &[FlowInfo]| {
+        let mut names: Vec<String> = f.iter().flat_map(|f| f.sources.clone()).collect();
+        names.sort();
+        names.dedup();
+        names.join(", ")
+    };
+    if now.is_empty() {
+        info!(device = %r.name, from = %from(&r.silent), "recorder: every flow receives again, or the receiver is not heard");
+    } else {
+        warn!(device = %r.name, from = %from(&now), "recorder: nothing arrives on a running flow");
+    }
+    dante
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_silent(&r.name, now.clone());
+    r.silent = now;
 }
 
 fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
@@ -236,10 +337,17 @@ fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
                 if !keep {
                     release(&mut r.held, &mut r.buffer);
                     flush(store, r);
+                    tell(dante, r, Vec::new());
                     info!(device = %r.name, samples = r.stored, "recorder: receiver gone");
                 }
                 keep
             });
+            // One whose heartbeat stays away is not silent any more: unknown.
+            for r in state.values_mut().filter(|r| !r.silent.is_empty()) {
+                if r.quiet.heard.is_none_or(|at| at.elapsed() > HEARD) {
+                    tell(dante, r, Vec::new());
+                }
+            }
             // The listener follows our address on the Dante interface.
             if listening.as_ref().map(|(at, _, _)| *at) != ip {
                 listening = None;
@@ -265,9 +373,10 @@ fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
                     let active = flows
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
+                        .flows
                         .get(&key)
                         .cloned();
-                    let r = state.entry(key).or_default();
+                    let r = state.entry(key.clone()).or_default();
                     r.name.clone_from(&d.name);
                     let Some(active) = active else {
                         remember(&beat, &mut r.last_late);
@@ -275,7 +384,16 @@ fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
                     };
                     // Stamped as it is taken: the beat loop waits on nothing
                     // but the store, and a second written twice is merged.
-                    let samples = beat_samples(&beat, &active, &mut r.last_late, unix_now());
+                    let samples = beat_samples(&beat, &active.flows, &mut r.last_late, unix_now());
+                    if beat.lateness.is_some() {
+                        let now = Instant::now();
+                        r.quiet.beat(&samples, now);
+                        if r.quiet.asks(active.at) {
+                            let mut f = flows.lock().unwrap_or_else(|e| e.into_inner());
+                            f.again.insert(key);
+                        }
+                        tell(dante, r, r.quiet.silent(&active, now));
+                    }
                     settle(&mut r.held, samples, &mut r.buffer);
                 }
             }
@@ -330,6 +448,7 @@ fn read_flows_loop(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flo
         flows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .flows
             .retain(|k, _| names.contains(k));
         if let Some(ip) = ip {
             for (_, d) in &receivers {
@@ -337,10 +456,16 @@ fn read_flows_loop(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flo
                     break;
                 }
                 let key = d.name.to_ascii_lowercase();
-                if read_at.get(&key).is_some_and(|t| t.elapsed() < FLOWS_EVERY) {
+                let again = flows
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .again
+                    .remove(&key);
+                if !again && read_at.get(&key).is_some_and(|t| t.elapsed() < FLOWS_EVERY) {
                     continue;
                 }
-                read_at.insert(key.clone(), Instant::now());
+                let at = Instant::now();
+                read_at.insert(key.clone(), at);
                 match read_flows(ip, d, &seq, &requests, stop) {
                     Ok(f) => {
                         let now = unix_now();
@@ -349,11 +474,12 @@ fn read_flows_loop(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flo
                                 warn!(device = %d.name, error = %e, "recorder: flow not stored");
                             }
                         }
-                        let mut map = flows.lock().unwrap_or_else(|e| e.into_inner());
-                        if map.get(&key).is_none_or(|m| m.is_empty()) && !f.is_empty() {
+                        let mut all = flows.lock().unwrap_or_else(|e| e.into_inner());
+                        let before = all.flows.get(&key);
+                        if before.is_none_or(|m| m.flows.is_empty()) && !f.is_empty() {
                             info!(device = %d.name, flows = f.len(), "recorder: recording");
                         }
-                        map.insert(key, Arc::new(f));
+                        all.flows.insert(key, Arc::new(ReadFlows { at, flows: f }));
                     }
                     Err(e) => warn!(device = %d.name, error = %e, "recorder: flows not read"),
                 }
@@ -492,6 +618,77 @@ mod tests {
             beat_samples(&beat(50_003), &active, &mut last, 3)[0].late,
             3
         );
+    }
+
+    fn music() -> FlowInfo {
+        FlowInfo {
+            channels: vec!["CG IN L".into(), "CG IN R".into()],
+            sources: vec!["songplayer-snv".into()],
+            ..FlowInfo::default()
+        }
+    }
+
+    /// Each slot's peak in one heartbeat.
+    fn peaks(of: &[(u16, u32)]) -> Vec<Sample> {
+        of.iter()
+            .map(|&(slot, peak_us)| Sample {
+                slot,
+                t: 0,
+                peak_us,
+                late: 0,
+            })
+            .collect()
+    }
+
+    /// SNV, 1.1.2027, 16:39:37 to 16:55:30 CET: SongPlayer's flow to the FOH
+    /// card read 0 every second, the card's other flows as always (#473).
+    #[test]
+    fn a_flow_that_reads_nothing_is_silent_once_its_flows_were_read_again() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let flows = |read: u64| ReadFlows {
+            at: at(read),
+            flows: [(1, music()), (3, FlowInfo::default())].into(),
+        };
+        let mut q = Quiet::default();
+        q.beat(&peaks(&[(1, 2031), (3, 62)]), at(1));
+        for s in 2..=10 {
+            q.beat(&peaks(&[(1, 0), (3, 62)]), at(s));
+        }
+        assert!(!q.asks(at(0)), "nine seconds are a program that starts");
+        q.beat(&peaks(&[(1, 0), (3, 62)]), at(11));
+        assert!(q.asks(at(0)), "its flows are read again at once");
+        assert!(
+            q.silent(&flows(0), at(11)).is_empty(),
+            "the flows read before it fell silent may be another patch's"
+        );
+        assert!(!q.asks(at(12)));
+        assert_eq!(q.silent(&flows(12), at(12)), [music()]);
+        // The slot no longer feeds anything: unpatched.
+        let bare = ReadFlows {
+            at: at(12),
+            flows: BTreeMap::new(),
+        };
+        assert!(q.silent(&bare, at(12)).is_empty());
+        // One packet is enough: it receives.
+        q.beat(&peaks(&[(1, 1958), (3, 62)]), at(13));
+        assert!(q.silent(&flows(12), at(13)).is_empty() && !q.asks(at(0)));
+    }
+
+    #[test]
+    fn a_receiver_that_is_not_heard_is_unknown_and_not_silent() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let read = ReadFlows {
+            at: at(12),
+            flows: [(1, music())].into(),
+        };
+        let mut q = Quiet::default();
+        for s in 1..=12 {
+            q.beat(&peaks(&[(1, 0)]), at(s));
+        }
+        assert_eq!(q.silent(&read, at(14)), [music()]);
+        assert!(q.silent(&read, at(18)).is_empty());
     }
 
     #[test]

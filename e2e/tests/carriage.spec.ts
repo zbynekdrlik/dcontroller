@@ -6,7 +6,7 @@ import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
 // real unicast flow to itself for it: the live read names that flow on the
 // RX row. dstack-dev cannot hold a flow with an empty slot (`tx-end` ends the
 // whole flow, and the receiver then reports the subscription stopped), so
-// the flagged path (alarm, red line, tiles, log) is covered by the unit
+// the flagged path of such a slot (alarm, red line, tiles, log) is covered by the unit
 // tests in crates/server/src/carriage and crates/web/src/carriage.rs.
 const DEVICE = "dc-e2e-device";
 
@@ -65,5 +65,54 @@ test("a subscription a live flow carries names its flow on the RX row, with no a
       .filter({ has: page.getByRole("cell", { name: "Spare 3", exact: true }) })
       .getByTestId("rx-carriage"),
   ).toHaveCount(0);
+  expect(msgs).toEqual([]);
+});
+
+// #473: SongPlayer's flow to the FOH card stood on both sides and its packets
+// were dropped on the way (SNV, 1.1.2027); every page said connected. dstack's
+// own receiver cannot stand in for the card: with its packets dropped by a
+// packet filter it lets go of the flow after 6 s and says "Unresolved" itself
+// (tried here, 1.1.2027). So the server's real answer carries the state the
+// card's check gets; how it comes to it is in the unit tests of `latency.rs`
+// and `dante.rs`.
+test("a connection that gets nothing is said on every page and on its row", async ({ page }) => {
+  test.setTimeout(120_000);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await page.goto(`/#map/device/${DEVICE}`);
+  await expect
+    .poll(async () => (await stageL(page))?.state, { timeout: 90_000, intervals: [2_000] })
+    .toBe("carried");
+  const alarm = page.getByTestId("carriage-alarm");
+  await expect(alarm).toHaveCount(0);
+
+  let silent = true;
+  await page.route("**/api/devices", async (route) => {
+    const answer = await route.fetch();
+    const d = (await answer.json()) as { devices: { name: string; carriage?: Check[] }[] };
+    const check = d.devices.find((x) => x.name === DEVICE)?.carriage?.find((c) => c.rx_label === "Stage L");
+    if (silent && check) Object.assign(check, { state: "silent", flagged: true });
+    await route.fulfill({ response: answer, json: d });
+  });
+  await expect(alarm).toContainText(`Subscribed, but gets nothing: ${DEVICE} 1 · Stage L`, { timeout: 30_000 });
+  await expect(alarm).toContainText(/nothing arrives, slot \d+ unicast .* -> 10\.199\.0\.1:\d+/);
+  const row = page
+    .getByTestId("map-device-body")
+    .getByTestId("rx-channel")
+    .filter({ has: page.getByRole("cell", { name: "Stage L", exact: true }) });
+  const carriage = row.getByTestId("rx-carriage");
+  await expect(carriage).toHaveAttribute("data-state", "silent");
+  await expect(carriage).toHaveClass(/bad/);
+  await expect(carriage).toContainText("nothing arrives");
+  await expect(row.getByTestId("rx-status")).toHaveClass(/err/);
+
+  silent = false;
+  await expect(alarm).toHaveCount(0, { timeout: 30_000 });
+  await expect(carriage).toHaveAttribute("data-state", "carried");
+  await expect(row.getByTestId("rx-status")).toHaveClass(/ok/);
+  await page.unrouteAll({ behavior: "wait" });
   expect(msgs).toEqual([]);
 });

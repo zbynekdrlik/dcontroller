@@ -27,10 +27,24 @@ pub fn alarm(d: &Devices) -> Option<String> {
         1 => String::new(),
         n => format!(" (and {} more)", n - 1),
     };
-    Some(format!(
-        "Subscribed, but no live flow carries it: {rx} {}{more}",
-        c.text()
-    ))
+    let what = if c.silent() {
+        "gets nothing"
+    } else {
+        "no live flow carries it"
+    };
+    Some(format!("Subscribed, but {what}: {rx} {}{more}", c.text()))
+}
+
+/// The flagged channels of one line, counted in the words of its label: not
+/// one packet arrives for a channel a flow carries (#473), or no flow
+/// carries them. `None` when there is none.
+pub fn count_words(bad: &[&Carriage]) -> Option<String> {
+    let what = if bad.iter().all(|c| c.silent()) {
+        "not received"
+    } else {
+        "not carried"
+    };
+    (!bad.is_empty()).then(|| format!("{} {what}", bad.len()))
 }
 
 /// The check of RX channel `r` among a device's checks.
@@ -91,6 +105,32 @@ mod tests {
             }],
             ..Devices::default()
         }
+    }
+
+    /// #473: a flow carries them and nothing arrives.
+    #[test]
+    fn a_channel_that_gets_nothing_says_so_in_every_place() {
+        let silent = check(1, "silent", true);
+        assert_eq!(
+            alarm(&devices(vec![silent.clone()])).as_deref(),
+            Some(
+                "Subscribed, but gets nothing: tascam 1 · in 1 ← iem-mixer 6 · ch 6: nothing arrives, slot 2 unicast -,3,12,14 -> 10.0.0.5:4321"
+            )
+        );
+        let (text, bad) = row_text(&silent).unwrap();
+        assert!(bad && text.contains("nothing arrives"), "{text}");
+        assert_eq!(row_text(&check(1, "silent", false)), None);
+        let (empty, two) = (check(3, "empty-slot", true), check(2, "silent", true));
+        assert_eq!(count_words(&[]), None);
+        assert_eq!(
+            count_words(&[&silent, &two]).as_deref(),
+            Some("2 not received")
+        );
+        // Both kinds on one line: what is worse to find is said.
+        assert_eq!(
+            count_words(&[&silent, &empty]).as_deref(),
+            Some("2 not carried")
+        );
     }
 
     #[test]

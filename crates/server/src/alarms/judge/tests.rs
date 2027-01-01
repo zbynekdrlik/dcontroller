@@ -210,6 +210,68 @@ fn receiver(device: &str, gaps: u64, ago: u64) -> api::losses::LossNode {
     }
 }
 
+/// Flagged connections of the receiver `to`, which is on the list: transmitter and RX channel.
+fn unfed(r: &mut Reads, to: &str, from: &[(&str, u16)]) {
+    let devices = &mut r.dante.devices.devices;
+    devices.retain(|d| d.name != to);
+    devices.push(api::Device {
+        name: to.into(),
+        ..api::Device::default()
+    });
+    devices.last_mut().expect("pushed").carriage = from
+        .iter()
+        .map(|&(device, rx_channel)| api::Carriage {
+            rx_channel,
+            rx_label: format!("in {rx_channel}"),
+            source: api::Source {
+                channel: "01".into(),
+                device: device.into(),
+            },
+            state: "silent".into(),
+            flagged: true,
+            ..api::Carriage::default()
+        })
+        .collect();
+}
+
+/// SNV, 1.1.2027: nothing of SongPlayer arrived at the FOH card for 16
+/// minutes, and no alarm could have started (#473).
+#[test]
+fn a_receiver_that_gets_nothing_is_one_alarm_that_names_who_it_hears_nothing_of() {
+    let mut r = well();
+    unfed(
+        &mut r,
+        "dsg",
+        &[
+            ("songplayer-snv", 27),
+            ("songplayer-snv", 28),
+            ("band-snv", 3),
+        ],
+    );
+    let dsg = |r: &Reads| judge(&[], r, &[]).remove("unfed:dsg");
+    let Some(Verdict::Wrong(w)) = dsg(&r) else {
+        panic!("no alarm");
+    };
+    assert_eq!(
+        w.words,
+        "dsg gets nothing of band-snv (3 · in 3), songplayer-snv (27 · in 27, 28 · in 28)"
+    );
+    // Not confirmed yet, and carried again.
+    for c in &mut r
+        .dante
+        .devices
+        .devices
+        .iter_mut()
+        .flat_map(|d| &mut d.carriage)
+    {
+        c.flagged = false;
+    }
+    assert!(matches!(dsg(&r), Some(Verdict::Over(""))));
+    // A list that stands still tells nothing of it.
+    r.dante.silent = STUCK + Duration::from_secs(1);
+    assert!(dsg(&r).is_none());
+}
+
 /// SNV, 27.12.2026: 4 % of what `iem-snv` received never came for an hour,
 /// and no alarm could start.
 #[test]
@@ -1723,6 +1785,17 @@ fn faults() -> Vec<Fault> {
             vec!["losing:stream-snv-obs".into()],
         ),
         (
+            "nothing of the songs arrives at the FOH card",
+            |r| {
+                unfed(
+                    r,
+                    "foh-card-snv",
+                    &[("songplayer-snv", 27), ("songplayer-snv", 28)],
+                )
+            },
+            vec!["unfed:foh-card-snv".into()],
+        ),
+        (
             "strih's mDNS hub dead",
             |r| {
                 let id = format!("{STRIH}:8712");
@@ -1941,6 +2014,7 @@ fn an_open_alarm_whose_thing_is_gone_is_over_and_says_so() {
         ("capture:cam9", Some("no longer in the video node list")),
         ("clock:old-amp", Some("no longer on the network")),
         ("losing:old-amp", Some("no longer on the network")),
+        ("unfed:old-amp", Some("no longer on the network")),
         ("clock-service:10.0.0.9:8898", Some("no longer asked")),
         ("mdns-hub:10.0.0.9:8712", Some("no longer asked")),
         ("a:word of a newer version", None),

@@ -196,15 +196,15 @@ pub struct Dressed {
 
 /// The line's text from its `latency` label, its late packets in the
 /// window and whether they are enough to colour it (`measured`: it has
-/// figures), its `uncarried` channels (#163, which win: the line says "N
-/// not carried") and its resend part; `window` in words
+/// figures), its `uncarried` channels in words (`carriage::count_words`,
+/// #163, which win over the rest) and its resend part; `window` in words
 /// (`map::Span::late_words`).
 pub fn dress(
     rs: Option<&OnLine>,
     latency: String,
     (late, coloured): (u64, bool),
     measured: bool,
-    uncarried: usize,
+    uncarried: Option<String>,
     window: &str,
 ) -> Dressed {
     let label = [Some(latency), rs.and_then(|r| r.label.clone())]
@@ -213,10 +213,10 @@ pub fn dress(
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    if uncarried > 0 {
+    if uncarried.is_some() {
         return Dressed {
             label,
-            lost: Some(format!("{uncarried} not carried")),
+            lost: uncarried,
             trouble: true,
             words: None,
         };
@@ -494,7 +494,7 @@ mod tests {
             "13 ms".into(),
             (2, true),
             true,
-            0,
+            None,
             "in the last hour",
         );
         assert_eq!(d.label, "13 ms · \u{21bb} 1 280");
@@ -510,7 +510,7 @@ mod tests {
             String::new(),
             (0, false),
             false,
-            0,
+            None,
             "in the last hour",
         );
         assert_eq!(d.label, "\u{21bb} 1 280");
@@ -521,7 +521,7 @@ mod tests {
             "13 ms".into(),
             (0, false),
             true,
-            0,
+            None,
             "in the last hour",
         );
         assert_eq!(
@@ -534,7 +534,7 @@ mod tests {
             "13 ms".into(),
             (0, false),
             true,
-            1,
+            Some("1 not carried".into()),
             "in the last hour",
         );
         assert_eq!(

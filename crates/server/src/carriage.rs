@@ -11,6 +11,11 @@
 //! raise a false alarm right after a patch change), and logs a `status`
 //! entry (`what` = [`FLOW`]) when a subscription is flagged and when it
 //! leaves that state.
+//!
+//! A flow that stands on both sides is not yet sound: on 1.1.2027 the FOH
+//! card got no packet of SongPlayer's for 16 minutes while the flow was
+//! listed (#473). So one the receiver's own heartbeats say nothing arrives
+//! on (`latency::Quiet`) is [`Verdict::Silent`], and goes the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -49,6 +54,8 @@ pub enum Verdict {
     Missing(String),
     /// No flow goes to the receiver and no multicast flow carries it.
     NoFlow,
+    /// A flow carries it, and not one packet of it arrives (#473): that flow.
+    Silent(String),
     /// Not checked, and never flagged: why.
     Unknown(&'static str),
 }
@@ -58,7 +65,7 @@ impl Verdict {
     pub fn bad(&self) -> bool {
         matches!(
             self,
-            Verdict::EmptySlot(_) | Verdict::Missing(_) | Verdict::NoFlow
+            Verdict::EmptySlot(_) | Verdict::Missing(_) | Verdict::NoFlow | Verdict::Silent(_)
         )
     }
 
@@ -69,6 +76,7 @@ impl Verdict {
             Verdict::EmptySlot(_) => "empty-slot",
             Verdict::Missing(_) => "missing",
             Verdict::NoFlow => "no-flow",
+            Verdict::Silent(_) => "silent",
             Verdict::Unknown(_) => "unknown",
         }
     }
@@ -76,7 +84,10 @@ impl Verdict {
     /// The flow it names.
     pub fn flow(&self) -> Option<String> {
         match self {
-            Verdict::Carried(f) | Verdict::EmptySlot(f) | Verdict::Missing(f) => Some(f.clone()),
+            Verdict::Carried(f)
+            | Verdict::EmptySlot(f)
+            | Verdict::Missing(f)
+            | Verdict::Silent(f) => Some(f.clone()),
             Verdict::NoFlow | Verdict::Unknown(_) => None,
         }
     }
@@ -421,9 +432,14 @@ impl Tracker {
                     }
                 }
                 _ => {
-                    if self.flagged.remove(&key).is_some() {
+                    if let Some(f) = self.flagged.remove(&key) {
+                        let again = if f.shown.silent() {
+                            "arrives"
+                        } else {
+                            "carried"
+                        };
                         let msg =
-                            format!("carried again: {}", c.verdict.flow().unwrap_or_default());
+                            format!("{again} again: {}", c.verdict.flow().unwrap_or_default());
                         out.entries.push(entry(c, &c.view(false), true, msg, unix));
                     }
                     shown.push(c.view(false));

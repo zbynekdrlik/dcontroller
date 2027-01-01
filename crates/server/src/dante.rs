@@ -23,6 +23,7 @@ use dstack::info::client::{
 use mcontrol_api as api;
 use tracing::{debug, info, warn};
 
+use crate::history::FlowInfo;
 use crate::{carriage, samename};
 
 /// How often a listed device is read again.
@@ -49,6 +50,9 @@ pub struct State {
     carriage: crate::carriage::Tracker,
     /// Per receiver (lower case): its checked subscriptions.
     carried: BTreeMap<String, Vec<api::Carriage>>,
+    /// Per receiver (lower case): its flows that get nothing, as its own
+    /// heartbeats say (#473, `latency::Quiet`).
+    silent: BTreeMap<String, Vec<FlowInfo>>,
     /// dstack's same-name warning as last asked (#169).
     same_names: Vec<api::SameName>,
     /// When this discovery started and when its thread last showed life (a
@@ -275,6 +279,7 @@ impl State {
             devices: BTreeMap::new(),
             carriage: carriage::Tracker::default(),
             carried: BTreeMap::new(),
+            silent: BTreeMap::new(),
             same_names: Vec::new(),
             begun: None,
             alive: None,
@@ -298,6 +303,7 @@ impl State {
             devices: BTreeMap::new(),
             carriage: carriage::Tracker::default(),
             carried: BTreeMap::new(),
+            silent: BTreeMap::new(),
             same_names: Vec::new(),
             begun: Some(Instant::now()),
             alive: Some(Instant::now()),
@@ -596,6 +602,30 @@ impl State {
         }
     }
 
+    /// The flows of `receiver` that get nothing now (none: all receive, or
+    /// it is not known).
+    pub fn set_silent(&mut self, receiver: &str, flows: Vec<FlowInfo>) {
+        let key = receiver.to_ascii_lowercase();
+        if flows.is_empty() {
+            self.silent.remove(&key);
+        } else {
+            self.silent.insert(key, flows);
+        }
+    }
+
+    /// Whether RX channel `r` of `receiver` is fed by one of its silent flows.
+    fn gets_nothing(&self, receiver: &str, r: &api::RxChannel, source: &api::Source) -> bool {
+        let same = |a: &String, b: &str| a.eq_ignore_ascii_case(b);
+        self.silent
+            .get(&receiver.to_ascii_lowercase())
+            .is_some_and(|flows| {
+                flows.iter().any(|f| {
+                    f.channels.iter().any(|c| same(c, &r.label))
+                        && f.sources.iter().any(|s| same(s, &source.device))
+                })
+            })
+    }
+
     /// Checks every connected subscription against its transmitter's last
     /// read flows (#163): the log entries of subscriptions flagged or no
     /// longer flagged. A subscription first read as not carried makes its
@@ -638,6 +668,14 @@ impl State {
                 } else {
                     let kind = carriage::Kind::of(r.status.as_deref());
                     carriage::check(&e.device.name, &addrs, source, kind, tx)
+                };
+                let verdict = match verdict {
+                    carriage::Verdict::Carried(f)
+                        if self.gets_nothing(&e.device.name, r, source) =>
+                    {
+                        carriage::Verdict::Silent(f)
+                    }
+                    v => v,
                 };
                 checked.push(carriage::Checked {
                     rx_device: e.device.name.clone(),
@@ -1768,6 +1806,102 @@ mod tests {
             names(s.due(Instant::now() + carriage::FAST)),
             ["band", "desk", "mics"],
             "the receiver, the source it took and the one it left"
+        );
+    }
+
+    /// SNV, 1.1.2027: SongPlayer's flow to the FOH card stood on both sides
+    /// and not one packet of it arrived for 16 minutes; every view said
+    /// connected (#473).
+    #[test]
+    fn a_connected_subscription_that_gets_nothing_is_flagged_and_cleared() {
+        use dstack::arc::flows::{TxFlow, UNICAST};
+        let mut s = State::on("eth1".into(), Ipv4Addr::new(10, 0, 0, 100));
+        let (card, player) = (dev("foh-card", 7), dev("songplayer", 8));
+        let now = Instant::now();
+        let read = |s: &mut State, n: u64| {
+            let flow = TxFlow {
+                id: 101,
+                local_id: 1,
+                flags: UNICAST,
+                channels: vec![1, 0],
+                fpp: 16,
+                bits: 24,
+                destinations: vec![std::net::SocketAddrV4::new(*card.arc.ip(), 14593)],
+            };
+            let at = |channels, flows| Read {
+                channels,
+                settings: None,
+                info: None,
+                clock: None,
+                network: None,
+                port_mode: None,
+                flows,
+            };
+            let rx = rxs("connected", "Subscribed (unicast)", Some("songplayer"));
+            let tx = api::Channels {
+                tx: vec![api::TxChannel {
+                    channel: 1,
+                    label: "Mic".into(),
+                }],
+                rx: vec![],
+            };
+            let flows = Flows {
+                slots: 32,
+                flows: vec![flow],
+                unread: 0,
+            };
+            s.record(&card, Ok(at(rx, None)), now, n);
+            s.record(
+                &player,
+                Ok(at(tx, Some(Ok((flows, ListForm::default()))))),
+                now,
+                n,
+            );
+        };
+        for d in [&card, &player] {
+            s.apply(Change::Added(d.clone()));
+        }
+        read(&mut s, 1);
+        assert!(s.check_carriage(now, 1).is_empty());
+        let shown = |s: &State| {
+            let c = &s.carried["foh-card"][0];
+            (c.state.clone(), c.flagged)
+        };
+        assert_eq!(shown(&s), ("carried".into(), false));
+
+        let music = |source: &str, channel: &str| FlowInfo {
+            channels: vec![channel.into()],
+            sources: vec![source.into()],
+            ..FlowInfo::default()
+        };
+        // Another channel's flow, and another sender's: not this one.
+        s.set_silent(
+            "foh-card",
+            vec![music("songplayer", "Other"), music("band", "Vox")],
+        );
+        s.check_carriage(now, 2);
+        assert_eq!(shown(&s), ("carried".into(), false));
+
+        s.set_silent("FOH-card", vec![music("SongPlayer", "Vox")]);
+        assert!(s.check_carriage(now, 3).is_empty(), "not before a new read");
+        assert_eq!(shown(&s), ("silent".into(), false));
+        read(&mut s, 4);
+        let log = s.check_carriage(now, 4);
+        assert_eq!(shown(&s), ("silent".into(), true));
+        assert_eq!(log.len(), 1);
+        assert!(!log[0].ok);
+        assert_eq!(
+            log[0].message,
+            "2 · Vox ← songplayer 1 · Mic: nothing arrives, slot 1 unicast 1,- -> 10.0.0.7:14593"
+        );
+
+        s.set_silent("foh-card", vec![]);
+        let log = s.check_carriage(now, 5);
+        assert_eq!(shown(&s), ("carried".into(), false));
+        assert!(log[0].ok);
+        assert_eq!(
+            log[0].message,
+            "arrives again: slot 1 unicast 1,- -> 10.0.0.7:14593"
         );
     }
 

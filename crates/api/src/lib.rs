@@ -231,8 +231,9 @@ pub struct Carriage {
     pub flow: Option<String>,
     /// `carried`, `empty-slot` (the flow to the receiver has an empty slot
     /// and no slot carries it), `missing` (no slot carries it) or
-    /// `no-flow` (no flow goes to the receiver), or `unknown` (not
-    /// checked, never flagged: `note` says why).
+    /// `no-flow` (no flow goes to the receiver), `silent` (a flow carries it
+    /// and not one packet of it arrives, #473), or `unknown` (not checked,
+    /// never flagged: `note` says why).
     pub state: String,
     /// Still not carried after the receiver and the transmitter were both
     /// read again: the alarm.
@@ -242,6 +243,11 @@ pub struct Carriage {
 }
 
 impl Carriage {
+    /// Whether a flow carries it and nothing arrives (#473).
+    pub fn silent(&self) -> bool {
+        self.state == "silent"
+    }
+
     /// The alarm's words: receiver channel, TX channel and flow.
     pub fn text(&self) -> String {
         let tx = match self.tx_channel {
@@ -253,8 +259,16 @@ impl Carriage {
             (_, Some(f)) => format!("in no slot of {f}"),
             _ => "no flow to the receiver".to_owned(),
         };
+        let what = if self.silent() {
+            format!(
+                "nothing arrives, {}",
+                self.flow.as_deref().unwrap_or_default()
+            )
+        } else {
+            format!("not carried, {why}")
+        };
         format!(
-            "{} ← {tx}: not carried, {why}",
+            "{} ← {tx}: {what}",
             chan::channel(self.rx_channel, &self.rx_label)
         )
     }

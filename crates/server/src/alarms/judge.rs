@@ -291,6 +291,8 @@ const ENTRY: (u64, u64) = (60, 60);
 const PRODUCTION: (u64, u64) = (30, 30);
 const STILL: (u64, u64) = (30, 30);
 const LOST: (u64, u64) = (10, 60);
+/// The check itself has both ends read twice before it flags a connection.
+const UNFED: (u64, u64) = (10, 30);
 const CAPTURE: (u64, u64) = (30, 60);
 const UNLOCKED: (u64, u64) = (20, 60);
 /// How long a clock is without its lock before that is an alarm when no
@@ -419,6 +421,7 @@ pub fn judge(entries: &[Entry], r: &Reads, open: &[String]) -> Look {
     restarts(r, &mut look);
     clocks(r, &mut look);
     receives::receives(r, &mut look);
+    unfed::unfed(r, &mut look);
     dante(entries, r, &mut look);
     production(entries, r, &mut look);
     history(r, unstored, &mut look);
@@ -1484,7 +1487,7 @@ fn no_longer(key: &str, entries: &[Entry], r: &Reads) -> Option<&'static str> {
                 .any(|n| v.left_out(n))
                 .then_some("left out of the Map"),
         },
-        "clock" | "losing" => {
+        "clock" | "losing" | "unfed" => {
             let d = &r.dante;
             let heard = d.devices.enabled && d.silent <= STUCK && d.ran >= SETTLE;
             (heard && !d.devices.devices.iter().any(|x| same(&x.name, name)))
@@ -1504,6 +1507,7 @@ fn no_longer(key: &str, entries: &[Entry], r: &Reads) -> Option<&'static str> {
 }
 
 mod receives;
+mod unfed;
 
 #[cfg(test)]
 mod tests;

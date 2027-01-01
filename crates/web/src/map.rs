@@ -1629,7 +1629,7 @@ pub fn build(d: &Devices, links: Option<&Links>, span: Span) -> Graph {
                 label,
                 (late, coloured),
                 sum.is_some(),
-                bad.len(),
+                crate::carriage::count_words(&bad),
                 &window,
             );
             let state = if text.trouble {
