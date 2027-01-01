@@ -1938,6 +1938,8 @@ mod tests {
         let (listener, player) = (dev("listener", 7), dev("songplayer", 8));
         let now = Instant::now();
         let read = |s: &mut State, rx: api::Channels, n: u64| {
+            // As the list has it now: a read of an older record is dropped.
+            let player = s.target("songplayer").unwrap().1;
             let at = |channels| Read {
                 channels,
                 ..Read::default()
