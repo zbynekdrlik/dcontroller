@@ -613,6 +613,19 @@ impl State {
         }
     }
 
+    /// Whether RX channel `r` of `receiver` is fed by one of its silent flows.
+    fn gets_nothing(&self, receiver: &str, r: &api::RxChannel, source: &api::Source) -> bool {
+        let same = |a: &String, b: &str| a.eq_ignore_ascii_case(b);
+        self.silent
+            .get(&receiver.to_ascii_lowercase())
+            .is_some_and(|flows| {
+                flows.iter().any(|f| {
+                    f.channels.iter().any(|c| same(c, &r.label))
+                        && f.sources.iter().any(|s| same(s, &source.device))
+                })
+            })
+    }
+
     /// Checks every connected subscription against its transmitter's last
     /// read flows (#163): the log entries of subscriptions flagged or no
     /// longer flagged. A subscription first read as not carried makes its
@@ -655,6 +668,14 @@ impl State {
                 } else {
                     let kind = carriage::Kind::of(r.status.as_deref());
                     carriage::check(&e.device.name, &addrs, source, kind, tx)
+                };
+                let verdict = match verdict {
+                    carriage::Verdict::Carried(f)
+                        if self.gets_nothing(&e.device.name, r, source) =>
+                    {
+                        carriage::Verdict::Silent(f)
+                    }
+                    v => v,
                 };
                 checked.push(carriage::Checked {
                     rx_device: e.device.name.clone(),

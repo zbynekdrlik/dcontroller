@@ -12,7 +12,7 @@
 //! channels, sources) and records a changed description; every
 //! [`ROLLUP_EVERY`] it rolls the history up.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -200,20 +200,37 @@ impl Quiet {
     /// Counts one heartbeat's samples (one that carries them).
     pub fn beat(&mut self, samples: &[Sample], now: Instant) {
         self.heard = Some(now);
-        let _ = samples;
+        let zero = |slot: u16| samples.iter().any(|s| s.slot == slot && s.peak_us == 0);
+        self.zero.retain(|slot, _| zero(*slot));
+        for s in samples.iter().filter(|s| s.peak_us == 0) {
+            let z = self.zero.entry(s.slot).or_insert((now, 0));
+            z.1 = z.1.saturating_add(1);
+        }
     }
 
     /// The flows that get nothing, by what they feed.
     pub fn silent(&self, read: &ReadFlows, now: Instant) -> Vec<FlowInfo> {
-        let _ = (read, now, &self.zero);
-        Vec::new()
+        if self.heard.is_none_or(|at| now.duration_since(at) > HEARD) {
+            return Vec::new();
+        }
+        self.long()
+            .filter(|(_, since)| *since <= read.at)
+            .filter_map(|(slot, _)| read.flows.get(&slot).cloned())
+            .collect()
     }
 
     /// Whether a slot is silent long enough and the flows, read at `read`,
     /// were not read since it fell silent: they are read again now.
     pub fn asks(&self, read: Instant) -> bool {
-        let _ = read;
-        false
+        self.long().any(|(_, since)| since > read)
+    }
+
+    /// The slots silent for [`SILENT_BEATS`], and since when.
+    fn long(&self) -> impl Iterator<Item = (u16, Instant)> + '_ {
+        self.zero
+            .iter()
+            .filter(|(_, (_, beats))| *beats >= SILENT_BEATS)
+            .map(|(slot, (since, _))| (*slot, *since))
     }
 }
 
@@ -240,9 +257,18 @@ pub fn start(dante: Shared, store: Arc<Store>, stop: Arc<AtomicBool>) {
         .expect("spawn the recorder");
 }
 
-/// Each receiver's flows as last read, by name (lowercase); shared, so a
-/// heartbeat takes them without copying.
-type Flows = Arc<Mutex<HashMap<String, Arc<BTreeMap<u16, FlowInfo>>>>>;
+/// What the heartbeats and the flows thread tell each other.
+#[derive(Default)]
+struct Described {
+    /// Each receiver's flows as last read, by name (lowercase); shared, so
+    /// a heartbeat takes them without copying.
+    flows: HashMap<String, Arc<ReadFlows>>,
+    /// Receivers whose flows are read again before [`FLOWS_EVERY`] is over
+    /// ([`Quiet::asks`]).
+    again: BTreeSet<String>,
+}
+
+type Flows = Arc<Mutex<Described>>;
 
 /// What the recorder keeps per receiver.
 #[derive(Default)]
@@ -254,6 +280,33 @@ struct Receiving {
     held: Option<Vec<Sample>>,
     buffer: Vec<Sample>,
     stored: u64,
+    quiet: Quiet,
+    /// Its flows that get nothing, as last told ([`tell`]).
+    silent: Vec<FlowInfo>,
+}
+
+/// Tells the device state which flows of `r` get nothing now, when that
+/// changed: a write lock a second for every receiver would hold up the pages.
+fn tell(dante: &Shared, r: &mut Receiving, now: Vec<FlowInfo>) {
+    if now == r.silent {
+        return;
+    }
+    let from = |f: &[FlowInfo]| {
+        let mut names: Vec<String> = f.iter().flat_map(|f| f.sources.clone()).collect();
+        names.sort();
+        names.dedup();
+        names.join(", ")
+    };
+    if now.is_empty() {
+        info!(device = %r.name, from = %from(&r.silent), "recorder: every flow receives again, or the receiver is not heard");
+    } else {
+        warn!(device = %r.name, from = %from(&now), "recorder: nothing arrives on a running flow");
+    }
+    dante
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_silent(&r.name, now.clone());
+    r.silent = now;
 }
 
 fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
@@ -284,10 +337,17 @@ fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
                 if !keep {
                     release(&mut r.held, &mut r.buffer);
                     flush(store, r);
+                    tell(dante, r, Vec::new());
                     info!(device = %r.name, samples = r.stored, "recorder: receiver gone");
                 }
                 keep
             });
+            // One whose heartbeat stays away is not silent any more: unknown.
+            for r in state.values_mut().filter(|r| !r.silent.is_empty()) {
+                if r.quiet.heard.is_none_or(|at| at.elapsed() > HEARD) {
+                    tell(dante, r, Vec::new());
+                }
+            }
             // The listener follows our address on the Dante interface.
             if listening.as_ref().map(|(at, _, _)| *at) != ip {
                 listening = None;
@@ -313,9 +373,10 @@ fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
                     let active = flows
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
+                        .flows
                         .get(&key)
                         .cloned();
-                    let r = state.entry(key).or_default();
+                    let r = state.entry(key.clone()).or_default();
                     r.name.clone_from(&d.name);
                     let Some(active) = active else {
                         remember(&beat, &mut r.last_late);
@@ -323,7 +384,16 @@ fn run(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flows) {
                     };
                     // Stamped as it is taken: the beat loop waits on nothing
                     // but the store, and a second written twice is merged.
-                    let samples = beat_samples(&beat, &active, &mut r.last_late, unix_now());
+                    let samples = beat_samples(&beat, &active.flows, &mut r.last_late, unix_now());
+                    if beat.lateness.is_some() {
+                        let now = Instant::now();
+                        r.quiet.beat(&samples, now);
+                        if r.quiet.asks(active.at) {
+                            let mut f = flows.lock().unwrap_or_else(|e| e.into_inner());
+                            f.again.insert(key);
+                        }
+                        tell(dante, r, r.quiet.silent(&active, now));
+                    }
                     settle(&mut r.held, samples, &mut r.buffer);
                 }
             }
@@ -378,6 +448,7 @@ fn read_flows_loop(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flo
         flows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .flows
             .retain(|k, _| names.contains(k));
         if let Some(ip) = ip {
             for (_, d) in &receivers {
@@ -385,10 +456,16 @@ fn read_flows_loop(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flo
                     break;
                 }
                 let key = d.name.to_ascii_lowercase();
-                if read_at.get(&key).is_some_and(|t| t.elapsed() < FLOWS_EVERY) {
+                let again = flows
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .again
+                    .remove(&key);
+                if !again && read_at.get(&key).is_some_and(|t| t.elapsed() < FLOWS_EVERY) {
                     continue;
                 }
-                read_at.insert(key.clone(), Instant::now());
+                let at = Instant::now();
+                read_at.insert(key.clone(), at);
                 match read_flows(ip, d, &seq, &requests, stop) {
                     Ok(f) => {
                         let now = unix_now();
@@ -397,11 +474,12 @@ fn read_flows_loop(dante: &Shared, store: &Store, stop: &AtomicBool, flows: &Flo
                                 warn!(device = %d.name, error = %e, "recorder: flow not stored");
                             }
                         }
-                        let mut map = flows.lock().unwrap_or_else(|e| e.into_inner());
-                        if map.get(&key).is_none_or(|m| m.is_empty()) && !f.is_empty() {
+                        let mut all = flows.lock().unwrap_or_else(|e| e.into_inner());
+                        let before = all.flows.get(&key);
+                        if before.is_none_or(|m| m.flows.is_empty()) && !f.is_empty() {
                             info!(device = %d.name, flows = f.len(), "recorder: recording");
                         }
-                        map.insert(key, Arc::new(f));
+                        all.flows.insert(key, Arc::new(ReadFlows { at, flows: f }));
                     }
                     Err(e) => warn!(device = %d.name, error = %e, "recorder: flows not read"),
                 }

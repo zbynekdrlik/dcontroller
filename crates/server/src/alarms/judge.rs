@@ -1487,7 +1487,7 @@ fn no_longer(key: &str, entries: &[Entry], r: &Reads) -> Option<&'static str> {
                 .any(|n| v.left_out(n))
                 .then_some("left out of the Map"),
         },
-        "clock" | "losing" => {
+        "clock" | "losing" | "unfed" => {
             let d = &r.dante;
             let heard = d.devices.enabled && d.silent <= STUCK && d.ran >= SETTLE;
             (heard && !d.devices.devices.iter().any(|x| same(&x.name, name)))

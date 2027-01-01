@@ -27,17 +27,24 @@ pub fn alarm(d: &Devices) -> Option<String> {
         1 => String::new(),
         n => format!(" (and {} more)", n - 1),
     };
-    Some(format!(
-        "Subscribed, but no live flow carries it: {rx} {}{more}",
-        c.text()
-    ))
+    let what = if c.silent() {
+        "gets nothing"
+    } else {
+        "no live flow carries it"
+    };
+    Some(format!("Subscribed, but {what}: {rx} {}{more}", c.text()))
 }
 
 /// The flagged channels of one line, counted in the words of its label: not
 /// one packet arrives for a channel a flow carries (#473), or no flow
 /// carries them. `None` when there is none.
 pub fn count_words(bad: &[&Carriage]) -> Option<String> {
-    (!bad.is_empty()).then(|| format!("{} not carried", bad.len()))
+    let what = if bad.iter().all(|c| c.silent()) {
+        "not received"
+    } else {
+        "not carried"
+    };
+    (!bad.is_empty()).then(|| format!("{} {what}", bad.len()))
 }
 
 /// The check of RX channel `r` among a device's checks.

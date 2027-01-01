@@ -210,10 +210,15 @@ fn receiver(device: &str, gaps: u64, ago: u64) -> api::losses::LossNode {
     }
 }
 
-/// Flagged connections of the listed receiver `to`: transmitter and RX channel.
+/// Flagged connections of the receiver `to`, which is on the list: transmitter and RX channel.
 fn unfed(r: &mut Reads, to: &str, from: &[(&str, u16)]) {
-    let d = r.dante.devices.devices.iter_mut().find(|d| d.name == to);
-    d.expect("listed").carriage = from
+    let devices = &mut r.dante.devices.devices;
+    devices.retain(|d| d.name != to);
+    devices.push(api::Device {
+        name: to.into(),
+        ..api::Device::default()
+    });
+    devices.last_mut().expect("pushed").carriage = from
         .iter()
         .map(|&(device, rx_channel)| api::Carriage {
             rx_channel,
@@ -1780,9 +1785,15 @@ fn faults() -> Vec<Fault> {
             vec!["losing:stream-snv-obs".into()],
         ),
         (
-            "nothing of the songs arrives at the mixer",
-            |r| unfed(r, "dsg", &[("songplayer-snv", 27), ("songplayer-snv", 28)]),
-            vec!["unfed:dsg".into()],
+            "nothing of the songs arrives at the FOH card",
+            |r| {
+                unfed(
+                    r,
+                    "foh-card-snv",
+                    &[("songplayer-snv", 27), ("songplayer-snv", 28)],
+                )
+            },
+            vec!["unfed:foh-card-snv".into()],
         ),
         (
             "strih's mDNS hub dead",

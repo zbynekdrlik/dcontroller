@@ -11,6 +11,11 @@
 //! raise a false alarm right after a patch change), and logs a `status`
 //! entry (`what` = [`FLOW`]) when a subscription is flagged and when it
 //! leaves that state.
+//!
+//! A flow that stands on both sides is not yet sound: on 1.1.2027 the FOH
+//! card got no packet of SongPlayer's for 16 minutes while the flow was
+//! listed (#473). So one the receiver's own heartbeats say nothing arrives
+//! on (`latency::Quiet`) is [`Verdict::Silent`], and goes the same way.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -427,9 +432,14 @@ impl Tracker {
                     }
                 }
                 _ => {
-                    if self.flagged.remove(&key).is_some() {
+                    if let Some(f) = self.flagged.remove(&key) {
+                        let again = if f.shown.silent() {
+                            "arrives"
+                        } else {
+                            "carried"
+                        };
                         let msg =
-                            format!("carried again: {}", c.verdict.flow().unwrap_or_default());
+                            format!("{again} again: {}", c.verdict.flow().unwrap_or_default());
                         out.entries.push(entry(c, &c.view(false), true, msg, unix));
                     }
                     shown.push(c.view(false));
