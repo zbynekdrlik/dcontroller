@@ -44,6 +44,9 @@ tower-http = { version = "0.6", features = ["fs", "trace", "set-header"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Files that are replaced whole (#471): what the services said last, a far
+# bridge's status.
+wstack-keep = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.32.0" }
 # The web UI's own TLS on the rig LAN (#247): the certificate is wstack's
 # (#376: Let's Encrypt by a record at Cloudflare, kept and renewed, and the
 # HTTPS client the pin files are read with), the listeners are ours on
