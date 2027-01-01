@@ -12,7 +12,7 @@ which knows the plan of events; that box asks here, with the token it starts the
                             1..15 (the hold nobody has to ask for, rig_lease_booking.DEFAULT_CEILING_S), a wrong word
        401 {error}          no or a wrong bearer token
        503 {error}          the lease or the venues cannot be read
-  POST /rig-change/give  {lease}   200 {given}: false when it was over already
+  POST /rig-change/give  {lease}   200 {given}: false when it was over already; 400 for a hold not taken here
 
 The lock is the lease's own (rig_lease_write.acquire and release); the hold stands in every list of it as the job
 `change <computer>`.
@@ -24,6 +24,7 @@ import secrets
 import sys
 from datetime import datetime, timezone
 
+import rig_lease_holders as rlho
 import rig_lease_resources as rlr
 import rig_lease_state as rls
 import rig_lease_write as rlw
@@ -33,6 +34,7 @@ GIVE_PATH = "/rig-change/give"
 PATHS = (TAKE_PATH, GIVE_PATH)
 MAX_BODY = 4096
 MINUTES = range(1, 16)
+RUN = "change-"  # what the run id of every hold taken here begins with
 _COMPUTER = re.compile(r"[a-z0-9][a-z0-9-]{0,39}", re.ASCII)
 
 
@@ -70,7 +72,7 @@ def _in_the_way(part: str, refused: dict, lease_dir: str, stale_secs: int) -> st
 
 def _take(body: dict, venues: dict, lease_dir: str, stale_secs: int) -> rlw.Reply:
     part, computer, minutes = _asked(body, venues)
-    who, run_id = body.get("who"), f"change-{computer}-{secrets.token_hex(4)}"
+    who, run_id = body.get("who"), f"{RUN}{computer}-{secrets.token_hex(4)}"
     ask = {"repo": who, "run_id": run_id, "run_url": f"https://github.com/{who}", "job": f"change {computer}",
            "max_hold_s": minutes * 60, "reason": body.get("reason"), "resources": [part]}
     done = rlw.acquire(lease_dir, ask, stale_secs, silent_s=minutes * 60)
@@ -86,6 +88,17 @@ def _take(body: dict, venues: dict, lease_dir: str, stale_secs: int) -> rlw.Repl
     return done
 
 
+def _give(body: dict, lease_dir: str) -> rlw.Reply:
+    """Only a hold of _take: the venue's box asks for anybody on its network, so no test's lease goes this way."""
+    lease = body.get("lease")
+    if not isinstance(lease, str) or not rlho.valid_lease_id(lease):
+        raise _bad("lease is not right")
+    held = rlho.record_by_lease_id(lease_dir, lease, under_foreign_top=True)
+    if held is not None and not str(held.get("run_id", "")).startswith(RUN):
+        raise _bad("lease is not a computer's own hold")
+    return rlw.Reply(200, {"given": rlw.release(lease_dir, {"lease_id": lease}).payload["released"]})
+
+
 def handle(path: str, auth_header: str | None, raw: bytes | None, venues, lease_dir: str, stale_secs: int,
            token_file: str) -> rlw.Reply:
     """One POST of PATHS; `venues()` reads the venues' facts. Never raises."""
@@ -97,8 +110,7 @@ def handle(path: str, auth_header: str | None, raw: bytes | None, venues, lease_
         body = rlw.parse_body(raw)
         if path == TAKE_PATH:
             return _take(body, venues(), lease_dir, stale_secs)
-        gave = rlw.release(lease_dir, {"lease_id": body.get("lease")})
-        return rlw.Reply(200, {"given": gave.payload["released"]})
+        return _give(body, lease_dir)
     except rlw.Reply as reply:
         return reply
     except Exception as exc:  # noqa: BLE001 - one route's bug is a 503 with its name, never a dropped connection
