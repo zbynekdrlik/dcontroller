@@ -106,6 +106,15 @@ def test_a_wrong_ask_takes_nothing(server, changed, says):
     assert _holders(server) == [] and _holders(server, "pp") == []
 
 
+def test_only_a_computers_own_hold_is_given_back_here(server):
+    """The venue's box asks for anybody on its network, so a test's lease never goes this way, also when its id is known."""
+    _hold(server, "o/test", "11", "2099-01-01T00:00:00Z", "strih-snv")
+    lease = next(pathlib.Path(server.lease_dir).glob("holders/*.json")).stem
+    status, body = server.request("POST", GIVE, {"lease": lease})
+    assert (status, body["error"]) == (400, "lease is not a computer's own hold")
+    assert [h[0] for h in _holders(server)] == ["o/test"]
+
+
 def test_without_the_token_nothing_is_taken_or_given(server):
     status, took = _take(server)
     assert server.request("POST", TAKE, {**ASK, "part": "strih-snv"}, token="wrong") == (401, {"error": "unauthorized"})
