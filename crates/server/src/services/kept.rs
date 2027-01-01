@@ -163,4 +163,15 @@ mod tests {
         let holds = std::fs::read_to_string(state.join("services-seen.json")).unwrap();
         assert!(holds.contains("songs-snv"));
     }
+
+    #[test]
+    fn a_write_that_fails_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory has its name.
+        let path = dir.path().join("services-seen.json");
+        std::fs::create_dir_all(path.join("inside")).unwrap();
+        let failed = super::save(&path, &["songs-snv"]).unwrap_err();
+        assert!(failed.contains("services-seen.json"), "{failed}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }

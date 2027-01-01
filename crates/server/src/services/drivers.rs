@@ -106,7 +106,8 @@ mod tests {
         )]);
         save(&path, &all).unwrap();
         assert_eq!(load(&path).unwrap(), all);
-        assert!(!path.with_extension("json.tmp").exists(), "renamed over");
+        let beside = std::fs::read_dir(path.parent().unwrap()).unwrap();
+        assert_eq!(beside.count(), 1, "the file and nothing else");
         // Written again whole.
         save(&path, &All::new()).unwrap();
         assert_eq!(load(&path).unwrap(), All::new());
