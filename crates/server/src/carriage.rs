@@ -15,7 +15,9 @@
 //! A flow that stands on both sides is not yet sound: on 1.1.2027 the FOH
 //! card got no packet of SongPlayer's for 16 minutes while the flow was
 //! listed (#473). So one the receiver's own heartbeats say nothing arrives
-//! on (`latency::Quiet`) is [`Verdict::Silent`], and goes the same way.
+//! on (`latency::Quiet`) is [`Verdict::Silent`], and goes the same way. So is
+//! one whose transmitter says its sound does not reach this receiver
+//! (`dstack_unheard`, #476), also when the receiver only looks for it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddrV4};

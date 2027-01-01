@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { test, expect, type ConsoleMessage, type Page } from "@playwright/test";
 
 // #163: the server checks each connected subscription against its
@@ -114,5 +115,51 @@ test("a connection that gets nothing is said on every page and on its row", asyn
   await expect(carriage).toHaveAttribute("data-state", "carried");
   await expect(row.getByTestId("rx-status")).toHaveClass(/ok/);
   await page.unrouteAll({ behavior: "wait" });
+  expect(msgs).toEqual([]);
+});
+
+// #476: the same fault for real. The device's own packets to itself are
+// dropped on the way, as songs-snv's filter dropped them to the FOH card:
+// dstack's receiver lets go of the flow and says "Unresolved", and its
+// transmitter (dstack 1.9.0) says in its record that the sound does not
+// arrive. The suite's network is its own, so its packet filter is too.
+test("a receiver its transmitter does not reach is said, until the sound arrives", async ({ page }) => {
+  test.setTimeout(240_000);
+  const nft = (rules: string) => execFileSync("/usr/sbin/nft", [rules]);
+  const msgs: string[] = [];
+  page.on("console", (m: ConsoleMessage) => {
+    if (m.type() === "error" || m.type() === "warning") msgs.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => msgs.push(`pageerror: ${e.message}`));
+  await page.goto(`/#map/device/${DEVICE}`);
+  await expect
+    .poll(async () => (await stageL(page))?.state, { timeout: 90_000, intervals: [2_000] })
+    .toBe("carried");
+  const alarm = page.getByTestId("carriage-alarm");
+  await expect(alarm).toHaveCount(0);
+  const row = page
+    .getByTestId("map-device-body")
+    .getByTestId("rx-channel")
+    .filter({ has: page.getByRole("cell", { name: "Stage L", exact: true }) });
+
+  // What a Dante device sends sound from (`deploy/dante-leg.nft`, `audio_udp`).
+  nft(`table inet e2e_drop {
+    chain in {
+      type filter hook input priority 0;
+      ip saddr 10.199.0.1 ip daddr 10.199.0.1 udp sport { 14336-14591, 29800-31879 } drop
+    }
+  }`);
+  try {
+    await expect(alarm).toContainText(`Subscribed, but gets nothing: ${DEVICE} 1 · Stage L`, { timeout: 60_000 });
+    await expect(alarm).toContainText(/nothing arrives, .*-> 10\.199\.0\.1:\d+/);
+    await expect(row.getByTestId("rx-carriage")).toHaveAttribute("data-state", "silent");
+    await expect(row.getByTestId("rx-carriage")).toHaveClass(/bad/);
+  } finally {
+    nft("delete table inet e2e_drop");
+  }
+  await expect(alarm).toHaveCount(0, { timeout: 120_000 });
+  await expect
+    .poll(async () => (await stageL(page))?.state, { timeout: 90_000, intervals: [2_000] })
+    .toBe("carried");
   expect(msgs).toEqual([]);
 });
