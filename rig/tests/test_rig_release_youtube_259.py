@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lease"))
 import rig_test_routes as rtr  # noqa: E402
 from release import box, broadcast, stream_obs  # noqa: E402  (rig/bin, put on the path by release_stands)
 
-WITH = STEPS[:STEPS.index("tones")] + ["YouTube"] + STEPS[STEPS.index("tones"):] + ["video"]
+WITH = STEPS[:STEPS.index("tones")] + ["YouTube"] + STEPS[STEPS.index("tones"):-1] + ["video", "recording"]
 
 
 @pytest.fixture

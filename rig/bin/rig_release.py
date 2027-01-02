@@ -72,6 +72,7 @@ START_S = 20              # stream_obs.py's own start and end beside its deadlin
 AGAIN_S = 3               # before what the clean-up could not do is tried again
 LOSSES_WAIT_S = 45        # until the Dante devices' counts hold all of the recording
 FACTS_S, COPY_S = 300, 900      # a recording's hash read on its machine; its copy (1.3 GB at 200 Mb/s: a minute)
+AWAY_S = 60               # the recording taken off the stream PC: a login and one file
 DECODE_S, SOUND_S, MERGE_S = 3600, 600, 900  # both recordings at once: 28 minutes on this busy machine (26.12.2026)
 # what this test puts back beside rig_test's own, each part past its limit: vswitcher's four parts of at most 3, 2, 2 and 5
 # calls, three times each; the tones, the stream PC's recording and its marker, twice each
@@ -123,6 +124,7 @@ class RigRelease(rt.RigTest):
         self.window = (0.0, 0.0)   # the recording's start and end, by time_ns in seconds
         self.losses, self.counts = [], {}
         self.files = {}            # {"strih": the file's name, "stream": its path}
+        self.judged_file = None    # decode.facts of the stream PC's recording, when the copies were made
         self.youtube = False       # asked for with --youtube
         self.began = 0.0           # when the stream PC's recording began
         self.session = None        # restreamer's, from the moment it is asked for until it is told to end
@@ -730,7 +732,17 @@ class RigRelease(rt.RigTest):
             if not same:
                 raise box.NoAnswer(f"the copy of {there} is not the recording: it changed, or the copy broke")
             lines.append(f"{there}: {of['size'] / 1e9:.2f} GB copied in {self.ports.monotonic() - t0:.0f} s")
+        self.judged_file = found["stream"]
         return here
+
+    def _tidied(self) -> rt.Step:
+        """This test's own recording taken off the stream PC, where nobody makes room (#482). One that stays fails nothing."""
+        of = self.judged_file
+        try:
+            said = decode.away(box.ask(self._run, box.on(*self._recorder("stream"), decode.away_script(of)), AWAY_S), of)
+        except NOT_DONE as exc:
+            said = f"stays there, {_why(exc)}"
+        return rt.Step("recording", True, [f"{self.boxes['stream']}:{of['path']}: {said}"])
 
     def _together(self, jobs: list) -> None:
         """JOBS, each called with the event that ends it, at the same time: the first that fails ends the others, and so
@@ -809,6 +821,8 @@ class RigRelease(rt.RigTest):
         if self.sets is not None and self.sets.lease:  # dcontroller was away at the clean-up
             self.add(rt.Step("locks back", *self._sets_back()))
             self.keep()
+        if report["verdict"] == "pass":
+            self.add(self._tidied())
         if (report["verdict"] == "pass" and not (self.sets and self.sets.lease)) or decode.empty(self.dir):
             decode.forget(self.dir)
         else:
