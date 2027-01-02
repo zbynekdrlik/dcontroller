@@ -123,6 +123,18 @@ def test_a_recording_that_is_gone_already_is_said(ports, tmp_path):
     assert rc == 0 and lines(report, "recording") == [f"{STREAM}:{ports.stream_file}: somebody has taken it away already"]
 
 
+def test_a_recording_that_cannot_be_taken_away_is_said_in_the_machines_words(ports, tmp_path):
+    folder = ports.box / "rec"
+    _when_judged(ports, lambda: folder.chmod(0o555))
+    try:
+        rc, report = release(ports, tmp_path)
+    finally:
+        folder.chmod(0o755)
+    [line] = lines(report, "recording")
+    assert rc == 0 and ports.stream_file.exists()
+    assert line.startswith(f"{STREAM}:{ports.stream_file}: stays there, rc 1: rm: ") and line.endswith("Permission denied"), line
+
+
 def test_a_stream_pc_that_is_away_by_then_keeps_it_and_the_test_has_passed(ports, tmp_path):
     _when_judged(ports, lambda: ports.down.add("stream"))
     rc, report = release(ports, tmp_path)

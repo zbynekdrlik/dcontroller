@@ -197,7 +197,8 @@ def test_a_dcontroller_that_was_away_at_the_clean_up_gets_the_sets_back_after_th
             ports.sets.lose_give = False
     ports.at = at
     rc, report = release(ports, tmp_path)
-    assert rc == 0 and _steps(report)[-1] == ("locks back", True) and lines(report, "locks back") == ["master-live given back"]
+    assert rc == 0 and _steps(report)[-2:] == [("locks back", True), ("recording", True)], "the sets first, somebody may wait"
+    assert lines(report, "locks back") == ["master-live given back"]
     assert left(ports) == {} and evidence() == set()
 
 
