@@ -50,7 +50,9 @@ fn answer(s: &Shared, computer: &str) -> Result<api::MayChange, Refused> {
         let why = rig.error.or(rig.lease_error).unwrap_or_default();
         return Err(unread(format!("the rig's lease: {why}")));
     };
-    Ok(api::may_change(computer, part, &plan, holders, &rig.next))
+    Ok(api::may_change(
+        computer, part, None, &plan, holders, &rig.next,
+    ))
 }
 
 /// Runs `f` off the async threads.

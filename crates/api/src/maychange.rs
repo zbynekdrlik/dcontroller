@@ -76,6 +76,7 @@ pub struct ChangeGive {
 pub fn may_change(
     computer: &str,
     part: &str,
+    _who: Option<&str>,
     plan: &Events,
     holders: &[Holder],
     next: &[Planned],
@@ -198,7 +199,13 @@ mod tests {
     }
 
     fn at(now: i64, holders: &[Holder], next: &[Planned]) -> MayChange {
-        may_change("cam2", "snv-cams", &plan(now, false), holders, next)
+        may_change("cam2", "snv-cams", None, &plan(now, false), holders, next)
+    }
+
+    /// The same, asked by the updater of `o/night`, whose the bookings are.
+    fn by_night(now: i64, holders: &[Holder], next: &[Planned]) -> MayChange {
+        let who = Some("o/night");
+        may_change("cam2", "snv-cams", who, &plan(now, false), holders, next)
     }
 
     #[test]
@@ -213,7 +220,14 @@ mod tests {
         ];
         assert_eq!(at(SATURDAY, &[], &tests).until, Some(SATURDAY + 3 * H));
         // With nothing planned nobody can say an end.
-        let never = may_change("x", "x", &events_at(vec![], SATURDAY, false), &[], &[]);
+        let never = may_change(
+            "x",
+            "x",
+            None,
+            &events_at(vec![], SATURDAY, false),
+            &[],
+            &[],
+        );
         assert_eq!((never.may, never.until), (true, None));
     }
 
@@ -236,7 +250,7 @@ mod tests {
         assert!(in_it.why.unwrap().starts_with("an event runs: "));
         assert!(at(end, &[], &[]).may, "right after it");
         // A production that goes on past its event, or that no plan has.
-        let late = may_change("cam2", "snv-cams", &plan(end, true), &[], &[]);
+        let late = may_change("cam2", "snv-cams", None, &plan(end, true), &[], &[]);
         assert_eq!((late.may, late.until), (false, None));
         assert_eq!(late.why.as_deref(), Some("a production runs"));
     }
@@ -292,6 +306,78 @@ mod tests {
             ..Planned::default()
         };
         assert!(!at(SATURDAY, &[], &[unread]).may);
+    }
+
+    #[test]
+    fn in_its_own_booked_hours_an_updater_may_also_shortly_before_an_event() {
+        // Saturday 23:00 to Sunday 01:00, the service is at 08:00.
+        let (from, until) = (SATURDAY + 8 * H, SATURDAY + 10 * H);
+        let hours = [booking(from, until, "snv-cams")];
+        let mine = by_night(from, &[], &hours);
+        assert_eq!(
+            (mine.may, mine.why.as_deref(), mine.until),
+            (true, None, Some(until))
+        );
+        // Only in them, only its own, only that computer's, only by name.
+        assert!(!by_night(from - 1, &[], &hours).may);
+        let after = by_night(until, &[], &hours);
+        assert_eq!(after.why.as_deref(), Some("an event begins in 7 h 0 min"));
+        assert_eq!(
+            at(from, &[], &hours).why.as_deref(),
+            Some("booked by o/night")
+        );
+        let other = [booking(from, until, "stream-snv")];
+        assert!(!by_night(from, &[], &other).may);
+        let unnamed = [Planned {
+            repo: None,
+            ..booking(from, until, "snv-cams")
+        }];
+        assert!(!at(from, &[], &unnamed).may, "nobody is nobody's name");
+        // Hours that do not read are no consent.
+        for unread in [
+            Planned {
+                from: None,
+                ..hours[0].clone()
+            },
+            Planned {
+                until: None,
+                ..hours[0].clone()
+            },
+        ] {
+            assert!(!by_night(from, &[], &[unread]).may);
+        }
+        // A hold is in the way, whoever's; so is somebody else's booking.
+        let held = by_night(from, &[holder("snv-cams")], &hours);
+        assert_eq!(held.why.as_deref(), Some("held by o/test: a soak"));
+        let others = |from, until| Planned {
+            repo: Some("o/day".into()),
+            ..booking(from, until, "snv-cams")
+        };
+        let both = [hours[0].clone(), others(from, until)];
+        let refused = by_night(from, &[], &both);
+        assert_eq!(refused.why.as_deref(), Some("booked by o/day"));
+        let next = [hours[0].clone(), others(from + H, until + H)];
+        assert_eq!(by_night(from, &[], &next).until, Some(from + H));
+    }
+
+    #[test]
+    fn its_own_hours_never_reach_into_an_event() {
+        let start = SATURDAY + 17 * H;
+        let long = [booking(start - H, start + H, "snv-cams")];
+        assert_eq!(by_night(start - H, &[], &long).until, Some(start));
+        let in_it = by_night(start, &[], &long);
+        assert!(in_it.why.unwrap().starts_with("an event runs: "));
+        let p = plan(start - H, true);
+        let live = may_change("cam2", "snv-cams", Some("o/night"), &p, &[], &long);
+        assert_eq!(live.why.as_deref(), Some("a production runs"));
+    }
+
+    #[test]
+    fn hours_of_its_own_later_are_not_in_an_updaters_way() {
+        let later = [booking(SATURDAY + H, SATURDAY + 2 * H, "snv-cams")];
+        let quiet = Some(SATURDAY + 5 * H);
+        assert_eq!(by_night(SATURDAY, &[], &later).until, quiet);
+        assert_eq!(at(SATURDAY, &[], &later).until, Some(SATURDAY + H));
     }
 
     #[test]

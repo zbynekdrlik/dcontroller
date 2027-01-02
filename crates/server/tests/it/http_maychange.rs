@@ -189,6 +189,42 @@ async fn what_is_in_the_way_is_said_and_nothing_is_taken() {
     );
 }
 
+/// The booked computer of `busy`, its booking running now: only its owner's
+/// updater gets it, until the booking ends (#484).
+#[tokio::test]
+async fn booked_hours_are_a_yes_for_the_updater_they_are_for() {
+    let now = unix_now();
+    let (url, heard) = rig_server_with(&format!(
+        r#", "leases": {{"pp": {{"holders": [], "next": [{{"repo": "o/boxes", "reason": "its release",
+            "from": "{}", "until": "{}", "resources": ["stream-pp"]}}]}}}}"#,
+        rfc(now - 60),
+        rfc(now + 3600)
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let s = hall(&url, &dir);
+    for (by, may) in [
+        ("?who=o/boxes", true),
+        ("?who=o%2Fboxes", true),
+        ("?who=o/soak", false),
+        ("?who=", false),
+        ("", false),
+    ] {
+        let (status, a) = ask(&s, &format!("stream-pp{by}")).await;
+        assert_eq!((status, &a["may"]), (StatusCode::OK, &json!(may)), "{by}");
+        assert_eq!(a["until"], json!(now + 3600), "{by}");
+    }
+    let soak = json!({"minutes": 5, "who": "o/soak", "reason": "a soak"});
+    let (status, a) = post(&s, "stream-pp/take", soak).await;
+    assert_eq!(
+        (status, &a["why"]),
+        (StatusCode::CONFLICT, &json!("booked by o/boxes"))
+    );
+    let (status, took) = post(&s, "stream-pp/take", vswitcher(5)).await;
+    assert_eq!(status, StatusCode::OK, "{took}");
+    let (at, ..) = heard.lock().unwrap().last().unwrap().clone();
+    assert_eq!(at, "POST /rig-change/take");
+}
+
 #[tokio::test]
 async fn what_does_not_read_is_never_a_free_computer() {
     let dir = tempfile::tempdir().unwrap();
