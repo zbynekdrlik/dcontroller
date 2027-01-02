@@ -224,7 +224,7 @@ mod tests {
     fn a_free_computer_may_change_until_what_comes_next() {
         let free = at(SATURDAY, &[], &[]);
         assert_eq!((free.may, free.why.as_deref()), (true, None));
-        assert_eq!(free.until, Some(SATURDAY + 5 * H), "20:00, 12 h before it");
+        assert_eq!(free.until, Some(SATURDAY + 15 * H), "06:00, 2 h before it");
         assert_eq!((free.computer.as_str(), free.now), ("cam2", SATURDAY));
         let tests = [
             booking(SATURDAY + 3 * H, SATURDAY + 4 * H, "snv-cams"),
@@ -244,14 +244,13 @@ mod tests {
     }
 
     #[test]
-    fn never_from_twelve_hours_before_an_event_to_its_end() {
+    fn never_from_two_hours_before_an_event_to_its_end() {
         let end = SATURDAY + 22 * H;
-        let evening = at(SATURDAY + 5 * H, &[], &[]);
-        assert_eq!((evening.may, evening.until), (false, Some(end)));
-        assert_eq!(
-            evening.why.as_deref(),
-            Some("an event begins in 12 h 0 min")
-        );
+        // The owner, 2.1.2027: twelve hours were a waste of the evening.
+        assert!(at(SATURDAY + 15 * H - 1, &[], &[]).may);
+        let early = at(SATURDAY + 15 * H, &[], &[]);
+        assert_eq!((early.may, early.until), (false, Some(end)));
+        assert_eq!(early.why.as_deref(), Some("an event begins in 2 h 0 min"));
         let morning = at(SATURDAY + 16 * H + 1800, &[], &[]);
         assert_eq!(
             morning.why.as_deref(),
@@ -322,8 +321,9 @@ mod tests {
 
     #[test]
     fn in_its_own_booked_hours_an_updater_may_also_shortly_before_an_event() {
-        // Saturday 23:00 to Sunday 01:00, the service is at 08:00.
-        let (from, until) = (SATURDAY + 8 * H, SATURDAY + 10 * H);
+        // Sunday 06:30 to 07:30, the service is at 08:00.
+        let from = SATURDAY + 15 * H + H / 2;
+        let until = from + H;
         let hours = [booking(from, until, "snv-cams")];
         let mine = by_night(from, &[], &hours);
         assert_eq!(
@@ -333,7 +333,7 @@ mod tests {
         // Only in them, only its own, only that computer's, only by name.
         assert!(!by_night(from - 1, &[], &hours).may);
         let after = by_night(until, &[], &hours);
-        assert_eq!(after.why.as_deref(), Some("an event begins in 7 h 0 min"));
+        assert_eq!(after.why.as_deref(), Some("an event begins in 0 h 30 min"));
         assert_eq!(
             at(from, &[], &hours).why.as_deref(),
             Some("booked by o/night")
@@ -368,8 +368,8 @@ mod tests {
         let both = [hours[0].clone(), others(from, until)];
         let refused = by_night(from, &[], &both);
         assert_eq!(refused.why.as_deref(), Some("booked by o/day"));
-        let next = [hours[0].clone(), others(from + H, until + H)];
-        assert_eq!(by_night(from, &[], &next).until, Some(from + H));
+        let next = [hours[0].clone(), others(from + H / 2, until + H)];
+        assert_eq!(by_night(from, &[], &next).until, Some(from + H / 2));
     }
 
     #[test]
@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn hours_of_its_own_later_are_not_in_an_updaters_way() {
         let later = [booking(SATURDAY + H, SATURDAY + 2 * H, "snv-cams")];
-        let quiet = Some(SATURDAY + 5 * H);
+        let quiet = Some(SATURDAY + 15 * H);
         assert_eq!(by_night(SATURDAY, &[], &later).until, quiet);
         assert_eq!(at(SATURDAY, &[], &later).until, Some(SATURDAY + H));
     }
@@ -399,7 +399,7 @@ mod tests {
             who: "o/boxes".into(),
             reason: "vswitcher 1.14.4".into(),
         };
-        let quiet = SATURDAY + 5 * H;
+        let quiet = SATURDAY + 15 * H;
         let near = at(quiet - 600, &[], &[]);
         assert_eq!(may_take_computer(&near, &take(10)), Ok(quiet));
         let refused = may_take_computer(&near, &take(11)).unwrap_err();
