@@ -1,4 +1,4 @@
-//! A Dante device's addressing (dcontroller #224, dstack #580 / v0.6.276):
+//! A Dante device's addressing (mcontrol #224, dstack #580 / v0.6.276):
 //! per interface, DHCP or a static address, and what its next reboot
 //! takes. The server reads it with every network read (`NetPort`), sets
 //! it on the user's confirm (`POST /api/addressing`) and reboots the

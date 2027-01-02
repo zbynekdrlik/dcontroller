@@ -1,4 +1,4 @@
-"""dcontroller#259 step 4, slice 2 -- "Put the cameras back" (rig_test.py --kind cameras): the strih's JPEG XS inputs
+"""mcontrol#259 step 4, slice 2 -- "Put the cameras back" (rig_test.py --kind cameras): the strih's JPEG XS inputs
 that stand on another camera go back to their declared one, under the venue's strih lease. obs_cameras.py, the one place
 that writes, and the real lease lib run; mediabox's obs_phase2.py is a stand-in that records every request but reads."""
 from __future__ import annotations
@@ -158,7 +158,7 @@ def test_only_the_wrong_inputs_go_back_and_nothing_else_of_them_is_written(pp):
     assert pp.now(4) == (4, 7004) and pp.now(6) == (6, 7006)
     [put] = [c for c in ports.calls if c[0] == "put"]
     assert put[2]["resources"] == ["strih-pp"], "the strih alone, never the whole venue"
-    assert put[2]["repo"] == "zbynekdrlik/dcontroller" and "cameras" in put[2]["reason"]
+    assert put[2]["repo"] == "zbynekdrlik/mcontrol" and "cameras" in put[2]["reason"]
     assert put[2]["declared_hold_s"] <= 600
     assert not _lease_dir().exists(), "given back"
 

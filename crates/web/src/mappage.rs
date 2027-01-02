@@ -1,4 +1,4 @@
-//! The Map page (dcontroller #122): the schema of what is connected to
+//! The Map page (mcontrol #122): the schema of what is connected to
 //! what, and under it the chart of the connection the user clicked (the
 //! worst one until then). The schema is redrawn on any change; the panel
 //! under it stays mounted, so its chart keeps its zoom.

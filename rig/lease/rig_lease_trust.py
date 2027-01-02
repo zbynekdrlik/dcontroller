@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 2 -- which files beside the rig lease this account may trust.
+"""mcontrol#259 step 2 -- which files beside the rig lease this account may trust.
 
 The lease lives in dev1's `/var/lib/rig-lease` (airuleset#1485): `root:root 0770` with a per-uid ACL
-(`user:newlevel:rwx`, `user:dcontroller:rwx`, the same as default entries, `other::---`). Two
-accounts write there: camera-box's scripts as newlevel and the lease server as dcontroller. So a side
+(`user:newlevel:rwx`, `user:mcontrol:rwx`, the same as default entries, `other::---`). Two
+accounts write there: camera-box's scripts as newlevel and the lease server as mcontrol. So a side
 file (`lock-queue.json`, `lock-bookings.json` and their `.lock`) or the mirrored marker file in
 `serve/` may belong to either account, and "only this uid's files" no longer works.
 

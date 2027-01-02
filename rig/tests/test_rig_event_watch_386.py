@@ -1,8 +1,8 @@
-"""dcontroller#386 -- the event watch: every project of the rig is told once of a changed plan, of the stop that comes
+"""mcontrol#386 -- the event watch: every project of the rig is told once of a changed plan, of the stop that comes
 and of the event's end, whatever its session does meanwhile.
 
 The decision is pure and is tested over plans as `GET /api/events` gives them; the script runs as its unit runs it (a
-process of its own) against a stand-in of a venue's dcontroller and airuleset's command (watch_stands.py). Nothing here
+process of its own) against a stand-in of a venue's mcontrol and airuleset's command (watch_stands.py). Nothing here
 reads a venue, sends a message or writes the account's state (conftest.py)."""
 from __future__ import annotations
 
@@ -428,7 +428,7 @@ def test_the_last_try_is_left_to_an_alarm_that_starts(rig, tmp_path):
 def test_the_projects_are_named_once_and_the_unit_runs_the_installed_release():
     names = tomllib.loads((ROOT / "rig" / "facts" / "projects.toml").read_text())["rig"]
     assert len(names) == len(set(names)) and names == sorted(names)
-    assert all(re.fullmatch(r"[a-z][a-z-]*", n) for n in names) and "dcontroller" in names
+    assert all(re.fullmatch(r"[a-z][a-z-]*", n) for n in names) and "mcontrol" in names
     unit = configparser.ConfigParser(strict=False, interpolation=None)
     unit.optionxform = str
     unit.read(ROOT / "rig" / "units" / "rig-event-watch.service")

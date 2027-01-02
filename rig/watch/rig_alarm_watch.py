@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 5 -- one look at every venue's alarms, run every 30 s by rig-alarm-watch.timer on dev1: each
-start and each end goes once to the session that can act. Read-only for the venues: it only GETs their dcontroller.
+"""mcontrol#259 step 5 -- one look at every venue's alarms, run every 30 s by rig-alarm-watch.timer on dev1: each
+start and each end goes once to the session that can act. Read-only for the venues: it only GETs their mcontrol.
 
 It reads `/api/alarms` and `/api/changes` (the mDNS meter's alarms, for dstack) of every venue of
 rig/facts/venues.toml, the way the rig test reads its readiness. What is an alarm, whom it is told and in which words
@@ -12,7 +12,7 @@ again at every look, within the pace. A message that only says what is over leav
 The state is written before the first send and after each one taken: a look killed in a send may tell that once more, it
 never swallows it.
 
-What dcontroller's own trial of the alarms makes, or a test on a stream PC that somebody holds while no service runs, is
+What mcontrol's own trial of the alarms makes, or a test on a stream PC that somebody holds while no service runs, is
 told to nobody (decision.keep, from the rig lease and `/api/events`). In a lease that does not read no hold is seen; that it
 does not read is the lease watch's to say.
 
@@ -167,7 +167,7 @@ class Look:
             self.fail(f"{name}: its changes were not read, the mDNS alarms wait: {type(exc).__name__}: {exc}")
 
     def keep(self) -> None:
-        """Hold back what dcontroller's own trial made, or a test on a stream PC somebody holds."""
+        """Hold back what mcontrol's own trial made, or a test on a stream PC somebody holds."""
         try:
             doc, table = common.read_lease(), rlr.load_table()
             held = {name: decision.holds(doc, rlr.resolve([box.lease], table)) for name, box in self.rig.items()}

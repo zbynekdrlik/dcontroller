@@ -1,4 +1,4 @@
-"""dcontroller#293 -- rc 4 (a filesystem error of the holders' code) always prints `RIG_LEASE_IO_ERROR=<what>`.
+"""mcontrol#293 -- rc 4 (a filesystem error of the holders' code) always prints `RIG_LEASE_IO_ERROR=<what>`.
 
 camera-box's callers read the acquire's stdout: rig-busy-gate.sh takes every rc other than 0/2/3 for a held rig
 and parses the holder out of the line, and `if out="$(rig_lease_acquire ...)"` callers print the line as the

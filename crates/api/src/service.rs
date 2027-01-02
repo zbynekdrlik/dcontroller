@@ -1,4 +1,4 @@
-//! Rig services under the common contract (dcontroller #197, airuleset
+//! Rig services under the common contract (mcontrol #197, airuleset
 //! rules/av-rig-services.md): `GET /api/status` {app, version, run_id,
 //! health, problems, ...}, `GET`/`PUT /api/config` with an ETag, `GET
 //! /api/schema` (JSON Schema) and `GET /api/sources` (picker lists). The
@@ -522,7 +522,7 @@ pub struct ServiceForm {
     /// Why the picker lists are missing or short: the sources' own
     /// `errors`, or why they were not read.
     pub sources_errors: Vec<String>,
-    /// The service serves no settings (dcontroller #202): its config and
+    /// The service serves no settings (mcontrol #202): its config and
     /// schema both answered a 4xx other than 401/403/408/429, or a 2xx with
     /// no JSON body (strih-tally's lamps' WebSocket port answers 426). `ok` is false, `message` the causes;
     /// the page shows no Settings part. False in an older server's answer.
@@ -651,7 +651,7 @@ pub fn text(v: &Value) -> String {
 }
 
 /// A list of numbers: one value, as its field is (vdisplay v0.1.43's CPU
-/// cores, dcontroller #241), worded `0, 1`. Texts stay item by item: two
+/// cores, mcontrol #241), worded `0, 1`. Texts stay item by item: two
 /// lists of them could word alike.
 fn numbers(a: &[Value]) -> bool {
     !a.is_empty() && a.iter().all(Value::is_number)

@@ -1,6 +1,6 @@
 [Unit]
-Description=dcontroller rig venues watch: tells a project that a venue runs an older version of its service than the venue it follows (dcontroller#347)
-Documentation=https://github.com/zbynekdrlik/dcontroller
+Description=mcontrol rig venues watch: tells a project that a venue runs an older version of its service than the venue it follows (mcontrol#347)
+Documentation=https://github.com/zbynekdrlik/mcontrol
 
 [Service]
 # One look; rig-venues-watch.timer starts it daily. Only the timer is enabled.

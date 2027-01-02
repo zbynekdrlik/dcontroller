@@ -1,4 +1,4 @@
-//! The dsync service reader (dcontroller #124): the PCs' dsync clock
+//! The dsync service reader (mcontrol #124): the PCs' dsync clock
 //! services, named in the box's config (`dsync_nodes`, site facts stay on
 //! the box), asked `GET /status` over the LAN every [`READ_EVERY`] and kept
 //! as the newest answer per node for `GET /api/clocks`.

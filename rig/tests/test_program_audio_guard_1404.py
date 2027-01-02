@@ -205,7 +205,7 @@ def test_unreachable_exits_2():
 
 
 def test_the_address_is_asked_for_and_a_reading_is_fresh_for_ten_seconds():
-    """The venue's facts name the stream PC (rig/facts/venues.toml), this file no box (dcontroller#259)."""
+    """The venue's facts name the stream PC (rig/facts/venues.toml), this file no box (mcontrol#259)."""
     r = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True, timeout=30)
     assert r.returncode == 2 and "--url" in r.stderr
     assert "DEFAULT_MAX_AGE_S = 10.0" in GUARD.read_text(encoding="utf-8")

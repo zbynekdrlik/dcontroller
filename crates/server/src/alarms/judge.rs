@@ -236,7 +236,7 @@ fn project(app: Option<&str>) -> String {
     .to_owned()
 }
 
-const OURS: &str = "dcontroller";
+const OURS: &str = "mcontrol";
 /// Who can act on what OBS receives, a camera's capture and a clock.
 const OBS: &str = "obs";
 const CAMERA: &str = "vstack";

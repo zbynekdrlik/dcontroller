@@ -10,7 +10,7 @@ three POST routes on scripts/rig-lease-server.py:
   POST /rig-lease/acquire    {repo, run_id, run_url, job, max_hold_s, reason[, resources][, no_copies]}
        200 {acquired: true, lease_id, holder, expected_release_at, reclaimed, resources,
             max_hold_s, reason[, no_copies]}
-       no_copies (dcontroller#400): true = the remoteos gateway lets no background copy through while this
+       no_copies (mcontrol#400): true = the remoteos gateway lets no background copy through while this
        holder has the box, repeated in the reply; absent / null / false = copies are allowed
        resources (issue 1450): the rig resources the holder touches, a list or a CSV string of the
        atoms / groups of scripts/rig-lease-resources.txt (a CSV string avoids PowerShell 5.1 turning
@@ -34,14 +34,14 @@ three POST routes on scripts/rig-lease-server.py:
 
   400 on bad input, 401 without a valid `Authorization: Bearer <token>`.
 
-issue 1580 (owner 7.12.2026: no hold of the rig without consent, dcontroller's since 30.12.2026 (#445), a
+issue 1580 (owner 7.12.2026: no hold of the rig without consent, mcontrol's since 30.12.2026 (#445), a
 known duration and a reason; problem fixes have priority):
   - The acquire DECLARES its hold: `max_hold_s` (60..14400) + `reason` (one printable line). Up to the
     repo's ceiling (scripts/rig_lease_booking.py: restreamer 4500, songplayer 1800, else 900) that is
     the standing consent; past it the acquire needs a booking that has begun and is for all the parts it asks
     for, else 403 {acquired: false, error: "booking_required", ...}, recorded as an ask unless a booking begins later.
   - An acquire without either is a 400 (the old `expected_secs` alone was let in clamped until both peers
-    declared their holds; removed with v0.1.198, dcontroller#259).
+    declared their holds; removed with v0.1.198, mcontrol#259).
   - The declared release = now + the hold, written as `declared_hold_s` + `reason` + `max_hold_s` in
     holder.json; a heartbeat never moves it (scripts/rig_lease_refresh.py), past it the heartbeat is
     over_hold. A longer hold is an extend: inside the ceiling or with a booking, else 403 + an ask.
@@ -49,7 +49,7 @@ known duration and a reason; problem fixes have priority):
     (beaten by its own retries); only the HEAD of the fresh line, who asked first, gets the free rig. A
     409 carries `queue_position` + `queue` (+ `queued`, the head).
 
-dcontroller#259 (the declared resources are HELD): two acquires on disjoint resources both get the
+mcontrol#259 (the declared resources are HELD): two acquires on disjoint resources both get the
 lease (scripts/rig_lease_holders.py, through rig_lease_acquire). The line lets a waiter through at once
 when its atoms overlap no earlier waiter's (a ticket without `resources`, every one of mediabox's gate, holds
 the whole rig and so blocks everyone behind it); `queued` names the first overlapping waiter ahead of it
@@ -73,7 +73,7 @@ look-ahead of min(expected_secs, 900), which slid forward on every beat). A came
 meets a holder whose release lies past its wait budget fails fast with the holder and the time.
 
 Auth: the bearer is compared (hmac.compare_digest) with the stripped content of a token file
-(`RIG_LEASE_TOKEN_FILE`, default ~/.secrets/rig-lease-token, dcontroller#259 step 2). The file must
+(`RIG_LEASE_TOKEN_FILE`, default ~/.secrets/rig-lease-token, mcontrol#259 step 2). The file must
 be a regular file owned by this user with no group/other permission bits; anything else -- absent,
 empty, wrong mode -- refuses EVERY write (401). The token is read per request, so rotating it needs
 no restart.
@@ -234,7 +234,7 @@ def _public_holder(holder: dict | None):
 
 def _line(lease_dir: str, repo: str, run_id: str, run_url: str, job: str, hold: int, reason: str,
           now: datetime, atoms=None) -> list:
-    """Beat this acquirer's ticket (with its atoms, dcontroller#259) and return the fresh line. A
+    """Beat this acquirer's ticket (with its atoms, mcontrol#259) and return the fresh line. A
     side-file error is logged and the line read as it stands: ordering fails open, the lock never does."""
     try:
         rlq.beat(lease_dir, repo, run_id, run_url, job, now=now, reason=reason, max_hold_s=hold,
@@ -270,7 +270,7 @@ def _ask(lease_dir: str, **ask) -> None:
 
 
 def _in_the_way(lease_dir: str, stale_secs: int, scope: str, refused_by_a_holder: bool) -> dict:
-    """dcontroller#259: the v1 answer for the acquirer's own atoms (SCOPE, "" = the whole rig): the holder
+    """mcontrol#259: the v1 answer for the acquirer's own atoms (SCOPE, "" = the whole rig): the holder
     in its way. A refusal BY A HOLDER (REFUSED_BY_A_HOLDER) always names one: when none covers those atoms
     (an old-protocol top refuses every join, whatever atoms it declared) the whole-rig answer. A refusal by
     an earlier waiter keeps the scoped answer (null when no holder is in the way: `queued` names the
@@ -287,7 +287,7 @@ def _in_the_way(lease_dir: str, stale_secs: int, scope: str, refused_by_a_holder
 
 
 def _waiter_ahead(line: list, repo: str, run_id: str, atoms):
-    """dcontroller#259: the first waiter ahead of (repo, run_id) whose atoms overlap ATOMS, or None. Not
+    """mcontrol#259: the first waiter ahead of (repo, run_id) whose atoms overlap ATOMS, or None. Not
     in the line (its ticket could not be written): every waiter is ahead of it."""
     mine = rlq.position(line, repo, run_id)
     ahead = line[:mine - 1] if mine else line
@@ -337,7 +337,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None, 
     line = _line(lease_dir, repo, run_id, run_url, job, hold, reason, now, atoms)
     ahead = _waiter_ahead(line, repo, run_id, atoms)
     if ahead is not None:
-        # issue 1580: the head of the line gets the free rig, never whoever polls first; dcontroller#259:
+        # issue 1580: the head of the line gets the free rig, never whoever polls first; mcontrol#259:
         # a waiter that overlaps no earlier one goes at once. This acquirer keeps its place and retries.
         reply = _refused(lease_dir, stale_secs, line, repo, run_id, resources, by_a_holder=False,
                          queued={k: ahead[k] for k in ("repo", "run_id", "run_url", "job", "since", "beat")})
@@ -383,7 +383,7 @@ def _acquire(lease_dir: str, body: dict, stale_secs: int, now: datetime | None, 
 
 
 def _owned_holder(lease_dir: str, body: dict, under_foreign_top: bool = False):
-    """The holder the body's lease_id names. dcontroller#259: a holder whose lockdir camera-box's copy took
+    """The holder the body's lease_id names. mcontrol#259: a holder whose lockdir camera-box's copy took
     over has lost the lease (heartbeat / extend 404); only its release (UNDER_FOREIGN_TOP) still finds it,
     to clear its own files."""
     lease_id = _field(body, "lease_id", _LEASE_ID)
@@ -418,7 +418,7 @@ def heartbeat(lease_dir: str, body: dict) -> Reply:
 def extend(lease_dir: str, body: dict, now: datetime | None = None) -> Reply:
     """issue 1580: the holder asks for a longer hold (`max_hold_s` = the new TOTAL from its acquire,
     so a retry never extends twice). Inside the ceiling, or with a booking, the release moves
-    once; else 403 extend_not_granted and the ask is recorded for dcontroller. Always a Reply."""
+    once; else 403 extend_not_granted and the ask is recorded for mcontrol. Always a Reply."""
     try:
         return _extend(lease_dir, body, now)
     except Reply as reply:

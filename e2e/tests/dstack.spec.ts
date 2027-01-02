@@ -1,7 +1,7 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
 import { PIN } from "../env";
 
-// dcontroller #277: each Dante device's dstack version (its ARC record's
+// mcontrol #277: each Dante device's dstack version (its ARC record's
 // `dstack_vers`) against the version the rig's pin file names for its
 // model, never against dstack's latest release (owner, 17.12.2026: every
 // correctly pinned device stood amber). The server reads a real pin file

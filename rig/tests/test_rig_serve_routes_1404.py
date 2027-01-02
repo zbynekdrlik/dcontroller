@@ -162,7 +162,7 @@ def test_an_unreadable_markers_file_is_a_404_never_a_dropped_connection(tmp_path
 
 
 def test_a_markers_file_another_account_could_plant_is_never_served(tmp_path):
-    """dcontroller#259 step 2: the serve dir is shared with camera-box's mirror (another account), so
+    """mcontrol#259 step 2: the serve dir is shared with camera-box's mirror (another account), so
     ownership alone no longer decides. A file of another account is served only from a dir no
     outsider can write (rig_lease_trust, tested in test_rig_lease_shared_dir_259.py); a file anyone
     may write is never served."""
@@ -182,7 +182,7 @@ def test_a_markers_file_another_account_could_plant_is_never_served(tmp_path):
 
 
 def test_default_serve_dir_is_in_the_shared_lease_parent(monkeypatch):
-    """dcontroller#259 step 2: the account's runtime dir is 0700, so camera-box's mirror (another
+    """mcontrol#259 step 2: the account's runtime dir is 0700, so camera-box's mirror (another
     account) could not write there; the serve dir sits beside the lockdir in /var/lib/rig-lease."""
     monkeypatch.delenv(rsf.SERVE_DIR_ENV, raising=False)
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/4242")
@@ -228,7 +228,7 @@ def test_serve_dir_problem_refuses_a_dir_others_can_write(tmp_path):
 
 
 def test_ensure_serve_dir_creates_a_dir_no_outsider_can_write(tmp_path):
-    """dcontroller#259 step 2: no longer owner-only (the other lease account writes there through
+    """mcontrol#259 step 2: no longer owner-only (the other lease account writes there through
     the parent's ACL, test_rig_lease_shared_dir_259.py), but never anything for every account."""
     d = tmp_path / "a" / "rig-lease-serve"
     rsf.ensure_serve_dir(str(d), str(tmp_path / "rig-lease"))
@@ -269,7 +269,7 @@ def test_main_wires_the_serve_dir_flag():
 # reader keys on `schema == 1` and the v1 fields, and fails OPEN on anything else.
 # issue 1580 appended, the same way: the holder's `reason` / `declared_hold_s` / `overdue` after
 # `lease_model`, and the line (`queue`, `bookings`, `asks`) at the end; the v1 prefix is unchanged.
-# dcontroller#259 appended `holders` (every holder of the lockdir, [] when free) after `groups`.
+# mcontrol#259 appended `holders` (every holder of the lockdir, [] when free) after `groups`.
 _V1_FREE_BODY = (b'{"schema": 1, "now": "<now>", "held": false, "holder": null, "heartbeat_age_s": null, '
                  b'"stale": null, "expected_release_at": null, "ttl_s": null}')
 _FREE_ATOM = (b'{"held": false, "via": null, "holder": null, "declared": null, "heartbeat_age_s": null, '

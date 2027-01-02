@@ -1,6 +1,6 @@
 [Unit]
-Description=dcontroller rig alarm watch: tells each start and end of the venues' alarms to the session that can act (dcontroller#259)
-Documentation=https://github.com/zbynekdrlik/dcontroller
+Description=mcontrol rig alarm watch: tells each start and end of the venues' alarms to the session that can act (mcontrol#259)
+Documentation=https://github.com/zbynekdrlik/mcontrol
 
 [Service]
 # One look; rig-alarm-watch.timer starts it every 30 s. Only the timer is enabled.

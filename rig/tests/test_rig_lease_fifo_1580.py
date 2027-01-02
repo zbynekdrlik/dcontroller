@@ -78,7 +78,7 @@ def test_two_waiting_acquirers_get_the_rig_in_the_order_they_asked(tmp_path):
 
 
 def test_no_project_goes_ahead_of_one_that_asked_before_it(tmp_path):
-    """mediabox's gates went to the head until dcontroller#445 (owner 30.12.2026: dcontroller allots the rig)."""
+    """mediabox's gates went to the head until mcontrol#445 (owner 30.12.2026: mcontrol allots the rig)."""
     lease = tmp_path / "rig-lease"
     _hold_by_camera_box(lease)
     assert rlw.acquire(str(lease), _body(*RS), 5400).status == 409

@@ -1,6 +1,6 @@
 [Unit]
-Description=Cloudflare Tunnel connector for dcontroller
-Documentation=https://github.com/zbynekdrlik/dcontroller
+Description=Cloudflare Tunnel connector for mcontrol
+Documentation=https://github.com/zbynekdrlik/mcontrol
 Wants=network-online.target
 After=network-online.target mcontrol.service
 
@@ -8,7 +8,7 @@ After=network-online.target mcontrol.service
 Type=simple
 # The connector token (root 0600, never in git) is handed in as a systemd
 # credential, so the connector runs as an unprivileged dynamic user.
-LoadCredential=token:/etc/cloudflared-dcontroller/token
+LoadCredential=token:/etc/cloudflared-mcontrol/token
 ExecStart=/usr/bin/cloudflared --no-autoupdate --protocol http2 tunnel run --token-file ${CREDENTIALS_DIRECTORY}/token
 Restart=on-failure
 RestartSec=5

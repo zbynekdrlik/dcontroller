@@ -1,4 +1,4 @@
-"""dcontroller#259 -- both recordings of the release test copied to this machine, decoded and judged here by vstack's
+"""mcontrol#259 -- both recordings of the release test copied to this machine, decoded and judged here by vstack's
 recording-verdict, never on a machine of the rig, and what is kept of it. The rig is free by then.
 
 Each run has its directory `$RIG_RELEASE_DIR/<id>/` (default ~/.cache/rig/release), locked like a report while it runs:

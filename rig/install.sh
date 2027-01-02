@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# rig/install.sh -- install the rig/ tree of a git TAG as a release (dcontroller#259, intake design
+# rig/install.sh -- install the rig/ tree of a git TAG as a release (mcontrol#259, intake design
 # point 2): /opt/rig-live/<tag>, then the `current` link, then the user units.
 #
-# The root is shared (dcontroller#293): /opt/rig-live (airuleset made it, dcontroller:dcontroller 0755)
+# The root is shared (mcontrol#293): /opt/rig-live (airuleset made it, mcontrol:mcontrol 0755)
 # so camera-box's account and the peers' CI source the lease client from
 # /opt/rig-live/current/lib/rig-lease.sh. So a release is world-readable and read-only whatever the
 # installing account's umask: directories and executables 0555, files 0444 (nothing in rig/ is secret:
@@ -110,7 +110,7 @@ log "tag $TAG = commit $COMMIT, rig/ has $FILES files, units: ${UNITS//$'\n'/ }"
 
 DEST="$PREFIX/$TAG"
 CURRENT="$PREFIX/current"
-# The release's manifest (dcontroller#293, the trust boundary decided 19.12.2026 by airuleset and
+# The release's manifest (mcontrol#293, the trust boundary decided 19.12.2026 by airuleset and
 # camera-box): `sha256sum` lines of every file, paths below the release root, sorted. A caller copies
 # its pins (tag + sha256 per file, in its own repo) from it; it is never read at run time as the
 # trusted list. Published beside the release before `current` moves and never changed in place.
@@ -141,7 +141,7 @@ MANIFEST_REFUSED="the manifest $MANIFEST differs from tag $TAG: a published mani
 if [ -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
   die "$CURRENT exists and is not a link: move it aside first"
 fi
-# The root is shared (dcontroller#293): every lease account must read and enter it, or no release in it
+# The root is shared (mcontrol#293): every lease account must read and enter it, or no release in it
 # reaches them. airuleset makes /opt/rig-live 0755; a root this install makes is 0755 too (below).
 if [ -d "$PREFIX" ] && [ -z "$(find "$PREFIX" -maxdepth 0 -perm -005)" ]; then
   die "the release root $PREFIX (mode $(stat -c %a "$PREFIX")) is not readable by other accounts: the lease users could not source the client (it must be o+rx, e.g. 0755)"
@@ -235,7 +235,7 @@ else
   git_ archive --format=tar "$COMMIT" rig/ | tar -x -C "$STAGE" --strip-components=1
   log "extracted rig/ of $TAG into $STAGE"
   verify_tree "$STAGE" || die "the extracted tree does not match tag $TAG"
-  # The fixed modes, never the umask's (dcontroller#293). A 5-digit mode, because GNU chmod keeps a
+  # The fixed modes, never the umask's (mcontrol#293). A 5-digit mode, because GNU chmod keeps a
   # directory's setgid bit on a plain 0555 (under a setgid root the release would read 2555). Then the
   # release check the next install runs, so a mode this install set wrongly never goes live.
   find "$STAGE" -type f -perm /111 -exec chmod 00555 {} +

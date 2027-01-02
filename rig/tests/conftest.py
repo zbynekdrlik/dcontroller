@@ -1,4 +1,4 @@
-"""dcontroller#259 step 2: no rig test ever reaches dev1's live lease.
+"""mcontrol#259 step 2: no rig test ever reaches dev1's live lease.
 
 The old live lease (/var/tmp/rig-lease, newlevel's 775) was not writable by this account, so a test
 that forgot RIG_LEASE_DIR failed instead of touching it. The shared /var/lib/rig-lease is rwx for this
@@ -45,7 +45,7 @@ def _never_the_live_lease_watch(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("RIG_LEASE_WATCH_STATE", str(base / "reported.json"))
     monkeypatch.setenv("RIG_WATCH_PACE", str(base / "pace.json"))
     monkeypatch.setenv("RIG_PEER_CHANNEL", str(base / "no-peer-channel.py"))
-    monkeypatch.setenv("RIG_DCONTROLLER_CHECKOUT", str(base / "no-checkout"))
+    monkeypatch.setenv("RIG_MCONTROL_CHECKOUT", str(base / "no-checkout"))
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,7 @@ def _never_the_live_alarm_watch(tmp_path_factory, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _never_the_live_stream_pc(monkeypatch):
-    """dcontroller#434: a test's script asks no real stream PC whether streamer has it, and so never drives one."""
+    """mcontrol#434: a test's script asks no real stream PC whether streamer has it, and so never drives one."""
     monkeypatch.setenv("RIG_STREAMER_AT", "127.0.0.1:9")
 
 

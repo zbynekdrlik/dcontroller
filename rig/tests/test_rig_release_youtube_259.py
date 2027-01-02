@@ -1,4 +1,4 @@
-"""dcontroller#259 -- the release test that goes to YouTube's test stream as well (`rig-test --kind release --youtube`,
+"""mcontrol#259 -- the release test that goes to YouTube's test stream as well (`rig-test --kind release --youtube`,
 rig/bin/release/broadcast.py), against the stand-ins of release_stands.py: restreamer's session is a `curl` on the stream PC
 that takes the token from its stdin alone, OBS streams in the stand-in's JSON file, and the judge of YouTube's video answers
 in its shape (the judge itself: rig/tests/youtube/)."""
@@ -248,7 +248,7 @@ HOLDS = '200 {"reconciled": true, "holder": {"session_id": "s-7", "requester": "
 
 
 @pytest.mark.parametrize("answers, asked, words", [
-    (("lost", HOLDS % "dcontroller rig-test pp-test-1", "202 {}"), [("GET", "/status"), ("POST", "/s-7/stop")], "the broadcast is told to end"),
+    (("lost", HOLDS % "mcontrol rig-test pp-test-1", "202 {}"), [("GET", "/status"), ("POST", "/s-7/stop")], "the broadcast is told to end"),
     (("lost", HOLDS % "restreamer CI"), [("GET", "/status")], "no broadcast was made"),
     (("lost", '200 {"reconciled": true, "holder": null}'), [("GET", "/status")], "no broadcast was made"),
     (("lost", "lost"), [("GET", "/status")] * 2, "the broadcast on YouTube may still be open"),

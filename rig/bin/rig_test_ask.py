@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 4 -- a release of another project asks for a venue's release test: wait until nobody holds the
+"""mcontrol#259 step 4 -- a release of another project asks for a venue's release test: wait until nobody holds the
 venue nor a set its sound goes through, start the test through the rig server, follow its report, end by its verdict. The lane any project starts it by:
 .github/workflows/release-test.yml. It runs on the rig server's machine, as its account (the token of a start is read here).
 
@@ -10,7 +10,7 @@ error of the test or of this program, no report. `<dir>/report.json` is the last
 whenever there is one; with $GITHUB_STEP_SUMMARY it is written there in words too.
 
 Nothing is started while an event runs at the venue or begins before the longest test would be off the rig (its
-dcontroller's plan of events), nor while the plan or the lease cannot be read. A holder that is dead (`stale`) is not waited
+mcontrol's plan of events), nor while the plan or the lease cannot be read. A holder that is dead (`stale`) is not waited
 for: the test's own acquire takes the lease over. A test that ended only because somebody took the rig or a set between the
 look and its start is asked for again, RACES times at most; nothing else is measured twice. A program that holds a set
 the test waits for is told once (release/ask_holder.py): it cannot see this wait. This program's own end never stops a
@@ -110,7 +110,7 @@ def venue_url(readiness_url: str, path: str) -> str:
 
 
 def events_of(url: str, address: str | None) -> dict:
-    """The venue's plan of events, from its own dcontroller."""
+    """The venue's plan of events, from its own mcontrol."""
     try:
         return rig_http.get_json(url, HTTP_S, address)
     except (OSError, ValueError, http.client.HTTPException) as exc:
@@ -118,7 +118,7 @@ def events_of(url: str, address: str | None) -> dict:
 
 
 def sets_in_the_way(url: str, address: str | None, names: list) -> list:
-    """The sets the test needs that somebody works in (their locks at the venue's dcontroller)."""
+    """The sets the test needs that somebody works in (their locks at the venue's mcontrol)."""
     if not names:
         return []
     try:

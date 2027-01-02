@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 -- the release test of a venue (`rig-test --kind release`): the painter's test picture and its marker go
+"""mcontrol#259 -- the release test of a venue (`rig-test --kind release`): the painter's test picture and its marker go
 through every camera, the strih and the stream PC, both of them record, and every picture and every sample of the sound is
 judged from the recordings. It stands on the rig test (rig_test.py: the lease, readiness, TEST or EVENT, the event's load,
 the scene on the stream PC, the clean-up, the report) and adds the parts of release/. With `--youtube` it goes to
@@ -9,7 +9,7 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   mode          as the test reads it, and TEST it has to be: only then does the test camera paint. EVENT, or not read = error
   prepare       as the test, and what decodes here: vstack's recording-verdict, ffmpeg, numpy, room on the disk
   lease         the venue's, until everything is put back: the decoding needs no rig
-  locks         where the venue has them (`locks`): the sets the tones go through, taken at the venue's dcontroller for as long
+  locks         where the venue has them (`locks`): the sets the tones go through, taken at the venue's mcontrol for as long
                 as the lease (docs/work-locks.md), for work in one breaks the sound. Somebody's already = error at once, the rig
                 goes back. From the set-up on they are read every 5 s: taken by a person or an event ends the test
   readiness *   as the test, but what is not ready is only said (between events the stage TVs are off, the test camera has no
@@ -18,7 +18,7 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
   versions *    of every service, as the machines say them, for the caller to compare; vswitcher has to cut on the strih
   painter       the painter runs, plays its marker, says its run id, and its clock is this machine's
   set-up        the stream PC free (as before the test's load), its test scene on; its OBS puts its marker over the program
-                (where streamer has the PC, its TEST has the marker, dcontroller#436),
+                (where streamer has the PC, its TEST has the marker, mcontrol#436),
                 vswitcher its code for measuring, the crew's NDI output is on, the first camera is on program; 45 s
   load          the event's, with 4 phones at least
   YouTube       with --youtube: nothing but this test's sound is in the program, restreamer's session, OBS streams, the
@@ -32,7 +32,7 @@ Its steps, each one entry of the report; `*` = the run goes on after a fault, wh
                 somebody else cut to stays, and is said
   load totals   as the test
   vswitcher *   no count of a damaged, lost or late picture or of lost sound rose while it recorded
-  Dante loss *  nor a count of lost sound of the venue's Dante devices (`loss_devices`), read from its dcontroller
+  Dante loss *  nor a count of lost sound of the venue's Dante devices (`loss_devices`), read from its mcontrol
   decode        both recordings copied here, paced, and decoded at the lowest priority; no room = error
   picture *     vstack's gates (release/judge.py)
   sound *       the tones in the stream PC's recording: no sample lost
@@ -225,7 +225,7 @@ class RigRelease(rt.RigTest):
         if not names:
             return
         self.sets = live_lock.Sets(self.ports, self.url, self.address, names, rt.REPO,
-                                   f"release test {self.id}: its tones go through this set", f"dcontroller rig-test {self.id}",
+                                   f"release test {self.id}: its tones go through this set", f"mcontrol rig-test {self.id}",
                                    self.dir / live_lock.KEPT)
         minutes = math.ceil(hold_s(len(self._filmed()), self.youtube) / 60)
         try:
@@ -283,7 +283,7 @@ class RigRelease(rt.RigTest):
 
     def _set_up(self) -> None:
         self._free("set-up")
-        strih = cuts.Vswitcher(self.ports, f"http://{self.boxes['strih']}:{vswitcher.PORT}/api/v1", f"dcontroller rig-test {self.id}")
+        strih = cuts.Vswitcher(self.ports, f"http://{self.boxes['strih']}:{vswitcher.PORT}/api/v1", f"mcontrol rig-test {self.id}")
         with self._step("set-up", STRIH):
             was = strih.found = strih.state()
         if was["recording"]:
@@ -328,7 +328,7 @@ class RigRelease(rt.RigTest):
         self.session = broadcast.Session(self._restreamer)
         with self._step("YouTube", rt.RESTREAMER):
             until = self.ports.monotonic() + broadcast.STARTING_S
-            while not self.session.start(f"dcontroller rig-test {self.id}", f"dcontroller release test {self.id}"):
+            while not self.session.start(f"mcontrol rig-test {self.id}", f"mcontrol release test {self.id}"):
                 if self.ports.monotonic() >= until:
                     raise box.NoAnswer(f"it still starts itself after {broadcast.STARTING_S} s")
                 self._wait(broadcast.POLL_S, "YouTube")
@@ -528,7 +528,7 @@ class RigRelease(rt.RigTest):
         return {what: self.strih.read(what) for what in ("cameras", "sound")}
 
     def _read_losses(self) -> None:
-        """The Dante devices' own counts from the venue's dcontroller; a read that fails is one less."""
+        """The Dante devices' own counts from the venue's mcontrol; a read that fails is one less."""
         url = urllib.parse.urljoin(self.url, "/api/losses")
         try:
             got = self.ports.http_json(url, rt.READ_TIMEOUT_S, self.address)
@@ -794,7 +794,7 @@ class RigRelease(rt.RigTest):
             raise rt.Failed(mode, error=self.test_camera is None)
         cams = self._filmed()
         self._take_lease(rt.Lease(self.ports, self.id, self.venue, self.facts["lease"], hold_s(len(cams), self.youtube),
-                                  f"dcontroller release test of {self.venue}: {recorded_s(len(cams)) // 60} min recorded"
+                                  f"mcontrol release test of {self.venue}: {recorded_s(len(cams)) // 60} min recorded"
                                   f"{', to YouTube too' if self.youtube else ''} (#259)",
                                   "rig-release"))
         self._take_sets()
@@ -818,7 +818,7 @@ class RigRelease(rt.RigTest):
             report = super().run()
         finally:
             self.held.close()
-        if self.sets is not None and self.sets.lease:  # dcontroller was away at the clean-up
+        if self.sets is not None and self.sets.lease:  # mcontrol was away at the clean-up
             self.add(rt.Step("locks back", *self._sets_back()))
             self.keep()
         if report["verdict"] == "pass":

@@ -1,4 +1,4 @@
-"""dcontroller#259 -- the release test as a viewer on YouTube gets it (`--youtube`): the stream PC's OBS sends to restreamer
+"""mcontrol#259 -- the release test as a viewer on YouTube gets it (`--youtube`): the stream PC's OBS sends to restreamer
 on the same PC, restreamer to an unlisted broadcast of YouTube's test stream, and the video that YouTube makes of it is
 judged against the stream PC's own recording (release/youtube/, camera-box's judge).
 

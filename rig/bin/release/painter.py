@@ -1,4 +1,4 @@
-"""dcontroller#259 -- the test camera's painter: it draws the test picture (a QR code with a number and a time for each
+"""mcontrol#259 -- the test camera's painter: it draws the test picture (a QR code with a number and a time for each
 picture) that every camera of the venue gets, and plays the marker the sound is timed by. Proved before anything of the
 rig is changed; its marker log is what the sound is judged against. Nothing is written on the test camera here.
 

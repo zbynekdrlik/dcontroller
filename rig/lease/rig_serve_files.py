@@ -17,9 +17,9 @@ served by the sampler itself on strih-snv (`scripts/program_audio_sampler.py` +
 route `http://dev1:8890/program-audio.json` was retired on 8.10.2026 (issue 1404).
 
 The dev1 serve dir:
-  * defaults to `/run/rig-lease/serve` (dcontroller#259 step 2): tmpfs, made at every boot by
+  * defaults to `/run/rig-lease/serve` (mcontrol#259 step 2): tmpfs, made at every boot by
     airuleset's `tmpfiles.d` entry with the same per-uid ACL as the lease parent `/var/lib/rig-lease`
-    (airuleset#1485), so the two accounts share it: the server runs as dcontroller, the marker mirror
+    (airuleset#1485), so the two accounts share it: the server runs as mcontrol, the marker mirror
     (camera-box's until it moves here) as newlevel. `$RIG_LEASE_SERVE_DIR` overrides it for the server
     and the mirror alike. It used to be the account's runtime dir (`/run/user/<uid>`, 0700), which the
     other account cannot write. It stays on tmpfs because the mirror rewrites the marker file (a few
@@ -54,7 +54,7 @@ import rig_lease_trust as rlt
 SERVE_DIR_ENV = "RIG_LEASE_SERVE_DIR"
 DEFAULT_LEASE_DIR = "/var/lib/rig-lease/lock"  # rig/lib/rig-lease.sh: ${RIG_LEASE_DIR:-/var/lib/rig-lease/lock}
 DEFAULT_SERVE_DIR = "/run/rig-lease/serve"  # tmpfs, never inside the lockdir
-# dcontroller#259 step 2: in a parent with a default ACL (dev1's /var/lib/rig-lease) the serve dir is
+# mcontrol#259 step 2: in a parent with a default ACL (dev1's /var/lib/rig-lease) the serve dir is
 # shared with the other lease account, and the create mode's group bits become the ACL mask (0700 would
 # lock it out). Anywhere else nobody else needs it: 0700, as before (0770 there would be a plain group
 # that serve_dir_problem refuses). Never a world bit.
@@ -93,7 +93,7 @@ def owned_by_me(st: os.stat_result) -> bool:
 def serve_dir_problem(serve_dir: str, lease_dir: str) -> str | None:
     """Why a WRITER must not use `serve_dir` (inside the lease dir; an existing path that is not a
     directory, or one an account outside the lease could write: `rig_lease_trust.dir_problem`), else
-    None. dcontroller#259 step 2: group bits (the ACL mask of the shared parent) and an owner that is
+    None. mcontrol#259 step 2: group bits (the ACL mask of the shared parent) and an owner that is
     the other lease account are fine; a world-writable dir never is."""
     inside = serve_dir_inside_lease(serve_dir, lease_dir)
     if inside:
@@ -159,7 +159,7 @@ def write_bytes_atomic(path: str, data: bytes, mode: int = 0o644) -> None:
 
 class ReadLog:
     """One log line when something a route reads cannot be read, when the reason changes and when it reads
-    again (dcontroller#259): the routes are polled, a line per request would bury the change."""
+    again (mcontrol#259): the routes are polled, a line per request would bury the change."""
 
     def __init__(self, log):
         self._log, self._said, self._lock = log, {}, threading.Lock()

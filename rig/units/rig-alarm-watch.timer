@@ -1,6 +1,6 @@
 [Unit]
-Description=dcontroller rig alarm watch, every 30 s (dcontroller#259)
-Documentation=https://github.com/zbynekdrlik/dcontroller
+Description=mcontrol rig alarm watch, every 30 s (mcontrol#259)
+Documentation=https://github.com/zbynekdrlik/mcontrol
 
 [Timer]
 OnCalendar=*:*:00/30

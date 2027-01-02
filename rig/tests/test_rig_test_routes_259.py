@@ -1,4 +1,4 @@
-"""dcontroller#259 step 3 -- the rig test's routes on the rig server: POST /rig-test/start and GET /rig-test.json,
+"""mcontrol#259 step 3 -- the rig test's routes on the rig server: POST /rig-test/start and GET /rig-test.json,
 through the REAL rig-lease-server ThreadingHTTPServer on an ephemeral port (http.client, never a mock of the
 server). Only systemd is a stand-in: the spawn records the systemd-run line, the unit's state is a set."""
 from __future__ import annotations
@@ -485,7 +485,7 @@ def test_a_holder_of_the_whole_rig_holds_every_venue_whole(tmp_path):
 
 
 def test_each_venue_names_who_comes_next_on_its_parts(tmp_path):
-    """The bookings are the plan of the rig (dcontroller#445); the clock of the test is 18:00."""
+    """The bookings are the plan of the rig (mcontrol#445); the clock of the test is 18:00."""
     with Server(tmp_path) as s:
         rlb.grant(s.lease_dir, repo="o/night", max_hold_s=7200, reason="its release", atoms=["stream-pp", "stream-snv"],
                   begins=datetime(2026, 12, 19, 22, 0, tzinfo=timezone.utc), now=s.clock[0])

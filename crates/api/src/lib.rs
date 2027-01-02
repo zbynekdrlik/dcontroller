@@ -655,7 +655,7 @@ pub struct ChannelLevel {
 }
 
 /// `GET /api/bridge/{device}?from=&to=`: a dasio bridge device's own
-/// figures over a time range (dcontroller #108, read with dstack #391's
+/// figures over a time range (mcontrol #108, read with dstack #391's
 /// info request), at most [`HISTORY_POINTS`] points, oldest first. Empty
 /// for a device that never answered.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -689,7 +689,7 @@ pub struct BridgePoint {
     pub late_bins: Vec<u64>,
     /// When the device's figures started (ms since 1970): a change is a restart.
     pub run_start_unix_ms: u64,
-    /// The bridge's own card-to-card time each way (dcontroller #117): a
+    /// The bridge's own card-to-card time each way (mcontrol #117): a
     /// sample's time from its arrival at one card until it leaves the
     /// other, µs; `None` while the device does not say (figures v1).
     #[serde(default)]
@@ -792,7 +792,7 @@ pub const SPARK_POINTS: i64 = 60;
 
 /// `GET /api/clocks`: every dstack device's own clock figures (dsync's
 /// follower in the device and its view of the PC's dsync service), as last
-/// read with dstack's clock figures request (dcontroller #124, dstack #429).
+/// read with dstack's clock figures request (mcontrol #124, dstack #429).
 /// A device that does not answer the request is not listed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Clocks {
@@ -1516,7 +1516,7 @@ impl ClockNode {
 }
 
 /// `GET /api/links`: the last hour of every recorded connection (one source
-/// device into one receiver, dcontroller #122) and of every bridge device,
+/// device into one receiver, mcontrol #122) and of every bridge device,
 /// for the map.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Links {

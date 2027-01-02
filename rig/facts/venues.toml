@@ -1,5 +1,5 @@
-# The venues the rig test knows (dcontroller#259 step 3), with what is between boxes or dcontroller's own: the
-# venue's lease group, where its dcontroller's readiness answers from dev1, and the names of the logins in this
+# The venues the rig test knows (mcontrol#259 step 3), with what is between boxes or mcontrol's own: the
+# venue's lease group, where its mcontrol's readiness answers from dev1, and the names of the logins in this
 # account's secret store (never a value). A box's own facts (addresses, cameras, NDI names) are mediabox's and
 # come from its helper bundle (scripts/strih-boxes/*.env, rig/pins.toml).
 
@@ -9,7 +9,7 @@ lease = "pp"
 # the venue whose versions this one gets too (the owner, 27.12.2026, #347): watch/rig_venues_watch.py tells a project whose
 # service is older here
 follows = "snv"
-# GET /api/readiness of PP's dcontroller (#294): the box's own TLS on PP's LAN (#247). Every venue's box has the same
+# GET /api/readiness of PP's mcontrol (#294): the box's own TLS on PP's LAN (#247). Every venue's box has the same
 # name, which dev1 resolves to SNV's box, so the runner dials the address below and checks the certificate for the name
 readiness_url = "https://dcontroller.newlevel.media/api/readiness"
 # PP's box as dev1 reaches it: PP's 10.77.8.x LAN is 10.76.8.x here (companion-pp's subnet route)
@@ -46,7 +46,7 @@ box_user = "newlevel"
 # mixer of the stream (smixer since 26.12.2026, #375) and the FOH Ableton. No count of theirs may rise while the test
 # records
 loss_devices = ["smixer-snv", "band-snv"]
-# the sets the tones go through, by their locks at the venue's dcontroller (docs/work-locks.md): the test takes them, for
+# the sets the tones go through, by their locks at the venue's mcontrol (docs/work-locks.md): the test takes them, for
 # work in one breaks the sound (#437)
 locks = ["master-live"]
 # picture minus sound, in ms, that this test feed reads when the production's is 0: the painter's marker comes from the test

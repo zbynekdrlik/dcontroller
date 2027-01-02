@@ -61,7 +61,7 @@ const MIGRATIONS: &[&str] = &[
      DELETE FROM device WHERE id IN (SELECT id FROM dup);
      DROP TABLE dup;
      CREATE UNIQUE INDEX device_name_nocase ON device (name COLLATE NOCASE);",
-    // 4: a bridge device's own figures (dcontroller #108), one row per
+    // 4: a bridge device's own figures (mcontrol #108), one row per
     // stored read, kept as long as the minutes.
     "CREATE TABLE bridge (device INTEGER NOT NULL, t INTEGER NOT NULL, latency_us INTEGER NOT NULL,
          to_target_us INTEGER NOT NULL, from_target_us INTEGER NOT NULL,
@@ -72,7 +72,7 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (device, t)) WITHOUT ROWID;
      CREATE INDEX bridge_t ON bridge (t);",
     // 5: a bridge's card-to-card time each way and its driver's name
-    // (dcontroller #117); NULL while the device does not say.
+    // (mcontrol #117); NULL while the device does not say.
     "ALTER TABLE bridge ADD COLUMN card_to_dante_us INTEGER;
      ALTER TABLE bridge ADD COLUMN card_to_asio_us INTEGER;
      ALTER TABLE bridge ADD COLUMN driver TEXT;",
@@ -1631,7 +1631,7 @@ impl Store {
 
     /// Every connection (a receiver's flows from one source device) with
     /// samples in the last hour before `now`, and every bridge device read
-    /// in the last five minutes (dcontroller #122).
+    /// in the last five minutes (mcontrol #122).
     pub fn links(&self, now: i64) -> Result<api::Links, String> {
         // Keeps the peak closest to its latency: (share in ‰, peak, latency).
         fn keep_best(best: &mut Option<(u32, u32, u32)>, peak: u32, lat: u32) {

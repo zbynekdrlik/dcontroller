@@ -410,7 +410,7 @@ fn growth(points: &[BridgePoint], count: impl Fn(&BridgePoint) -> u64) -> Vec<u6
     out
 }
 
-/// A bridge device's figures for the panel (dcontroller #108): the
+/// A bridge device's figures for the panel (mcontrol #108): the
 /// newest read, and the underruns within the range.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeNow {

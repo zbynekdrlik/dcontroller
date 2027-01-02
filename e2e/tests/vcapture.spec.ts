@@ -3,7 +3,7 @@ import { VIDEO } from "../env";
 
 const enc = (x: string) => encodeURIComponent(x).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 
-// dcontroller #289 (vstack#98): vcapture (the camera's capture program,
+// mcontrol #289 (vstack#98): vcapture (the camera's capture program,
 // vstack 1.9.8) says its JPEG XS link as a contract v2 leg. The leg and the
 // strih's receive record of the same camera -> strih link are ONE line on
 // the Map: the receiver's, with the sender's detail in its hover. The

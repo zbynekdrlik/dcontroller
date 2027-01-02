@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 4, slice 2 -- the strih's JPEG XS inputs back on their declared cameras: the only place of the
+"""mcontrol#259 step 4, slice 2 -- the strih's JPEG XS inputs back on their declared cameras: the only place of the
 rig tools that writes an input's settings in OBS (rig_test.py --kind cameras runs it, under the strih's lease).
 
     obs_cameras.py --venue snv --declared '{"JXS cam2 src": {"camera": 2, "port": 7002, "sender": "10.77.9.62"}, ...}'

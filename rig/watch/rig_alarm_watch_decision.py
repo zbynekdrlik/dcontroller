@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 5 -- what rig_alarm_watch.py makes of a venue's answers, whom it tells and in which words. Pure:
+"""mcontrol#259 step 5 -- what rig_alarm_watch.py makes of a venue's answers, whom it tells and in which words. Pure:
 the answers, the state and the time go in; the new state, the journal's lines and the messages come out.
 
 An alarm is a `Record`, one per thing wrong from its start to its end, from three sources:
   - `box`: the alarms the venue's own judge keeps (GET /api/alarms), known by key and start;
-  - `own`: this watch's, for dcontroller: `box:<venue>`, the venue's box does not answer, and `judge:<venue>`, it
+  - `own`: this watch's, for mcontrol: `box:<venue>`, the venue's box does not answer, and `judge:<venue>`, it
     answers and its judge does not look (`judged_s`) or its history does not read (`error`). Each has to hold for
     CONFIRM_S (a deploy restarts the box) and is over only after WELL_S of good answers (one that starts again and
     again answers now and then). A box that cannot be reached is an alarm only when its last answer said a production
     runs or had such a judge: a rig switched off after its event is normal. One that answers badly (its proxy without
     its server, a refused port, another shape) always is;
-  - `mdns`: the starts and ends of dcontroller's mDNS meter among GET /api/changes, for dstack.
+  - `mdns`: the starts and ends of mcontrol's mDNS meter among GET /api/changes, for dstack.
 
-Who is told (airuleset#1498): the alarm's project; when no session of it takes it, dcontroller. The end goes to whom
+Who is told (airuleset#1498): the alarm's project; when no session of it takes it, mcontrol. The end goes to whom
 took the start. An alarm that is over before anybody was told is one line, never two messages.
 
-dcontroller proves its alarms on real faults it makes itself, with the venue's machines under its lease (`TRIAL`). A
+mcontrol proves its alarms on real faults it makes itself, with the venue's machines under its lease (`TRIAL`). A
 `box` alarm that begins in such a trial is nobody's to fix: it stays in the journal, told to no session and no phone
 (#362). One still open when the machines are given back is told then, nobody made it; one that is over is done with.
 
@@ -38,7 +38,7 @@ import rig_watch_common as common  # noqa: E402  (it puts this release's lease/ 
 import rig_lease_state as rls  # noqa: E402
 
 US, METER_PROJECT = common.US, "dstack"
-TRIAL = "alarm-trial"  # the lease's `job` of dcontroller's own trial of the alarms
+TRIAL = "alarm-trial"  # the lease's `job` of mcontrol's own trial of the alarms
 STREAM = "stream-"     # the stream PC among a venue's atoms in the lease's table
 TAIL_S = 180
 PLAN_S = 900
@@ -58,7 +58,7 @@ MORE = 3          # so many lines are the fewest that can be worse than fewer
 AWAY_S = 600      # a box silent this long was off; started again it says "a production runs" of an alarm it left open,
 BACK_S = 180      # until restreamer told it better, and 60 s more
 BACK_MOST_S = 900  # restreamer may be what is dead in a production
-# The judge's word -> the project dcontroller may write to: dsync is reached through dstack (airuleset's peer-links.json).
+# The judge's word -> the project mcontrol may write to: dsync is reached through dstack (airuleset's peer-links.json).
 ROUTE = {"dsync": "dstack"}
 # The meter's alarms in Changes and the dstack ticket each answers.
 METER = {"mdns": "dstack#286", "mdns-browser": "dstack#319", "network-floor": "dstack#321"}
@@ -217,7 +217,7 @@ def answered(name: str, v: Venue, doc: dict, now: int) -> str:
         v.production = doc["production"]
     v.blind = bool(blind)
     _own(v, f"box:{name}", "", True, now)
-    _own(v, f"judge:{name}", f"{name.upper()}'s dcontroller does not judge its alarms: {'; '.join(blind)}" if blind
+    _own(v, f"judge:{name}", f"{name.upper()}'s mcontrol does not judge its alarms: {'; '.join(blind)}" if blind
          else "", True, now)
     if judged is None:
         return f"{name}: answers, judges nothing (its config has no [alarms])"
@@ -231,7 +231,7 @@ def silent(name: str, v: Venue, why: str, unreachable: bool, now: int) -> tuple:
     key = f"box:{name}"
     v.away = now if v.away is None else min(v.away, now)
     due = v.production == "on" or v.blind or not unreachable
-    _own(v, key, f"{name.upper()}'s dcontroller box does not answer, nobody judges that venue: {why}", due, now)
+    _own(v, key, f"{name.upper()}'s mcontrol box does not answer, nobody judges that venue: {why}", due, now)
     if due:
         last = ("its last one had a production" if v.production == "on" else "its last one had a judge that did not judge"
                 if v.blind else "but the box is there")
@@ -402,7 +402,7 @@ def receiver(r: Record) -> str:
 
 
 def waits(r: Record) -> bool:
-    """Its receiver had its share of messages: what is over waits for it, what is open goes to dcontroller now."""
+    """Its receiver had its share of messages: what is over waits for it, what is open goes to mcontrol now."""
     return r.end is not None
 
 
@@ -431,7 +431,7 @@ def message(to: str, items: list, why_not: dict, links: dict) -> str:
     if not asks:
         asks.append("It is over: please find the cause if you do not know it yet, nothing else is needed.")
     look = " ".join(f"{name.upper()}: {links[name]}." for name in sorted({name for name, _ in items}))
-    return "\n".join(["Venue alarms from dcontroller (local times):", *lines, " ".join(asks), f"Look: {look}"])
+    return "\n".join(["Venue alarms from mcontrol (local times):", *lines, " ".join(asks), f"Look: {look}"])
 
 
 def _line(name: str, r: Record, to: str, why_not: dict) -> str:

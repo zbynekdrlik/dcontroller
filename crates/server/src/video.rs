@@ -1,4 +1,4 @@
-//! The video network reader (dcontroller #124 phase 1): camera-box's video
+//! The video network reader (mcontrol #124 phase 1): camera-box's video
 //! nodes (camboxes, the OBS boxes), found through the discovery URL the
 //! box's config names (`video_nodes_url`, a site fact), each asked its
 //! `GET` every [`READ_EVERY`]. The contract is camera-box's (#1540,
@@ -474,7 +474,7 @@ pub fn capture_id(node: &str) -> String {
 
 /// A camera node's capture counters as one loss, or `None` when the node
 /// counts none (an OBS box): the pictures it never delivered and those it
-/// delivered corrupted (vstack#93, dcontroller#292); a camera before
+/// delivered corrupted (vstack#93, mcontrol#292); a camera before
 /// `capture_lost_pictures` by its three counters.
 pub fn capture_of(n: &NodeRead) -> Option<Counters> {
     let all = match n.capture_lost_pictures {
@@ -2124,7 +2124,7 @@ mod tests {
 
     #[test]
     fn a_camera_that_counts_its_lost_pictures_is_read_by_them_never_by_its_grid_repeats() {
-        // dcontroller#292, vstack#93: `capture_lost` is the emit grid's
+        // mcontrol#292, vstack#93: `capture_lost` is the emit grid's
         // repeats (a slower source clock raises it with nothing lost); the
         // pictures the device never delivered are `capture_lost_pictures`
         // (= `capture_dropped` + `capture_gap_pictures`). PP cam4, vcapture

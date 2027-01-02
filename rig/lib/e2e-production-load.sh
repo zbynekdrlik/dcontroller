@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016,SC1091  # dcontroller#259: box-side text is single-quoted on purpose; strih-box-facts.sh is mediabox's
+# shellcheck disable=SC2016,SC1091  # mcontrol#259: box-side text is single-quoted on purpose; strih-box-facts.sh is mediabox's
 # airuleset:script-ok source-only lib (defines functions only, sets no shell options: sourcing runs it
 # in the CALLER's shell -- recording-e2e.sh under `set -euo pipefail` -- which owns the strict mode).
 #
@@ -26,7 +26,7 @@
 # program `intercom-phone` of the intercom release: it then runs on the stream box in the place of phones.sh, and the
 # report has its line per phone (`phone=1 pictures=... skipped=... reconnects=...`).
 # Knobs: E2E_PRODUCTION_LOAD (1; 0 = off, a loud line that the run does not model the event),
-# PREFLIGHT_EXCLUDED_CAMS (cameras left out; dcontroller#259: none by name), E2E_LOAD_DISPLAY_CAMS, E2E_LOAD_PHONES (default: cameras minus monitors), E2E_LOAD_SETTLE_S (15).
+# PREFLIGHT_EXCLUDED_CAMS (cameras left out; mcontrol#259: none by name), E2E_LOAD_DISPLAY_CAMS, E2E_LOAD_PHONES (default: cameras minus monitors), E2E_LOAD_SETTLE_S (15).
 # Credentials: CAM_PW (cambox root), STREAM_USER / STREAM_PW, always through SSHPASS (never an argv).
 # Test seams: E2E_LOAD_CAM_DIR (/dev/shm), E2E_LOAD_STREAM_DIR (/tmp) = where the boxes keep the files.
 
@@ -68,7 +68,7 @@ _e2e_load_scp() {
 
 # _e2e_load_kill_text PIDFILE -> the box-side lines that end a load's session: TERM the group (the loops
 # print their totals on it), wait up to 10 s for the group to end, then KILL what is left. A loop that
-# outlives its TERM (seen under heavy parallel load, dcontroller#259) never outlives the stop.
+# outlives its TERM (seen under heavy parallel load, mcontrol#259) never outlives the stop.
 _e2e_load_kill_text() {
   printf 'p="$(cat %q 2>/dev/null || true)"; if [ -n "$p" ]; then kill -- "-$p" 2>/dev/null || true; for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do kill -0 -- "-$p" 2>/dev/null || break; sleep 0.5; done; kill -KILL -- "-$p" 2>/dev/null || true; fi\n' "$1"
 }

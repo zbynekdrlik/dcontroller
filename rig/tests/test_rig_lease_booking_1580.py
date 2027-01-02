@@ -1,5 +1,5 @@
 """issue 1580 (owner 7.12.2026): a declared hold + reason, a per-repo ceiling, granted bookings, no sliding
-release, an extend that needs consent. dcontroller#445 (owner 30.12.2026): dcontroller alone grants, and a booking says
+release, an extend that needs consent. mcontrol#445 (owner 30.12.2026): mcontrol alone grants, and a booking says
 from when and for which part of the rig, so the bookings are the plan.
 
 Owner, 7.12.2026: "restreamer zablokuje rig na 10siatky hodin bez tvojho suhlasu a ty co si nadradeny
@@ -159,14 +159,14 @@ def _cli(lease, cmd, *args, env=None):
 
 
 def test_only_the_account_the_rig_tools_belong_to_allots_the_rig(tmp_path):
-    """dcontroller#445: until 30.12.2026 mediabox granted, from its own account beside the same file."""
+    """mcontrol#445: until 30.12.2026 mediabox granted, from its own account beside the same file."""
     lease = tmp_path / "rig-lease"
     b = _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x")
     want = ("--repo", RESTREAMER, "--resources", "stream-snv", "--max-hold-s", "6000", "--reason", "x")
     for foreign in ("/", str(tmp_path / "none")):   # another account's, and nothing installed
         env = dict(os.environ, RIG_LIVE_ROOT=foreign)
         for r in (_cli(lease, "grant", *want, env=env), _cli(lease, "revoke", b["id"], env=env)):
-            assert r.returncode == 2 and "dcontroller allots the rig" in r.stderr and r.stdout == ""
+            assert r.returncode == 2 and "mcontrol allots the rig" in r.stderr and r.stdout == ""
         assert [x["id"] for x in json.loads(_cli(lease, "list", env=env).stdout)["bookings"]] == [b["id"]]
 
 
@@ -183,7 +183,7 @@ def test_the_cli_reads_the_local_time_and_names_an_unknown_part(tmp_path):
     assert bad.returncode == 2 and "refused" in bad.stderr
 
 
-# --- the plan (dcontroller#445) -------------------------------------------------------------------
+# --- the plan (mcontrol#445) -------------------------------------------------------------------
 
 def test_a_booking_holds_from_its_time_on_and_its_expiry_counts_from_there(tmp_path):
     now = _now()
@@ -212,7 +212,7 @@ def test_an_acquire_past_the_ceiling_is_let_in_for_the_booked_parts_alone(tmp_pa
     assert reply.status == status, reply.payload
     [b] = rlb.view(str(lease), _now())["bookings"]
     assert b["used_by"] == ("47863950221" if status == 200 else None)
-    assert status == 200 or reply.payload["ask"] == "dcontroller", "it says whom to ask"
+    assert status == 200 or reply.payload["ask"] == "mcontrol", "it says whom to ask"
 
 
 def test_an_extend_is_judged_by_the_parts_it_holds(tmp_path):
@@ -221,7 +221,7 @@ def test_an_extend_is_judged_by_the_parts_it_holds(tmp_path):
     longer = {"lease_id": acq["lease_id"], "max_hold_s": 6000, "reason": "longer"}
     other = _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-pp"])
     refused = rlw.extend(str(lease), longer)
-    assert refused.status == 403 and refused.payload["ask"] == "dcontroller"
+    assert refused.status == 403 and refused.payload["ask"] == "mcontrol"
     assert rlb.revoke(str(lease), other["id"])
     _grant(lease, repo=RESTREAMER, max_hold_s=6000, reason="x", atoms=["stream-snv"])
     assert rlw.extend(str(lease), longer).status == 200
@@ -501,7 +501,7 @@ def test_a_granted_booking_lets_the_long_hold_in_and_binds_to_that_run(tmp_path)
 ])
 def test_an_acquire_that_does_not_declare_its_hold_and_reason_is_refused(tmp_path, over, field):
     """The old acquire (`expected_secs` alone) was let in clamped until both peers declared: 0 of the 112 acquires
-    from 15.12. to 19.12.2026 were of that kind (dcontroller#259)."""
+    from 15.12. to 19.12.2026 were of that kind (mcontrol#259)."""
     lease = tmp_path / "rig-lease"
     reply = rlw.acquire(str(lease), _body(**over), 5400)
     assert reply.status == 400 and reply.payload == {"error": "bad_field", "field": field}
@@ -679,7 +679,7 @@ def test_a_holder_that_declares_nothing_reads_a_null_declared_hold(tmp_path):
 
 def _longer_ceiling(lease):
     """A holder whose heartbeat ceiling (5400) is longer than its declared hold (4500): camera-box's own lib may write
-    one, and the acquire before dcontroller v0.1.198 did."""
+    one, and the acquire before mcontrol v0.1.198 did."""
     acq = rlw.acquire(str(lease), _body(max_hold_s=4500), 5400).payload
     h = _holder(lease)
     h["max_hold_s"] = 5400

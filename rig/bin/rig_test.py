@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 3 -- the on-demand rig test of a venue: ONE report, everything OK under the event's load
+"""mcontrol#259 step 3 -- the on-demand rig test of a venue: ONE report, everything OK under the event's load
 or each problem by name (owner 18.12.2026 ~19:25: "vzdy vsetko pozapiname a dam test, a na poziadanie dostanem
 report ci je vsetko pod zatazou ok alebo je nejaky problem a aky").
 
@@ -19,7 +19,7 @@ below the test's. The steps of the test, in order, each one entry of the report 
   lease        the venue's lease group (rig/facts/venues.toml `lease`) through rig/lib/rig-lease.sh: a scoped
                holder that declares its hold and reason and beats every 30 s (reclaimable 180 s after a death).
                A lease lost while the test runs stops the step running at once
-  readiness    the venue dcontroller's GET /api/readiness (#294), read every 10 s until two reads agree; a read
+  readiness    the venue mcontrol's GET /api/readiness (#294), read every 10 s until two reads agree; a read
                that is not all ok waits until 20 s have passed (a video line reads idle for ~10 s after a
                restart). Every item ok, else each one not ok by name with its reason: the test fails, and its load
                runs all the same (22.12.2026: stage TVs that were off hid what the rig loses). Not read = the end
@@ -99,7 +99,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(os.path.realpath(__file__)).parent
-# the release that made a report: the server starts the runs of the one it was started with (dcontroller#329)
+# the release that made a report: the server starts the runs of the one it was started with (mcontrol#329)
 TOOLS_ARE = f"rig tools: {HERE.parent.name}"
 sys.path.insert(0, str(HERE))
 sys.modules.setdefault("rig_test", sys.modules[__name__])  # run as a script: rig_release.py gets this module, no second one
@@ -131,7 +131,7 @@ HUB_PORT = 8790        # the intercom hub on the strih
 # The states of vcapture's monitor that receive the intercom's picture: the whole of it, or its four tiles under the
 # camera's own (the third layout, vstack#119).
 INTERCOM_SHOWN = ("receiving", "camera_info")
-REPO = "zbynekdrlik/dcontroller"
+REPO = "zbynekdrlik/mcontrol"
 TOOLS = ("bash", "sshpass", "ssh", "scp", "curl", "timeout", "setsid")
 MINUTES = range(1, 31)
 LEASE_STALE_S = 180       # this holder beats every BEAT_S: three minutes of silence make it reclaimable
@@ -478,7 +478,7 @@ def _changed(answers: list, reads: int) -> str:
 def readiness(ports: Ports, url: str, abort: threading.Event | None = None, address: str | None = None,
               test_camera: str | None = None, far: tuple = ()) -> Step:
     """Read until two reads agree (all ok at once, else after READ_SETTLE_S), at most READ_BUDGET_S."""
-    box = f"the venue's dcontroller ({url} at {address})" if address else f"the venue's dcontroller ({url})"
+    box = f"the venue's mcontrol ({url} at {address})" if address else f"the venue's mcontrol ({url})"
     t0, prev, reads, agreed = ports.monotonic(), None, 0, False
     seen = []  # every name one of the reads found not ready
     answers = []  # {name: state} of each read that had an answer
@@ -507,7 +507,7 @@ def readiness(ports: Ports, url: str, abort: threading.Event | None = None, addr
     if kind == "bad":
         return Step("readiness", False, lines + [f"{box} answered no readiness: {body}"])
     if not body:
-        return Step("readiness", False, lines + ["the venue's dcontroller names nothing the event needs "
+        return Step("readiness", False, lines + ["the venue's mcontrol names nothing the event needs "
                                                  "(no [[event]] in its config)"])
     bad = [f"{n}: {s} ({w})" if w else f"{n}: {s}" for n, s, w in body if s not in FINE]
     off = [f"{n}: {s}" for n, s, _ in body if s == rig_check.ON_PURPOSE]
@@ -1237,7 +1237,7 @@ class RigTest:
         if mode is not None and not mode.ok:
             raise Failed(mode, error=False)
         self._take_lease(Lease(self.ports, self.id, self.venue, self.facts["lease"], self.minutes * 60 + HOLD_EXTRA_S,
-                               f"dcontroller rig test of {self.venue}, {self.minutes} min under the event's load (#259)"))
+                               f"mcontrol rig test of {self.venue}, {self.minutes} min under the event's load (#259)"))
         self._ready()
         self._loaded()
         step, error = self.grade()
@@ -1388,7 +1388,7 @@ class RigCheck(RigTest):
 
     def _boxes(self, strih: dict) -> dict:
         """What cuts on both boxes: OBS, or on the strih vswitcher in its place, by STRIH, its side of the newest read
-        (dcontroller#329)."""
+        (mcontrol#329)."""
         if strih.get("app") != vswitcher.APP:
             return self._obs_boxes()
         try:
@@ -1507,7 +1507,7 @@ class RigCameras(RigCheck):
         self.need(self.prepare(), error=True)
         strih = self.boxes["strih_name"]
         self._take_lease(Lease(self.ports, self.id, self.venue, strih, CAMERAS_HOLD_S,
-                               f"dcontroller puts the cameras of {strih} back on their inputs (#259)", "rig-cameras"))
+                               f"mcontrol puts the cameras of {strih} back on their inputs (#259)", "rig-cameras"))
         self.need(self._free(), error=True)
         step, error = self._put_back()
         self.need(step, error=error)
@@ -1558,7 +1558,7 @@ def _refused(a, now: datetime, why: str, write: bool = True) -> int:
 
 
 def main(argv=None, ports: Ports | None = None) -> int:
-    p = argparse.ArgumentParser(description="dcontroller#259: the on-demand rig test of a venue")
+    p = argparse.ArgumentParser(description="mcontrol#259: the on-demand rig test of a venue")
     p.add_argument("--venue", required=True)
     p.add_argument("--kind", choices=list(store.KINDS), default="test")
     p.add_argument("--minutes", type=int, default=10, help="how long a test grades under load; no other kind has any")

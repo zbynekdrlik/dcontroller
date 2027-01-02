@@ -20,11 +20,11 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           per-resource `resources` map and the `groups` (scripts/rig-lease-resources.txt).
                           issue 1580: + the holder's `reason`, `declared_hold_s` and `overdue` after
                           `lease_model`, and at the end the line: `queue` (scripts/rig_lease_queue.py),
-                          dcontroller's `bookings` and the recent `asks` (scripts/rig_lease_booking.py).
-                          dcontroller#259: 503 {"error"} when the lockdir cannot be looked at (its parent
+                          mcontrol's `bookings` and the recent `asks` (scripts/rig_lease_booking.py).
+                          mcontrol#259: 503 {"error"} when the lockdir cannot be looked at (its parent
                           missing or closed to this account): an unread lease never reads as free. A scoped
                           read the same; logged once per change.
-                          dcontroller#259: several holders on disjoint resources hold the lease at once
+                          mcontrol#259: several holders on disjoint resources hold the lease at once
                           (scripts/rig_lease_holders.py); each atom is held by its own holder, and
                           `holders` (after `groups`) lists every holder.
   GET /rig-lease.json?resources=<csv> -> the same document for those resources (atoms / groups) only:
@@ -53,10 +53,10 @@ contract for restreamer#349: `.claude/rules/rig-lease-http.md`.
                           the lock itself stays scripts/lib/rig-lease.sh. issue 1580 adds
                           /rig-lease/extend (a longer declared hold, granted by the repo's ceiling or a
                           booking). Any other POST path -> 404.
-  POST /rig-test/start, GET /rig-test.json -> dcontroller#259 step 3: start a venue's rig test (bearer token of
+  POST /rig-test/start, GET /rig-test.json -> mcontrol#259 step 3: start a venue's rig test (bearer token of
                           --rig-test-token-file) and read the running tests, the last reports and who holds each
                           venue; logic and contract in rig/lease/rig_test_routes.py, the runner rig/bin/rig-test.
-  POST /rig-change/take, /rig-change/give -> dcontroller#478: a computer that updates itself holds its part of the lease
+  POST /rig-change/take, /rig-change/give -> mcontrol#478: a computer that updates itself holds its part of the lease
                           for some minutes, asked by its venue's box (the rig test's bearer token); logic and contract in
                           rig/lease/rig_change_routes.py.
   any other METHOD (PUT/DELETE/OPTIONS/...) -> the stdlib default 501 Not Implemented.
@@ -78,7 +78,7 @@ Usage:
 
 `--lease-dir` defaults to `$RIG_LEASE_DIR` (matching scripts/lib/rig-lease.sh's own env override,
 so both halves of the #830 contract read the exact same env-overridable path) or
-`/var/lib/rig-lease/lock` (dcontroller#259 step 2: the parent `/var/lib/rig-lease` is shared by the two
+`/var/lib/rig-lease/lock` (mcontrol#259 step 2: the parent `/var/lib/rig-lease` is shared by the two
 lease accounts through a per-uid ACL, airuleset#1485). `--stale-secs` defaults to
 `$RIG_LEASE_STALE_SECS` (matching
 scripts/rig-busy-gate.sh's own override) or 5400 (scripts/rig_lease_state.DEFAULT_STALE_SECS).
@@ -131,7 +131,7 @@ def _resources_scope(raw_path: str):
 
 
 def line_view(lease_dir: str, now: datetime) -> dict:
-    """issue 1580: who waits for the rig and what dcontroller granted -- appended to every
+    """issue 1580: who waits for the rig and what mcontrol granted -- appended to every
     /rig-lease.json answer. A broken side file reads as empty (one log line), never a 500."""
     out = {"queue": [], "bookings": [], "asks": []}
     try:
@@ -169,9 +169,9 @@ class RigLeaseHandler(rsf.ReadOnlyHandler):
     # issue 1432: the bearer-token file the three POST /rig-lease/* write routes check
     # (scripts/rig_lease_write.py); an absent/unusable file refuses every write.
     token_file = None
-    # dcontroller#259 step 3: the rig test's routes (rig_test_routes.Routes); None = both are a 404.
+    # mcontrol#259 step 3: the rig test's routes (rig_test_routes.Routes); None = both are a 404.
     rig_test = None
-    # dcontroller#259: what cannot be read, said once per change (rig_serve_files.ReadLog, one per server).
+    # mcontrol#259: what cannot be read, said once per change (rig_serve_files.ReadLog, one per server).
     read_log: rsf.ReadLog
     # One write at a time through this server (the real guards are the bash lib's mkdir lock and, for
     # several holders, the flock of scripts/rig_lease_holders.py).
@@ -338,12 +338,12 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--rig-test-token-file", default=rtr.default_token_file(),
-        help="dcontroller#259: the 0600 bearer-token file of POST /rig-test/start "
+        help="mcontrol#259: the 0600 bearer-token file of POST /rig-test/start "
              "(default $RIG_TEST_TOKEN_FILE or ~/.secrets/rig-test-token); unusable = every start refused",
     )
     parser.add_argument(
         "--rig-test-dir", default=rtr.store.report_dir(),
-        help=f"dcontroller#259: the rig test reports (default $RIG_TEST_DIR or {rtr.store.DEFAULT_DIR})",
+        help=f"mcontrol#259: the rig test reports (default $RIG_TEST_DIR or {rtr.store.DEFAULT_DIR})",
     )
     args = parser.parse_args(argv)
     # Only the lease-dir case stops the server: ownership/permissions are checked per served file,

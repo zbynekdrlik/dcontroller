@@ -1,4 +1,4 @@
-"""dcontroller#442 -- a release test that waits only for a set tells the program that holds it: the holder sees its own lock
+"""mcontrol#442 -- a release test that waits only for a set tells the program that holds it: the holder sees its own lock
 and not who waits for it (30.12.2026: restreamer's test stood for hours behind a night's work in the master's Ableton).
 The message goes to the live session of the holder's project, the way and at the pace of every watch of the rig."""
 from __future__ import annotations
@@ -63,4 +63,4 @@ class Holders:
                 "nothing is measured. The test starts by itself within a minute and gives the lock back once its tones are off, as a "
                 "rule after 15 to 40 minutes; take it again then, not at once. If you cannot stop, go on: the test is asked for "
                 "again later. No answer is needed.\n"
-                "The rules: https://github.com/zbynekdrlik/dcontroller/blob/main/docs/work-locks.md")
+                "The rules: https://github.com/zbynekdrlik/mcontrol/blob/main/docs/work-locks.md")

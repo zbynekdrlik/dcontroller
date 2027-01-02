@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """issue 1580 -- the small JSON files that live BESIDE the rig lease dir: one lock, one atomic write.
 
-The FIFO line (`<lease dir>-queue.json`, scripts/rig_lease_queue.py) and dcontroller's bookings
+The FIFO line (`<lease dir>-queue.json`, scripts/rig_lease_queue.py) and mcontrol's bookings
 (`<lease dir>-bookings.json`, scripts/rig_lease_booking.py) are written by more than one process:
 rig-busy-gate.sh's queue CLI, the dev1 rig-lease-server's write routes and the booking CLI. Each
 read-modify-write takes an exclusive `fcntl.flock` on `<file>.lock`, and every write is a temp file in
 the same directory + `os.replace`, so a reader without the lock (the GET view) sees the old or the new
 complete file, never a torn one. Never inside the lease dir: its mere existence reads held=true.
 
-dcontroller#259 step 2: they sit beside the lockdir in dev1's `/var/lib/rig-lease`, which two accounts
+mcontrol#259 step 2: they sit beside the lockdir in dev1's `/var/lib/rig-lease`, which two accounts
 share through a per-uid ACL (airuleset#1485): mediabox's gate writes as newlevel, the
-lease server and the booking CLI as dcontroller. So a file is trusted by `rig_lease_trust` (this account's, root's, or the
+lease server and the booking CLI as mcontrol. So a file is trusted by `rig_lease_trust` (this account's, root's, or the
 other account's in a dir no outsider can write), never by its uid alone; a symlink, a non-regular file
 or a world-writable file is never trusted (refused, one stderr line), and in sticky `/var/tmp` (the old
 place, where dev1 runs other accounts' CI runners) another account's file stays refused. Under a
@@ -33,7 +33,7 @@ _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 # O_NONBLOCK: an open of a planted FIFO returns at once (then fails the regular-file check) instead of
 # blocking until a writer appears -- which would hang the server's write lock and the gate's beat.
 _OPEN_FLAGS = os.O_CLOEXEC | _NOFOLLOW | os.O_NONBLOCK
-# dcontroller#259 step 2: the CREATE mode of the lock and of every written file. In the shared parent
+# mcontrol#259 step 2: the CREATE mode of the lock and of every written file. In the shared parent
 # its group bits become the ACL mask (0600 would give the other lease account nothing); elsewhere the
 # umask narrows it. Never a world bit.
 SHARED_FILE_MODE = 0o660

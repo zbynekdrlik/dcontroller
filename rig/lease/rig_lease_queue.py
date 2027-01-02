@@ -13,8 +13,8 @@ it: the dir's mere existence reads held=true):
 A ticket is FRESH for FRESH_S (three missed gate polls, six missed peer retries) after its last beat;
 a stale one is dropped at the next write, and a beat more than SKEW_S in the future is not fresh.
 The line's order: by the first ask (`since`), ties in arrival order; no project goes ahead of another
-(mediabox's gates did until dcontroller#445: who comes first is said by a booking). The HTTP acquire lets only the HEAD through; the winner's ticket is removed, and an
-empty line removes the file. dcontroller#259: a ticket carries the atoms its acquirer declared
+(mediabox's gates did until mcontrol#445: who comes first is said by a booking). The HTTP acquire lets only the HEAD through; the winner's ticket is removed, and an
+empty line removes the file. mcontrol#259: a ticket carries the atoms its acquirer declared
 (`resources`; absent = the whole rig, as every ticket of a gate), and the HTTP acquire lets a waiter
 through whose atoms overlap no earlier waiter's (scripts/rig_lease_write.py); among overlapping ones the
 order above holds. Between two waiting gates the order is display only: a gate

@@ -1,4 +1,4 @@
-"""dcontroller#259 step 4 -- the rig check (rig_test.py --kind check): the rig test's sibling without load, lease or any
+"""mcontrol#259 step 4 -- the rig check (rig_test.py --kind check): the rig test's sibling without load, lease or any
 change to the rig. The boxes' HTTP answers are a stand-in (rig_links_check._get and the runner's http_json, in the
 shapes read on SNV 22.12.2026), so is mediabox's obs_phase2.py (the OBS websocket); obs_inputs.py runs for real."""
 from __future__ import annotations
@@ -519,7 +519,7 @@ def test_the_rig_tests_grade_uses_the_same_pins_and_says_which(pp, main_pins, mo
 
 
 def _cut_by_vswitcher(pp):
-    """vswitcher in place of the strih's OBS (dcontroller#329), as 0.12.0's simulator answers."""
+    """vswitcher in place of the strih's OBS (mcontrol#329), as 0.12.0's simulator answers."""
     pp.obs[STRIH] = None
     pp.links = {}  # what camera-box's follower still says of OBS is not asked
     pp.sides[STRIH]["obs"] = "v0.0.1"

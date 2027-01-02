@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""dcontroller#259 -- the stream PC's OBS in the release test: its marker over the program that comes from the strih, and
+"""mcontrol#259 -- the stream PC's OBS in the release test: its marker over the program that comes from the strih, and
 its recording and what it sends to restreamer (rig_release.py runs this as a command of its own, as rig_test.py runs obs_outputs.py).
-Where streamer has the PC (`--of streamer`, or found there) the same six do it in its words: stream_streamer.py (dcontroller#436).
+Where streamer has the PC (`--of streamer`, or found there) the same six do it in its words: stream_streamer.py (mcontrol#436).
 
     stream_obs.py burn   --venue snv --state FILE    the marker on; FILE keeps what was found, written before the change
     stream_obs.py unburn --venue snv --state FILE    the marker off, also when it was on: only a test that died leaves it there;

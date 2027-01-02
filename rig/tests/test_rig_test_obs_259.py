@@ -1,4 +1,4 @@
-"""dcontroller#259 step 3 (review of PR #296) -- the stream PC's OBS around the rig test's grade.
+"""mcontrol#259 step 3 (review of PR #296) -- the stream PC's OBS around the rig test's grade.
 
 rig_links_check.py (imported byte for byte, never edited) stops the stream and the recording it started in its
 `finally`, but a stop that fails there is only a line on its stderr, and a grade killed past its grace stops nothing.

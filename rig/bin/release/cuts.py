@@ -1,4 +1,4 @@
-"""dcontroller#259 -- vswitcher on the strih as the release test drives it, over its own API (its docs/API.md; it asks
+"""mcontrol#259 -- vswitcher on the strih as the release test drives it, over its own API (its docs/API.md; it asks
 for no login on the rig's network, and its log keeps who sent a command): the code for measuring over the program, the
 crew's NDI output the event load watches, the cuts from camera to camera, the recording, and all of it back as found.
 

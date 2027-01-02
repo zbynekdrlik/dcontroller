@@ -91,11 +91,11 @@ pub struct Config {
     #[serde(default = "default_history_db")]
     pub history_db: PathBuf,
     /// The PCs' dsync clock services to watch, `host` or `host:port`
-    /// (dsync's 8898), asked over the LAN (dcontroller #124). Site facts:
+    /// (dsync's 8898), asked over the LAN (mcontrol #124). Site facts:
     /// they live in the box's config, not in the repo.
     #[serde(default)]
     pub dsync_nodes: Vec<String>,
-    /// camera-box's video node list (`…/video-nodes.json`, dcontroller #124
+    /// camera-box's video node list (`…/video-nodes.json`, mcontrol #124
     /// phase 1). A site fact: it lives in the box's config. Unset = no
     /// video network read.
     #[serde(default)]
@@ -911,7 +911,7 @@ async fn history_report(
     })
 }
 
-/// A bridge device's own figures over a range (dcontroller #108).
+/// A bridge device's own figures over a range (mcontrol #108).
 async fn bridge_report(
     State(s): State<Shared>,
     axum::extract::Path(device): axum::extract::Path<String>,

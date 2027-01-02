@@ -1,4 +1,4 @@
-"""dcontroller#259 step 3 -- the on-demand rig test's runner (rig/bin/rig-test, rig_test.py).
+"""mcontrol#259 step 3 -- the on-demand rig test's runner (rig/bin/rig-test, rig_test.py).
 
 What reaches a network or a box is a stand-in (`FakePorts`: the venue's readiness answers, the load's start and
 stop, the grade); the lease is the real rig/lib/rig-lease.sh on the test's own lease dir (conftest), so a lease
@@ -269,7 +269,7 @@ def test_a_ready_rig_under_load_passes_with_every_step_in_order(tmp_path, capsys
     assert set(report) == {"id", "venue", "kind", "minutes", "started", "ended", "verdict", "steps"}
     assert report["id"] == "pp-test-1" and report["venue"] == "pp" and report["minutes"] == 10
     assert report["kind"] == "test"
-    release = Path(rt.__file__).resolve().parents[1].name  # an old server runs an old release (dcontroller#329)
+    release = Path(rt.__file__).resolve().parents[1].name  # an old server runs an old release (mcontrol#329)
     assert report["steps"][0]["lines"][0] == f"rig tools: {release}"
     assert report["started"].endswith("Z") and report["ended"].endswith("Z") and report["ended"] >= report["started"]
     for s in report["steps"]:
@@ -321,7 +321,7 @@ def test_the_lease_is_held_scoped_with_its_hold_and_reason_while_the_test_runs(t
     ports.during_grade = lambda *a: look()
     _run(tmp_path, ports)
     h = seen["holder"]
-    assert h["repo"] == "zbynekdrlik/dcontroller" and h["run_id"] == "pp-test-1" and h["job"] == "rig-test pp"
+    assert h["repo"] == "zbynekdrlik/mcontrol" and h["run_id"] == "pp-test-1" and h["job"] == "rig-test pp"
     assert h["resources"] == ["pp-cams", "strih-pp", "stream-pp", "resolume-pp"]
     hold = 10 * 60 + rt.HOLD_EXTRA_S
     assert h["stale_secs"] == 180 and h["declared_hold_s"] == hold and h["max_hold_s"] == hold
@@ -572,18 +572,18 @@ def test_an_unreachable_venue_box_and_an_empty_event_set_fail_by_name(tmp_path):
     ports = FakePorts(tmp_path)
     ports.reads = [OSError("timed out")]
     step = rt.readiness(ports, "http://pp/api/readiness")
-    assert not step.ok and step.lines == ["the venue's dcontroller (http://pp/api/readiness) does not answer: "
+    assert not step.ok and step.lines == ["the venue's mcontrol (http://pp/api/readiness) does not answer: "
                                           "OSError: timed out"]
     ports.reads = [{"items": []}]
-    assert rt.readiness(ports, "http://x").lines == ["the venue's dcontroller names nothing the event needs "
+    assert rt.readiness(ports, "http://x").lines == ["the venue's mcontrol names nothing the event needs "
                                                      "(no [[event]] in its config)"]
     ports.reads = [{"nothing": 1}]
     assert "answered no readiness" in rt.readiness(ports, "http://x").lines[0]
     ports.reads = [http.client.IncompleteRead(b"{\"ite")]
-    assert rt.readiness(ports, "http://x").lines[0].startswith("the venue's dcontroller (http://x) does not answer: "
+    assert rt.readiness(ports, "http://x").lines[0].startswith("the venue's mcontrol (http://x) does not answer: "
                                                                "IncompleteRead")
     ports.reads = [ValueError("Expecting value: line 1 column 1 (char 0)")]
-    assert rt.readiness(ports, "http://x").lines == ["the venue's dcontroller (http://x) answered no readiness: the "
+    assert rt.readiness(ports, "http://x").lines == ["the venue's mcontrol (http://x) answered no readiness: the "
                                                      "answer is no JSON (Expecting value: line 1 column 1 (char 0))"]
     ports.reads = [{"items": [{"name": "tv"}]}]
     assert rt.readiness(ports, "http://x").lines == ["tv: (no state)"]
@@ -598,7 +598,7 @@ def test_the_readiness_url_can_be_given(tmp_path):
 
 def test_the_venues_readiness_is_read_from_the_box_itself_at_its_address(tmp_path):
     """19.12.2026: the facts named a forwarder somebody starts by hand (companion-pp:18797), so a run failed
-    whenever it was not up. The box serves its page itself over TLS on the venue's LAN (dcontroller#247)."""
+    whenever it was not up. The box serves its page itself over TLS on the venue's LAN (mcontrol#247)."""
     ports = FakePorts(tmp_path)
     _run(tmp_path, ports)
     facts = rt.store.load_venues()["pp"]
@@ -611,7 +611,7 @@ def test_a_venue_box_that_does_not_answer_is_named_with_its_address(tmp_path):
     ports = FakePorts(tmp_path)
     ports.reads = [OSError("timed out")]
     step = rt.readiness(ports, "https://dc.example/api/readiness", address="10.0.0.9")
-    assert not step.ok and step.lines == ["the venue's dcontroller (https://dc.example/api/readiness at 10.0.0.9) "
+    assert not step.ok and step.lines == ["the venue's mcontrol (https://dc.example/api/readiness at 10.0.0.9) "
                                           "does not answer: OSError: timed out"]
 
 

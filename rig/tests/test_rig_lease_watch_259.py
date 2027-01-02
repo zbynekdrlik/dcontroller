@@ -1,4 +1,4 @@
-"""dcontroller#259 -- the lease watch: a hold past its declared time and a new ask each go to one session that can
+"""mcontrol#259 -- the lease watch: a hold past its declared time and a new ask each go to one session that can
 act, over airuleset's peer channel; the owner gets a line only for a hold no session took for 30 minutes
 (airuleset#1498), and every decision is in the journal.
 
@@ -102,7 +102,7 @@ class Rig:
     def env(self):
         return dict(RIG_LEASE_WATCH_URL=self.url, RIG_LEASE_WATCH_STATE=str(self.state), RIG_WATCH_PACE=str(self.pace),
                     RIG_PEER_CHANNEL=str(self.air / "peer_channel.py"), RIG_AIRULESET=str(self.air / "airuleset.py"),
-                    RIG_DCONTROLLER_CHECKOUT="/a/checkout")
+                    RIG_MCONTROL_CHECKOUT="/a/checkout")
 
     def check(self, url=None):
         env = dict(os.environ, **self.env())
@@ -129,7 +129,7 @@ class Rig:
         """[(receiver, text)] of every message tried; each is exactly the call airuleset documents."""
         calls = self._calls("peer-calls")
         for c in calls:
-            assert c["args"][:4] == ["send", "--project", "dcontroller", "--to"] and len(c["args"]) == 5, c
+            assert c["args"][:4] == ["send", "--project", "mcontrol", "--to"] and len(c["args"]) == 5, c
             assert c["isolated"] == 1, "python3 -I"
         return [(c["args"][4], c["text"]) for c in calls]
 
@@ -186,7 +186,7 @@ def test_a_free_rig_and_a_hold_in_time_are_one_journal_line_and_no_message(known
 def test_each_overdue_holder_is_told_once_and_the_one_in_time_is_not(known):
     """Two holders on disjoint machines: only the one past ITS time is told, once, however often the check runs;
     the top record alone (one of the two) would miss or blur it."""
-    known.sessions("late", "intime", "dcontroller")
+    known.sessions("late", "intime", "mcontrol")
     known.hold("o/intime", "1", AHEAD, "songs-snv")
     known.hold("o/late", "2", PAST, "strih-snv,stream-snv", "the long soak")
     first, again = known.check(), known.check()
@@ -202,7 +202,7 @@ def test_each_overdue_holder_is_told_once_and_the_one_in_time_is_not(known):
 
 
 def test_a_next_hold_of_the_same_run_is_a_new_report(known):
-    known.sessions("late", "dcontroller")
+    known.sessions("late", "mcontrol")
     known.hold("o/late", "2", PAST)
     assert known.check().returncode == 0
     holder = pathlib.Path(known.lease, "holder.json")
@@ -214,13 +214,13 @@ def test_a_next_hold_of_the_same_run_is_a_new_report(known):
 
 
 def test_a_run_that_keeps_asking_is_told_once_and_a_longer_ask_again(known):
-    known.sessions("dcontroller")
+    known.sessions("mcontrol")
     now = datetime.now(timezone.utc).replace(microsecond=0)
     for minutes in (3, 2, 1):  # a waiting client asks again and again: the ask's `at` moves
         known.ask(at=now - timedelta(minutes=minutes))
         assert known.check().returncode == 0
     [(to, text)] = known.told()
-    assert to == "dcontroller" and text.startswith("Rig lease ask: asker (run 77) wants to hold stream-snv, strih-snv for 90 min ")
+    assert to == "mcontrol" and text.startswith("Rig lease ask: asker (run 77) wants to hold stream-snv, strih-snv for 90 min ")
     assert "without a booking it may hold it for 15 min" in text and 'Its reason: "a longer soak".' in text
     known.ask(hold=7200)
     assert known.check().returncode == 0
@@ -228,28 +228,28 @@ def test_a_run_that_keeps_asking_is_told_once_and_a_longer_ask_again(known):
 
 
 def test_an_answered_ask_is_forgotten_so_the_runs_next_one_is_told(known):
-    known.sessions("dcontroller")
+    known.sessions("mcontrol")
     known.ask()
     known.check()
     rlb.grant(known.lease, repo="o/asker", max_hold_s=5400, reason="ok", atoms=["stream-snv", "strih-snv"])  # the grant takes the ask away
     assert known.check().returncode == 0
     known.ask(at=datetime.now(timezone.utc) + timedelta(seconds=30))
     known.check()
-    assert known.receivers() == ["dcontroller", "dcontroller"]
+    assert known.receivers() == ["mcontrol", "mcontrol"]
 
 
 # --- who is told ------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("repo, live, tried", [
-    ("o/late", ["late", "dcontroller"], ["late"]),
-    ("o/late", ["dcontroller"], ["late", "dcontroller"]),
-    ("o/late", [], ["late", "dcontroller"]),
-    ("zbynekdrlik/camera-box", ["mediabox", "dcontroller"], ["mediabox"]),  # its name until 29.12.2026 (#427)
-    ("zbynekdrlik/dcontroller", ["dcontroller"], ["dcontroller"]),
-    ("zbynekdrlik/dcontroller", [], ["dcontroller"]),
-    ("", ["dcontroller"], ["dcontroller"]),
+    ("o/late", ["late", "mcontrol"], ["late"]),
+    ("o/late", ["mcontrol"], ["late", "mcontrol"]),
+    ("o/late", [], ["late", "mcontrol"]),
+    ("zbynekdrlik/camera-box", ["mediabox", "mcontrol"], ["mediabox"]),  # its name until 29.12.2026 (#427)
+    ("zbynekdrlik/mcontrol", ["mcontrol"], ["mcontrol"]),
+    ("zbynekdrlik/mcontrol", [], ["mcontrol"]),
+    ("", ["mcontrol"], ["mcontrol"]),
 ])
-def test_an_overdue_hold_goes_to_its_project_then_to_dcontroller(known, repo, live, tried):
+def test_an_overdue_hold_goes_to_its_project_then_to_mcontrol(known, repo, live, tried):
     known.sessions(*live, "mediabox")
     known.hold(repo, "2", PAST)
     r = known.check()
@@ -262,22 +262,22 @@ def test_an_overdue_hold_goes_to_its_project_then_to_dcontroller(known, repo, li
         assert all(f"{to}: {to} has no live session" in r.stderr for to in tried)
 
 
-@pytest.mark.parametrize("live, told", [(["mediabox", "dcontroller", "asker"], True), (["mediabox", "asker"], False)])
-def test_an_ask_goes_to_dcontroller_alone(known, live, told):
-    """dcontroller allots the rig (owner 30.12.2026, #445); until then mediabox was asked first."""
+@pytest.mark.parametrize("live, told", [(["mediabox", "mcontrol", "asker"], True), (["mediabox", "asker"], False)])
+def test_an_ask_goes_to_mcontrol_alone(known, live, told):
+    """mcontrol allots the rig (owner 30.12.2026, #445); until then mediabox was asked first."""
     known.sessions(*live)
     known.ask()
     r = known.check()
-    assert known.receivers() == ["dcontroller"]
+    assert known.receivers() == ["mcontrol"]
     assert r.returncode == (0 if told else 1) and len(errors(r)) == r.returncode
 
 
-def test_a_holder_whose_project_has_no_link_is_dcontrollers(known):
-    known.sessions("dcontroller", late="no link")
+def test_a_holder_whose_project_has_no_link_is_mcontrols(known):
+    known.sessions("mcontrol", late="no link")
     known.hold("o/late", "2", PAST)
     r = known.check()
-    assert r.returncode == 0 and known.receivers() == ["late", "dcontroller"]
-    assert ": taken by dcontroller (late: late is not linked with dcontroller (peer-links.json))" in r.stdout
+    assert r.returncode == 0 and known.receivers() == ["late", "mcontrol"]
+    assert ": taken by mcontrol (late: late is not linked with mcontrol (peer-links.json))" in r.stdout
     [(_, first), (_, second)] = known.told()
     assert "Please release it now" in first and "it reached no session of the holder" in second
 
@@ -294,7 +294,7 @@ def test_a_hold_nobody_took_is_tried_on_within_the_limit_and_the_owners_after_30
         notices += [(minute, text) for text in known.owner()[shown:]]
         codes.append((r.returncode, len(errors(r))))
         known.later(1)
-    for to in ("late", "dcontroller"):
+    for to in ("late", "mcontrol"):
         minutes = [m for m, t in tries if t == to]
         assert minutes[:4] == [0, 1, 2, 10] and minutes[-1] >= 40, "tried on, also once the owner has it"
         assert all(sum(m <= x < m + 10 for x in minutes) <= 3 for m in minutes), "half of the receiver's 6 per 10 min"
@@ -374,20 +374,20 @@ def test_an_ask_never_reaches_the_owner(known):
     known.later(45)
     r = known.check()
     assert r.returncode == 1 and len(errors(r)) == 1 and known.owner() == []
-    assert known.receivers() == ["dcontroller"] * 2
+    assert known.receivers() == ["mcontrol"] * 2
 
 
 # --- the receiver's limit ---------------------------------------------------------------------------------
 
 def test_many_asks_at_once_leave_half_of_the_receivers_limit(known):
-    known.sessions("dcontroller")
+    known.sessions("mcontrol")
     for run in range(5):
         known.ask(run_id=str(run))
     r = known.check()
-    assert known.receivers() == ["dcontroller"] * 3
+    assert known.receivers() == ["mcontrol"] * 3
     assert r.returncode == 1 and len(errors(r)) == 2
     known.later(10)
-    assert known.check().returncode == 0 and known.receivers()[3:] == ["dcontroller"] * 2
+    assert known.check().returncode == 0 and known.receivers()[3:] == ["mcontrol"] * 2
     assert len(set(known.told())) == 5, "each ask once"
 
 
@@ -395,21 +395,21 @@ def test_the_pace_is_one_for_every_watch_of_the_rig(known):
     """The alarm watch sends to the same sessions: two paces of half the limit each would take all of it."""
     now = int(time.time())
     known.pace.parent.mkdir(parents=True, exist_ok=True)
-    known.pace.write_text(json.dumps({"late": [now - 60] * 3, "dcontroller": [now - 60]}))
-    known.sessions("late", "dcontroller")
+    known.pace.write_text(json.dumps({"late": [now - 60] * 3, "mcontrol": [now - 60]}))
+    known.sessions("late", "mcontrol")
     known.hold("o/late", "2", PAST)
     r = known.check()
-    assert r.returncode == 0 and known.receivers() == ["dcontroller"]
-    assert ": taken by dcontroller (late: tried 3 times in the last 10 minutes)" in r.stdout
+    assert r.returncode == 0 and known.receivers() == ["mcontrol"]
+    assert ": taken by mcontrol (late: tried 3 times in the last 10 minutes)" in r.stdout
     left = json.loads(known.pace.read_text())
-    assert [len(left[to]) for to in ("late", "dcontroller")] == [3, 2], "its own try counts for the others"
+    assert [len(left[to]) for to in ("late", "mcontrol")] == [3, 2], "its own try counts for the others"
 
 
 def test_a_session_that_did_not_take_one_report_is_not_asked_for_the_next_in_the_same_check(known):
     known.ask(run_id="1")
     known.ask(run_id="2")
     r = known.check()
-    assert known.receivers() == ["dcontroller"] and len(errors(r)) == 2
+    assert known.receivers() == ["mcontrol"] and len(errors(r)) == 2
 
 
 # --- an extended hold -------------------------------------------------------------------------------------
@@ -436,12 +436,12 @@ def test_a_hung_peer_channel_is_ended_and_the_next_receiver_asked(known, monkeyp
     monkeypatch.setattr(common, "PEER_TIMEOUT_S", 1)
     for name, value in known.env().items():
         monkeypatch.setenv(name, value)
-    known.sessions("dcontroller", late="hang")
+    known.sessions("mcontrol", late="hang")
     known.hold("o/late", "2", PAST)
     start = time.monotonic()
     assert watch.main() == 0 and time.monotonic() - start < 20
-    assert known.receivers() == ["late", "dcontroller"]
-    assert ": taken by dcontroller (late: no answer within 1 s)" in capsys.readouterr().out
+    assert known.receivers() == ["late", "mcontrol"]
+    assert ": taken by mcontrol (late: no answer within 1 s)" in capsys.readouterr().out
 
 
 def test_a_hung_notify_is_ended_and_said(known, monkeypatch, capsys):
@@ -462,7 +462,7 @@ def test_a_check_killed_in_its_send_loses_nothing_and_repeats_within_the_pace(kn
     known.sessions(late="kill")
     known.hold("o/late", "2", PAST)
     assert [known.check().returncode for _ in range(5)] == [-9, -9, -9, 1, 1]
-    assert known.receivers() == ["late"] * 3 + ["dcontroller"] * 2
+    assert known.receivers() == ["late"] * 3 + ["mcontrol"] * 2
     known.sessions("late")
     known.later(10)
     assert known.check().returncode == 0 and known.receivers()[-1] == "late"
@@ -566,7 +566,7 @@ def test_a_state_lost_while_the_owner_has_the_line_never_leaves_it_there(known):
 @pytest.mark.parametrize("which", ["state", "pace"])
 def test_a_state_or_a_pace_that_cannot_be_written_sends_nothing_and_says_so(rig, which):
     """Else the same report would go out every minute."""
-    rig.sessions("dcontroller")
+    rig.sessions("mcontrol")
     rig.ask()
     parent = getattr(rig, which).parent
     parent.parent.mkdir(exist_ok=True)
@@ -597,7 +597,7 @@ def test_the_text_is_the_ask_for_each_receiver():
     assert r.messages == (
         ("late", facts + " Please release it now, or extend it if that run still needs the rig: it keeps every other "
                          "job off these machines." + LOOK),
-        ("dcontroller", facts + " You get this because it reached no session of the holder: please find out whether that "
+        ("mcontrol", facts + " You get this because it reached no session of the holder: please find out whether that "
                                 "run still works, and have the lease released or extended." + LOOK))
     assert r.owner == "late drží strih-pp od 20.12. 14:02, koniec mal byť 20.12. 15:17"
 
@@ -630,7 +630,7 @@ def test_an_extend_outside_a_repos_hours_names_both():
     facts = ("Rig lease ask: asker (run 7) wants to extend its hold of stream-snv to 120 min (refused 20.12. 04:30 local "
              "time; without a booking it may hold it for 75 min, only 00:00-07:00). Its reason: \"r\".")
     look = LOOK.replace("holders", "asks")
-    assert r.messages == (("dcontroller", facts + " You allot the rig: answer that project with its hours (rig_lease_booking.py "
+    assert r.messages == (("mcontrol", facts + " You allot the rig: answer that project with its hours (rig_lease_booking.py "
                                                   "grant --repo o/asker --run-id 7 --resources stream-snv --max-hold-s "
                                                   "7200 on dev1) or say why not now and when." + look),)
     assert r.owner is None
@@ -642,7 +642,7 @@ def test_an_ask_under_a_projects_old_name_says_the_repository_a_booking_has_to_n
            "reason": "r", "at": "2026-12-20T03:30:00Z"}
     [r] = decision.decide({"schema": 1, "held": False, "asks": [ask]}, set()).reports
     to, text = r.messages[0]
-    assert to == "dcontroller" and text.startswith("Rig lease ask: mediabox (run 7) ")
+    assert to == "mcontrol" and text.startswith("Rig lease ask: mediabox (run 7) ")
     assert " grant --repo zbynekdrlik/camera-box --resources all --max-hold-s 7200 on dev1" in text, "no run: it is no longer hold"
     assert "wants to hold the whole rig for 120 min" in text
 
@@ -684,7 +684,7 @@ def test_the_timer_runs_the_one_check_every_minute_and_only_it_is_enabled():
     assert timer["Timer"]["OnCalendar"] == "minutely" and timer["Install"]["WantedBy"] == "timers.target"
     assert "Unit" not in timer["Timer"], "a timer starts the service of its own name"
     assert service["Service"]["Type"] == "oneshot" and "Install" not in service
-    # Every receiver there is today (the rig's three holders and dcontroller) hung, and notify as well.
+    # Every receiver there is today (the rig's three holders and mcontrol) hung, and notify as well.
     worst = common.READ_TIMEOUT_S + 4 * common.PEER_TIMEOUT_S + common.NOTIFY_TIMEOUT_S
     assert int(service["Service"]["TimeoutStartSec"]) > worst
     assert service["Service"]["ExecStart"].endswith("/opt/rig-live/current/watch/rig_lease_watch.py")
@@ -705,12 +705,12 @@ def _after(minutes, holder=(), bookings=(BOOKED,), taken=(), /, **doc):
     return decision.decide({**_doc(holders=[dict(CLIENT, **dict(holder))], bookings=list(bookings), now=now), **doc}, set(taken))
 
 
-def test_a_hold_longer_than_its_booking_is_told_to_dcontroller_once():
+def test_a_hold_longer_than_its_booking_is_told_to_mcontrol_once():
     """mediabox on 30.12.2026: 99 minutes with a booking for 45, taken with the shared client, which asks nobody."""
     assert _after(46).reports == [], "a minute of slack"
     [r] = _after(46.1).reports
     assert r.messages == ((
-        "dcontroller", "Rig lease longer than given: mediabox (run heat) holds stream-snv since 30.12. 12:56 (local time), 46 min by "
+        "mcontrol", "Rig lease longer than given: mediabox (run heat) holds stream-snv since 30.12. 12:56 (local time), 46 min by "
         "now. Its booking is for 45 min. It gave no reason. You allot the rig: have it given back, or give it the time it needs "
         "(rig_lease_booking.py grant --run-id heat on dev1; --max-hold-s counts from its acquire). Look at `holders` in "
         "http://dev1:8890/rig-lease.json (the rig server)."),)
@@ -760,7 +760,7 @@ def test_restreamer_may_only_at_night(monkeypatch, hour, minutes):
 
 
 @pytest.mark.parametrize("holder, doc", [
-    ({"repo": "zbynekdrlik/dcontroller"}, {}),        # its own tests
+    ({"repo": "zbynekdrlik/mcontrol"}, {}),        # its own tests
     ({"repo": None}, {}),
     ({"acquired_at": None}, {}),
     ({}, {"now": None}),
@@ -787,7 +787,7 @@ def test_a_server_without_its_resource_table_forgets_nothing():
 
 
 def test_a_hold_taken_with_the_client_is_told_once(known):
-    known.sessions("dcontroller", "late")
+    known.sessions("mcontrol", "late")
     known.hold("late", "2", AHEAD, resources="stream-snv", declared="")
     holder = next(pathlib.Path(known.lease, "holders").glob("*.json"))
     since = (datetime.now(timezone.utc) - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -795,4 +795,4 @@ def test_a_hold_taken_with_the_client_is_told_once(known):
     for _ in range(2):
         assert known.check().returncode == 0
     [(to, text)] = known.told()
-    assert to == "dcontroller" and text.startswith("Rig lease longer than given: late (run 2) holds stream-snv ")
+    assert to == "mcontrol" and text.startswith("Rig lease longer than given: late (run 2) holds stream-snv ")

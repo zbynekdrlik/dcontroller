@@ -5,13 +5,13 @@ import { connect } from "node:net";
 import { resolve } from "node:path";
 import { routed, run, nav } from "../env";
 
-// dcontroller #93 (dstack v0.6.145): the server's mDNS meter names two more
+// mcontrol #93 (dstack v0.6.145): the server's mDNS meter names two more
 // things it relays as alarms. A dstack peer below the network floor
 // (dstack #321): an ARC record's TXT states `dstack_vers`; 0.6.20 is below
 // the floor 0.6.58, and the same peer answering with 0.6.145 is upgraded.
 // A host that refreshes Dante records on the 96 s cycle (dstack #319): a
 // Dante query from port 5353 every 96 s, three intervals in a row. A
-// local client below the floor (dstack #323, dcontroller #97): dtray 0.6.20
+// local client below the floor (dstack #323, mcontrol #97): dtray 0.6.20
 // asks the test device's local endpoint, and the device announces it in
 // its ARC record (`dstack_old_client`). This
 // spec runs last (`u`): the browser's alarm lasts two more cycles after it.

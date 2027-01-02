@@ -1,4 +1,4 @@
-"""dcontroller#293 -- `rig_lease_atom_holder <atom-or-group> [<own_run_id>]`: who ELSE holds a part of the rig.
+"""mcontrol#293 -- `rig_lease_atom_holder <atom-or-group> [<own_run_id>]`: who ELSE holds a part of the rig.
 
 camera-box's checks "may I touch this box?" read the TOP holder.json (`rig_lease_held_by`, `rig_held_reason`'s
 `rig_lease_read_holder_field run_id`, `rig_lease_holder_covers` on the top's union). With several holders the top

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 4 -- what the rig check (rig_test.py --kind check) says about a venue: pure judgements over what
+"""mcontrol#259 step 4 -- what the rig check (rig_test.py --kind check) says about a venue: pure judgements over what
 the runner read, each `-> (ok, lines)`. A fault is a line `FAIL: <machine>: <what>`, the rest are facts; a thing that
 did not read is a fault ("not read"), never a pass.
 

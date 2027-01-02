@@ -1,4 +1,4 @@
-//! The clock reader (dcontroller #124): every dstack device's own clock
+//! The clock reader (mcontrol #124): every dstack device's own clock
 //! figures (dsync's follower in the device, and its poll of the PC's dsync
 //! service), asked with dstack's clock figures request on the Dante leg
 //! (dstack #429, `dstack::info::client::clock_figures`) and kept as the

@@ -25,7 +25,7 @@ Mirrors, field-for-field:
     read-only stdlib HTTP server the ability to shell out to an external status-check command would be
     a needless write-adjacent capability for a read-only service to carry.
 
-dcontroller#259: the v1 keys above stay the TOP holder.json's (with several holders it is a live holder's
+mcontrol#259: the v1 keys above stay the TOP holder.json's (with several holders it is a live holder's
 record with the union of their resources, and every holder's beat bumps the top heartbeat), so the
 whole-rig answer is held while any holder lives. The per-resource view below reads every holder.
 
@@ -34,7 +34,7 @@ resolves to "held=False" -- the lockdir's mere EXISTENCE is "held=true, holder=n
 "nothing is held". Only a genuinely ABSENT lockdir is held=False, in which case every OTHER field is
 also None (a consumer only ever needs `stale` when `held` is true). A lockdir nobody can look at (its
 parent missing or closed to this account, no dir in its place) is neither: LeaseUnread, the server's 503
-(dcontroller#259).
+(mcontrol#259).
 """
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ import rig_lease_resources as rlr
 
 # Matches scripts/lib/rig-lease.sh::rig_lease_heartbeat_age_seconds's sentinel exactly (a missing
 # heartbeat file prints `999999999`) -- a huge, never-fresh age, never null. One value with
-# scripts/rig_lease_holders.py (dcontroller#259).
+# scripts/rig_lease_holders.py (mcontrol#259).
 HEARTBEAT_MISSING_SENTINEL = rlho.HEARTBEAT_MISSING_SENTINEL
 
 # The exact timestamp format scripts/lib/rig-lease.sh::rig_lease_write_holder writes via
@@ -79,7 +79,7 @@ DEFAULT_STALE_SECS = 5400
 # yet written) for a few ms, and a crashed acquire's leftover after that. It is reclaimable only once
 # the lockdir is this many seconds old -- mirrors RIG_LEASE_NOHOLDER_GRACE_SECS in
 # scripts/lib/rig-lease.sh (pinned equal by test_rig_lease_write_1432.py); one value with
-# scripts/rig_lease_holders.py (dcontroller#259).
+# scripts/rig_lease_holders.py (mcontrol#259).
 NO_HOLDER_GRACE_SECS = rlho.NO_HOLDER_GRACE_SECS
 
 
@@ -278,7 +278,7 @@ def _dir_state(lease_dir: str, now: datetime, stale_secs: int):
 # declares nothing, an unparseable one, an acquire in progress -- covers ALL atoms (fail-closed). The
 # v1 keys stay first and unchanged (SCHEMA_VERSION above); lease_model, resources and groups follow.
 #
-# dcontroller#259: the lockdir may hold SEVERAL holders (`holders/<lease_id>.json`, each with its own
+# mcontrol#259: the lockdir may hold SEVERAL holders (`holders/<lease_id>.json`, each with its own
 # beat, scripts/rig_lease_holders.py). Each atom is held by the holder that covers it, with that
 # holder's own heartbeat age and staleness; `holders` (after `groups`) lists every holder. A top
 # holder.json that names none of them (camera-box's copy over the dir) is read like a single-holder top
@@ -363,7 +363,7 @@ def _answering(holders: list, atoms) -> list:
 
 
 def _no_copies(h: _Holder) -> dict:
-    """dcontroller#400: `no_copies: true` for a holder that lets no background copy through (the remoteos
+    """mcontrol#400: `no_copies: true` for a holder that lets no background copy through (the remoteos
     gateway reads it); no key = copies are allowed."""
     return {"no_copies": True} if isinstance(h.record, dict) and h.record.get("no_copies") is True else {}
 

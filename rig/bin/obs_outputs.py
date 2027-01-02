@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 3 -- the stream PC's OBS outputs around the rig test's grade: is the stream on, is the
+"""mcontrol#259 step 3 -- the stream PC's OBS outputs around the rig test's grade: is the stream on, is the
 recording on; with --stop each one on is stopped and both are read again until off; with --until-off nothing is
 stopped, both are only read again until off (rig_test.py runs it before the load and before the grade with neither,
 and in its clean-up).
@@ -15,7 +15,7 @@ first), since an output on then is somebody else's.
 
 The venue's stream PC and the OBS client are rig_links_check's own (`venue()`, `Obs`): the box facts and
 obs_phase2.py come from mediabox's helper bundle through RIG_MEDIABOX_SCRIPTS (rig/bin/PROVENANCE.md). OBS's
-websocket is on the rig LAN without a login. A stream PC that streamer has (dcontroller#434) is read and stopped there
+websocket is on the rig LAN without a login. A stream PC that streamer has (mcontrol#434) is read and stopped there
 (`rig_links_check.stream`), and the answer has `"app": "streamer"`. `--of` names the program the run began with: the clean-up
 stops nothing of another one that took the PC over since. Without it, and with both programs running, the one that has an
 output on is the one named: nothing may be started beside it.

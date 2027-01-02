@@ -82,7 +82,7 @@ def test_a_free_rig_appends_the_model_resources_and_groups_after_the_v1_keys(tmp
     v = _view(tmp_path / "rig-lease")
     assert list(v)[:8] == V1_KEYS
     # issue 1580: the holder's reason / declared hold / overdue follow lease_model (null when free);
-    # dcontroller#259 appends the `holders` list after the groups (empty when free)
+    # mcontrol#259 appends the `holders` list after the groups (empty when free)
     assert list(v)[8:] == ["lease_model", "reason", "declared_hold_s", "overdue", "resources", "groups", "holders"]
     assert v["holders"] == []
     assert (v["reason"], v["declared_hold_s"], v["overdue"]) == (None, None, None)

@@ -7,12 +7,12 @@ import { DSYNC, EVENT, FAR, INTERCOM, LOCKS, NAMES, NOSETTINGS, PIN, RIG, SERVIC
 
 // The suite sends real Dante and mDNS packets (a test device, fake dstack
 // peers, floods, 96 s browsers): only inside isolated.sh's network
-// namespace, never on a real network (dcontroller #95: a run on dev1 put
+// namespace, never on a real network (mcontrol #95: a run on dev1 put
 // them on the site's Dante network). Checked before the server starts.
 const seen = Object.keys(networkInterfaces()).sort();
 if (process.env.DC_E2E_NETNS !== "1" || seen.join(",") !== "e2e0,e2e1,lo") {
   throw new Error(
-    `E2E runs only inside e2e/isolated.sh (dcontroller #95): this one sees ${seen.join(", ")}, so its packets would reach a real network`,
+    `E2E runs only inside e2e/isolated.sh (mcontrol #95): this one sees ${seen.join(", ")}, so its packets would reach a real network`,
   );
 }
 

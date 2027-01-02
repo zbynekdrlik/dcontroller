@@ -1,6 +1,6 @@
-"""dcontroller#437 -- the release test holds the sets its tones go through (docs/work-locks.md): work in master Live broke
+"""mcontrol#437 -- the release test holds the sets its tones go through (docs/work-locks.md): work in master Live broke
 them for 3 ms on 29.12.2026 and the test was red without a fault of any product. Against the stand-ins of release_stands.py,
-whose dcontroller gives and takes the locks by the contract."""
+whose mcontrol gives and takes the locks by the contract."""
 from __future__ import annotations
 
 import json
@@ -27,7 +27,7 @@ def ports(tmp_path, monkeypatch):
 
 
 class _Gives(_Answers):
-    """A dcontroller that takes sets back."""
+    """A mcontrol that takes sets back."""
     got, given = [], True
 
     def do_POST(self):  # noqa: N802
@@ -51,11 +51,11 @@ def test_the_sets_are_this_tests_from_the_lease_until_the_tones_are_off(ports, t
     rc, report = release(ports, tmp_path)
     assert rc == 0 and _steps(report) == [(s, True) for s in STEPS]
     [(_, take), (_, give)] = ports.sets.told
-    assert take["locks"] == ["master-live"] and take["who"] == "zbynekdrlik/dcontroller" and give == {"lease": "l-1"}
+    assert take["locks"] == ["master-live"] and take["who"] == "zbynekdrlik/mcontrol" and give == {"lease": "l-1"}
     assert take["minutes"] * 60 >= rr.hold_s(4) > (take["minutes"] - 1) * 60, "as long as the lease"
     assert lines(report, "locks")[0].startswith("master-live taken, held until 2026-")
     assert "master-live given back" in lines(report, "clean-up")
-    assert set(seen) == {"zbynekdrlik/dcontroller"} and len(seen) > 400
+    assert set(seen) == {"zbynekdrlik/mcontrol"} and len(seen) > 400
     assert ports.sets.sounding == [False], "given back when the tones are off"
     order = _order(ports)
     assert order.index("take") < order.index("obs-burn") and order.index("give") < order.index("load-stop")
@@ -81,7 +81,7 @@ def test_a_set_that_is_somebody_elses_costs_nobody_the_rig(ports, tmp_path, whos
     elif whose == "event":
         ports.sets.event_in = 1500
     else:
-        ports.sets.work("zbynekdrlik/dasio" if whose == "program" else "zbynekdrlik/dcontroller")
+        ports.sets.work("zbynekdrlik/dasio" if whose == "program" else "zbynekdrlik/mcontrol")
     rc, report = release(ports, tmp_path)
     assert rc == 2 and report["verdict"] == "error", "nothing was measured"
     assert _steps(report) == [("mode", True), ("prepare", True), ("lease", True), ("locks", False), ("clean-up", True)]
@@ -92,7 +92,7 @@ def test_a_set_that_is_somebody_elses_costs_nobody_the_rig(ports, tmp_path, whos
     assert not _lease_dir().exists() and left(ports) == {} and evidence() == set()
 
 
-def test_a_dcontroller_that_does_not_answer_gives_no_set(ports, tmp_path):
+def test_a_mcontrol_that_does_not_answer_gives_no_set(ports, tmp_path):
     ports.sets.down = True
     rc, report = release(ports, tmp_path)
     assert rc == 2 and lines(report, "locks") == ["master-live: not taken for this test: OSError: timed out"]
@@ -108,7 +108,7 @@ def _worked_after(ports):
     (lambda ports: ports.sets.press(), TAKEN[0]),
     (_worked_after, "Master Ableton is held by zbynekdrlik/dasio: driver 1.0.23, until 2026-"),
     (lambda ports: ports.sets.program["master-live"].update(until=ports.sets.program["master-live"]["until"] + 5),
-     "Master Ableton is held by zbynekdrlik/dcontroller: "),  # another run of this project has another end
+     "Master Ableton is held by zbynekdrlik/mcontrol: "),  # another run of this project has another end
     (lambda ports: ports.sets.program.clear(), "Master Ableton: this test's hold is over"),
 ])
 def test_a_set_taken_while_it_records_ends_the_test_as_not_measured(ports, tmp_path, take, says):
@@ -162,7 +162,7 @@ def test_a_set_taken_while_the_load_starts_is_seen_before_the_tones(ports, tmp_p
 
 
 @pytest.mark.parametrize("silent_s, ok", [(8, True), (14, False)])
-def test_a_dcontroller_that_starts_again_is_asked_again_for_ten_seconds(ports, tmp_path, silent_s, ok):
+def test_a_mcontrol_that_starts_again_is_asked_again_for_ten_seconds(ports, tmp_path, silent_s, ok):
     since = []
 
     def at(what):
@@ -189,7 +189,7 @@ def test_a_set_that_cannot_be_given_back_is_said_and_fails_nothing(ports, tmp_pa
     assert "pp-test-1/lock-lease" in evidence() and report["evidence"].endswith("pp-test-1"), "what gives them back is not lost"
 
 
-def test_a_dcontroller_that_was_away_at_the_clean_up_gets_the_sets_back_after_the_decoding(ports, tmp_path):
+def test_a_mcontrol_that_was_away_at_the_clean_up_gets_the_sets_back_after_the_decoding(ports, tmp_path):
     ports.sets.lose_give = True
 
     def at(what):
@@ -202,7 +202,7 @@ def test_a_dcontroller_that_was_away_at_the_clean_up_gets_the_sets_back_after_th
     assert left(ports) == {} and evidence() == set()
 
 
-def test_a_dcontroller_that_only_starts_is_asked_again_for_the_sets(ports, tmp_path):
+def test_a_mcontrol_that_only_starts_is_asked_again_for_the_sets(ports, tmp_path):
     post, asked = ports.sets.post, []
 
     def starts(what, body):

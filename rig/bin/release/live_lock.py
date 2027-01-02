@@ -1,4 +1,4 @@
-"""dcontroller#437 -- the sets that the sound of the release test goes through, by docs/work-locks.md: only one may work in a
+"""mcontrol#437 -- the sets that the sound of the release test goes through, by docs/work-locks.md: only one may work in a
 set at a time, and work in it breaks the sound for a moment (29.12.2026: 3 ms of the tones). The test takes them as any
 program does, reads them while it needs the sound, and gives them back. People come first: one who takes a set ends the test."""
 from __future__ import annotations
@@ -23,7 +23,7 @@ NOT_READ = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError)
 
 
 class Held(Exception):
-    """Somebody has one of the sets, or an event begins too soon: dcontroller's own words."""
+    """Somebody has one of the sets, or an event begins too soon: mcontrol's own words."""
 
 
 def _utc(at: int) -> str:
@@ -52,8 +52,8 @@ def held(answer, names: list) -> list:
 
 
 def _not_begun(exc: OSError) -> bool:
-    """dcontroller did not do what it was asked, it only starts: it said so (5xx), or the question never left (a URLError: behind
-    the box's proxy a dcontroller that is down is a closed connection, not a refused one)."""
+    """mcontrol did not do what it was asked, it only starts: it said so (5xx), or the question never left (a URLError: behind
+    the box's proxy a mcontrol that is down is a closed connection, not a refused one)."""
     if isinstance(exc, urllib.error.URLError):
         return not isinstance(exc.reason, TimeoutError)
     return isinstance(exc, rig_http.Answered) and exc.code >= 500

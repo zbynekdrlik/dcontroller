@@ -1,4 +1,4 @@
-//! E2E helper (dcontroller #268): a Dante device that offers a port mode
+//! E2E helper (mcontrol #268): a Dante device that offers a port mode
 //! (redundant / switched), as a TEAC ML-32D does, for `ports.spec.ts`.
 //!
 //! dstack's own device has one interface and takes no port-mode write, so

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 3 -- the rig test's reports and venues, shared by the runner (bin/rig-test) and the rig
+"""mcontrol#259 step 3 -- the rig test's reports and venues, shared by the runner (bin/rig-test) and the rig
 server's routes (lease/rig_test_routes.py).
 
 A report is one JSON file `<dir>/<id>.json`:
@@ -152,7 +152,7 @@ def _release_facts(entry, where: str) -> dict | None:
         raise StoreError(f"{where} loss_devices must name the Dante devices whose lost sound counts")
     locks = entry.get("locks", [])
     if not isinstance(locks, list) or not all(isinstance(k, str) and LOCK.fullmatch(k) for k in locks):
-        raise StoreError(f"{where} locks must name locks of the venue's dcontroller, like master-live")
+        raise StoreError(f"{where} locks must name locks of the venue's mcontrol, like master-live")
     if isinstance(av, bool) or not isinstance(av, (int, float)):
         raise StoreError(f"{where} av_expected_ms must be a number of milliseconds")
     return {**{k: entry[k].strip() for k in RELEASE_WORDS}, "loss_devices": list(devices), "locks": list(locks),

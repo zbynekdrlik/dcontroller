@@ -1,8 +1,8 @@
-"""dcontroller#259 step 1 -- rig/install.sh installs the rig/ tree of a git TAG, never the working tree.
+"""mcontrol#259 step 1 -- rig/install.sh installs the rig/ tree of a git TAG, never the working tree.
 
 Each test builds its own git repository with a tag in a temp dir and runs the REAL install.sh with a
 temp HOME and a temp release root (RIG_LIVE_ROOT; #293: the default is the shared /opt/rig-live, which
-the dcontroller account can write, so no test ever installs without a temp root, conftest included).
+the mcontrol account can write, so no test ever installs without a temp root, conftest included).
 The one thing replaced is systemctl (a fake that records its arguments): CI has no user manager, and
 the install must only ever ask it for `--user daemon-reload`.
 """
@@ -122,7 +122,7 @@ def test_current_points_at_the_tag_and_the_units_are_copied_and_reloaded_only(tm
     assert box.systemctl_calls() == ["--user daemon-reload"], "never enable, start or restart a unit"
     log = (box.live / "install.log").read_text()
     assert re.search(r"tag=v1 commit=[0-9a-f]{40} installed previous=none", log), log
-    # five installs in a day left the server, and with it the rig test, on the first one's code (dcontroller#329)
+    # five installs in a day left the server, and with it the rig test, on the first one's code (mcontrol#329)
     last = (r.stdout + r.stderr).strip().splitlines()[-1]
     assert "NEXT:" in last and last.endswith("systemctl --user restart rig-lease-server"), last
 

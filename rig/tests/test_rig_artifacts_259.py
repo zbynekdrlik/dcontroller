@@ -1,4 +1,4 @@
-"""dcontroller#259 step 3 -- the rig tools' pinned external inputs (rig/pins.toml, rig/bin/rig_artifacts.py).
+"""mcontrol#259 step 3 -- the rig tools' pinned external inputs (rig/pins.toml, rig/bin/rig_artifacts.py).
 
 The fetch is the one stand-in (no network in a test): tarballs and files are made here and served by URL from a
 dict; the unpacking, the hashes and the cache are the real code."""

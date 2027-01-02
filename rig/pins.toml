@@ -1,4 +1,4 @@
-# The external, read-only inputs of the rig tools, each pinned by its sha256 (dcontroller#259, intake design
+# The external, read-only inputs of the rig tools, each pinned by its sha256 (mcontrol#259, intake design
 # point 5: a box-side helper comes from mediabox's pinned helper bundle, never as a copy here).
 # rig/bin/rig_artifacts.py fetches one into a cache keyed by these hashes and verifies it before any use;
 # `rig_artifacts.py fetch` does it ahead of a run. A new version is a change of this file (a release).

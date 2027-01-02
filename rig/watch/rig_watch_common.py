@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""dcontroller#259 -- what every watch of the rig shares (rig_lease_watch.py, rig_alarm_watch.py): a message to a
+"""mcontrol#259 -- what every watch of the rig shares (rig_lease_watch.py, rig_alarm_watch.py): a message to a
 project's live session, airuleset's `notify`, the one pace of both, the small state files and the words.
 
-A session takes 6 messages in 10 minutes from dcontroller, its own session's included (airuleset's peer_policy.py),
+A session takes 6 messages in 10 minutes from mcontrol, its own session's included (airuleset's peer_policy.py),
 so all watches TOGETHER ask one receiver at most TRIES times in 10 minutes: the pace is one file under a lock, written
 before each send. A try counts even when it failed: a hung session has taken the text and never says so.
 
@@ -11,7 +11,7 @@ Environment (the defaults are dev1's; the tests set their own):
   RIG_WATCH_PACE            the shared pace, default <user state dir>/rig-watch/pace.json
   RIG_PEER_CHANNEL          peer_channel.py, default ~/devel/airuleset/peer_channel.py
   RIG_AIRULESET             airuleset.py, default ~/devel/airuleset/airuleset.py
-  RIG_DCONTROLLER_CHECKOUT  the project notify speaks for, default ~/devel/dcontroller
+  RIG_MCONTROL_CHECKOUT  the project notify speaks for, default ~/devel/mcontrol
 """
 from __future__ import annotations
 
@@ -28,10 +28,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import rig_lease_booking as rlb  # noqa: E402
 import rig_lease_sidecar as rsc  # noqa: E402
 
-US = "dcontroller"
+US = "mcontrol"
 # A project's old name on the peer channel -> its name now (#427). A hold, a venue's older server or an alarm told before may
 # still say the old one, and a message to it reaches nobody. A line goes once nothing says it any more.
-RENAMED = {"camera-box": "mediabox"}
+RENAMED = {"camera-box": "mediabox", "dcontroller": "mcontrol"}
 TRIES, TRIES_WINDOW_S = 3, 600
 TOO_OFTEN = f"tried {TRIES} times in the last {TRIES_WINDOW_S // 60} minutes"
 KEPT = f"the last message in {TRIES_WINDOW_S // 60} minutes is a start's"
@@ -145,4 +145,4 @@ def notify(*args: str) -> tuple:
     """`airuleset.py notify`: (its last word, "") or ("", what went wrong). It ends with 0 when its send failed, too:
     its word decides."""
     return run([path_of("RIG_AIRULESET", "devel", "airuleset", "airuleset.py"), "notify", *args,
-                "--cwd", path_of("RIG_DCONTROLLER_CHECKOUT", "devel", "dcontroller")], NOTIFY_TIMEOUT_S)
+                "--cwd", path_of("RIG_MCONTROL_CHECKOUT", "devel", "mcontrol")], NOTIFY_TIMEOUT_S)
