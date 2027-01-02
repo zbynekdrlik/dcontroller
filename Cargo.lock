@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "buildver"
-version = "1.29.1"
+version = "1.30.0"
 
 [[package]]
 name = "bumpalo"
@@ -1777,7 +1777,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "mcontrol"
-version = "1.29.1"
+version = "1.30.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "mcontrol-api"
-version = "1.29.1"
+version = "1.30.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1827,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "mcontrol-web"
-version = "1.29.1"
+version = "1.30.0"
 dependencies = [
  "buildver",
  "console_error_panic_hook",
