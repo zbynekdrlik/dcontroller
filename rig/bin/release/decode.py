@@ -5,7 +5,8 @@ Each run has its directory `$RIG_RELEASE_DIR/<id>/` (default ~/.cache/rig/releas
 the marker log, the windows, the two partials, the verdict, pictures of what is wrong and the decoder's own words. The
 copies of the recordings lie in `copies/` of it and go as soon as they are decoded; the rest goes with a passed run, and
 of the others the newest KEEP stay. Nothing of this test is put on a machine but what the event load and the tones
-take away again themselves; the recordings stay where the two machines keep theirs."""
+take away again themselves. The strih's recording stays where vswitcher keeps its own and makes room for them; the
+stream computer has nobody who does, so a test that passed takes its own off it (#482)."""
 from __future__ import annotations
 
 import os
@@ -40,17 +41,33 @@ def on_strih(name: str) -> str:
 
 
 def facts_script(word: str) -> str:
-    """Prints a recording's path, size and hash; read at the lowest priority."""
-    return (f'F={word}; echo "path=$F"; echo "size=$(stat -c %s -- "$F")"; '
+    """Prints a recording's path, size, time of change and hash; read at the lowest priority."""
+    return (f'F={word}; echo "path=$F"; echo "size=$(stat -c %s -- "$F")"; echo "changed=$(stat -c %Y -- "$F")"; '
             f'echo "sha256=$({box.QUIET} sha256sum -- "$F" | cut -d" " -f1)"')
 
 
 def facts(out: str) -> dict:
-    """facts_script's answer: {"path", "size", "sha256"}. Raises box.NoAnswer when it is not whole."""
+    """facts_script's answer: {"path", "size", "changed", "sha256"}. Raises box.NoAnswer when it is not whole."""
     got = box.said(out)
-    if not re.fullmatch(r"\d+", got.get("size", ""), re.ASCII) or not re.fullmatch(r"[0-9a-f]{64}", got.get("sha256", "")):
+    if not (all(re.fullmatch(r"\d+", got.get(k, ""), re.ASCII) for k in ("size", "changed"))
+            and re.fullmatch(r"[0-9a-f]{64}", got.get("sha256", ""))):
         raise box.NoAnswer(f"the recording {got.get('path') or ''} is not there or was not read")
-    return {"path": got["path"], "size": int(got["size"]), "sha256": got["sha256"]}
+    return {"path": got["path"], "size": int(got["size"]), "changed": int(got["changed"]), "sha256": got["sha256"]}
+
+
+def away_script(of: dict) -> str:
+    """Takes the recording OF (facts) away and nothing else: only while it is the plain file that was judged, by its size
+    and its time of change."""
+    return (f'F={shlex.quote(of["path"])}; if [ ! -e "$F" ] && [ ! -L "$F" ]; then echo is=gone; '
+            f'elif [ -L "$F" ] || [ ! -f "$F" ] || [ "$(stat -c "%s %Y" -- "$F")" != "{of["size"]} {of["changed"]}" ]; then echo is=other; '
+            'else rm -- "$F" && echo is=away; fi')
+
+
+def away(out: str, of: dict) -> str:
+    """What became of the recording OF, by away_script's answer."""
+    return {"away": f"taken away, {of['size'] / 1e9:.2f} GB", "gone": "somebody has taken it away already",
+            "other": "stays there, it is not the file that was judged any more"}.get(
+                box.said(out).get("is", ""), "nobody knows whether it stays there: the machine gave no answer")
 
 
 def no_room(sizes: list, secs: float, free: int) -> str | None:
