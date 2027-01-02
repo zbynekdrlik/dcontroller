@@ -1,4 +1,4 @@
-"""dcontroller#259 -- what the release test's measurements say, every gate by its name with its figure and its limit: vstack's
+"""mcontrol#259 -- what the release test's measurements say, every gate by its name with its figure and its limit: vstack's
 verdict of the two recordings, vswitcher's counters, the Dante devices' own counts of lost sound, the versions found. Pure,
 each `-> (ok, lines)`; a fault is a line `FAIL: ...`. What is not there is "not measured", a fault, never a pass.
 

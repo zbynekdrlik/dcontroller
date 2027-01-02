@@ -1,4 +1,4 @@
-"""dcontroller#259 step 3 (found 19.12.2026) -- the scene on the stream PC's OBS around the rig test's grade.
+"""mcontrol#259 step 3 (found 19.12.2026) -- the scene on the stream PC's OBS around the rig test's grade.
 
 The runner started the stream and the recording on whatever scene was on program (stream-pp: `POST`, the real one with
 the venue mixer's sound); camera-box's own PP run put mediabox's test scene on first and the old one back after. Now

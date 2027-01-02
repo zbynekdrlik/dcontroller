@@ -1,4 +1,4 @@
-"""dcontroller#259 -- the release test (rig-test --kind release, rig/bin/rig_release.py and rig/bin/release/) as its unit
+"""mcontrol#259 -- the release test (rig-test --kind release, rig/bin/rig_release.py and rig/bin/release/) as its unit
 runs it, against the stand-ins of release_stands.py; the lease is the real one."""
 from __future__ import annotations
 
@@ -867,7 +867,7 @@ def _at_the_command(ports, what, done):
     (("ndi/crew", None), lambda vs: vs.light("crew")), (("recording", None), lambda vs: vs.record()),
 ], ids=["cut", "code", "crew", "recording"])
 def test_a_stop_while_a_command_is_on_its_way_is_put_back_too(ports, what, run, done):
-    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "dcontroller rig-test pp-test-1")
+    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "mcontrol rig-test pp-test-1")
     vs.found = vs.state()
     vs.cut("cam1")
     vs.cut("cam4")
@@ -884,7 +884,7 @@ def test_a_stop_while_a_command_is_on_its_way_is_put_back_too(ports, what, run, 
 
 
 def test_a_cut_of_somebody_right_before_ours_at_the_way_back_stays(ports):
-    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "dcontroller rig-test pp-test-1")
+    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "mcontrol rig-test pp-test-1")
     vs.found = vs.state()
     vs.cut("cam1")
     reads = []
@@ -899,7 +899,7 @@ def test_a_cut_of_somebody_right_before_ours_at_the_way_back_stays(ports):
 
 
 def test_a_preview_that_somebody_chose_stays_also_when_it_is_put_back_twice(ports):
-    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "dcontroller rig-test pp-test-1")
+    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "mcontrol rig-test pp-test-1")
     vs.found = vs.state()
     vs.cut("cam1")
     ports.vsw.state["preview"] = "ableset"
@@ -918,7 +918,7 @@ def test_a_preview_that_somebody_chose_stays_also_when_it_is_put_back_twice(port
 
 def test_a_set_up_that_cut_to_nothing_new_leaves_the_preview_alone(ports):
     ports.vsw.state.update(program="cam1")
-    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "dcontroller rig-test pp-test-1")
+    vs = cuts.Vswitcher(ports, "http://strih-pp.remote.lan:8780/api/v1", "mcontrol rig-test pp-test-1")
     vs.found = vs.state()
     vs.cut("cam1")
     ports.vsw.told.clear()
@@ -942,5 +942,5 @@ def test_the_lease_says_what_it_is_for_and_how_long(ports, tmp_path):
     _in_the_cuts(ports, lambda: seen.extend(json.loads(f.read_text()) for f in (_lease_dir() / "holders").glob("*.json")))
     release(ports, tmp_path)
     [h] = seen
-    assert h["job"] == "rig-release pp" and h["reason"] == "dcontroller release test of pp: 8 min recorded (#259)"
+    assert h["job"] == "rig-release pp" and h["reason"] == "mcontrol release test of pp: 8 min recorded (#259)"
     assert h["declared_hold_s"] == rr.hold_s(4) and h["resources"] == ["pp-cams", "strih-pp", "stream-pp", "resolume-pp"]

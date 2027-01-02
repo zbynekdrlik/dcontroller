@@ -1,4 +1,4 @@
-//! Rig services under the common contract (dcontroller #197, airuleset
+//! Rig services under the common contract (mcontrol #197, airuleset
 //! rules/av-rig-services.md). The box's config names them
 //! (`[[services]] address = "host[:port]"`, site facts stay on the box);
 //! the reader asks each one's `GET /api/status` every [`READ_EVERY`] and

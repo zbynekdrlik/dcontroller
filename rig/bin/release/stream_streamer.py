@@ -1,4 +1,4 @@
-"""dcontroller#436 -- the six commands of stream_obs.py where streamer has the stream PC (zbynekdrlik/streamer, docs/API.md,
+"""mcontrol#436 -- the six commands of stream_obs.py where streamer has the stream PC (zbynekdrlik/streamer, docs/API.md,
 from NEEDS on: it ends what a tool began when TEST leaves the air).
 
 The marker is not switched: TEST, the strih's program, has it in each picture and nothing else ever has. So with TEST on the

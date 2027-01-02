@@ -10,7 +10,7 @@ set -euo pipefail
 #     read, up to ~10 s old: a white balance set on the camera's body in those seconds is written back.
 # Prints `shading: previews=P preview_errors=E steps=S step_errors=F skipped=K` when SECS are over, then for
 # every camera that got no step `shading: no step on CAM: <why at the last try>` and for every one whose writes
-# failed `shading: N failed on CAM` (dcontroller#259).
+# failed `shading: N failed on CAM` (mcontrol#259).
 SECS="${1:?seconds}"
 PANEL="${2:?panel url}"
 shift 2

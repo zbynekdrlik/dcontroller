@@ -1,9 +1,9 @@
-"""dcontroller#259 step 2 -- the lease leaves /var/tmp for the shared parent /var/lib/rig-lease.
+"""mcontrol#259 step 2 -- the lease leaves /var/tmp for the shared parent /var/lib/rig-lease.
 
-The lease server moves to the dcontroller account while camera-box's scripts keep taking the lease
+The lease server moves to the mcontrol account while camera-box's scripts keep taking the lease
 locally as newlevel, so either account must be able to reclaim, release and queue in the other's
 files. dev1's parent (airuleset#1485) is `root:root 0770` with a per-uid ACL: `user:newlevel:rwx`,
-`user:dcontroller:rwx`, the same as default entries, `other::---`.
+`user:mcontrol:rwx`, the same as default entries, `other::---`.
 
 Under a default ACL the process umask is not applied: the group bits of a file's create mode become
 the ACL mask, and the mask caps the other account's entry. So these tests build a temp parent with the
@@ -12,7 +12,7 @@ second account may do.
 
 What only the live dev1 proves (no second uid without root here): the other account actually
 removing a lockdir this account made, with its files inside. airuleset showed only the empty case on
-dev1 (newlevel's empty `probe.lock` removed by dcontroller, airuleset#1485), which needs nothing but
+dev1 (newlevel's empty `probe.lock` removed by mcontrol, airuleset#1485), which needs nothing but
 write on the parent; removing holder.json and heartbeat inside the other account's lockdir also needs
 the inherited mask, which is what is asserted here: the other uid's ACL entry, capped by the mask,
 grants rwx on every dir and rw on every file. The step-2 cutover's read-back proves the rest live.
@@ -179,13 +179,13 @@ def test_the_unit_runs_the_server_on_the_shared_dirs_with_the_account_token():
     assert "Environment=RIG_LEASE_DIR=/var/lib/rig-lease/lock" in env_lines
     assert "Environment=RIG_LEASE_SERVE_DIR=/run/rig-lease/serve" in env_lines
     assert "Environment=RIG_LEASE_TOKEN_FILE=%h/.secrets/rig-lease-token" in env_lines
-    assert "dcontroller" in unit["Unit"]["Description"]
+    assert "mcontrol" in unit["Unit"]["Description"]
     assert "camera-box" not in unit["Unit"]["Description"]
-    assert unit["Unit"]["Documentation"] == "https://github.com/zbynekdrlik/dcontroller"
+    assert unit["Unit"]["Documentation"] == "https://github.com/zbynekdrlik/mcontrol"
 
 
 def test_no_rig_unit_puts_its_service_in_a_user_namespace():
-    """dcontroller#259 cutover, 15.12.2026: `ProtectHome=` (and the other settings a user manager can
+    """mcontrol#259 cutover, 15.12.2026: `ProtectHome=` (and the other settings a user manager can
     only honour inside a user namespace) made the live lease server see newlevel's files as uid 65534,
     so rig_lease_trust refused the marker CSV (404) and would have read the other account's queue and
     bookings as empty. A rig unit shares files with another account: it never asks for one."""

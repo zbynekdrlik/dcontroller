@@ -124,7 +124,7 @@ def test_a_resend_switched_off_is_named():
 
 
 def test_a_service_that_is_stopped_is_said_so_not_as_an_unread_version(monkeypatch):
-    """dcontroller#259, the first run from dcontroller (SNV, 19.12.2026): "cam2 intercom-cambox: version not read" for a
+    """mcontrol#259, the first run from mcontrol (SNV, 19.12.2026): "cam2 intercom-cambox: version not read" for a
     service camera-box stops in TEST mode. The box's own status says it is inactive."""
     services = [{"id": "vcapture", "version": "1.9.15+g7af4f6b3c8", "active": "active"},
                 {"id": "intercom-cambox", "version": None, "active": "inactive"}, {"id": "dsync", "version": None},
@@ -143,7 +143,7 @@ def test_a_service_that_is_stopped_is_said_so_not_as_an_unread_version(monkeypat
 @pytest.mark.parametrize("state, fails", [("on", []), ("off", ["stream obs: not running (inactive)"]),
                                           (None, ["stream obs: not running (inactive)"])])
 def test_an_app_that_says_it_is_on_runs_whatever_its_unit_says(monkeypatch, state, fails):
-    """dcontroller#259, SNV 22.12.2026: both OBS started outside `strih-obs.service`. The box's status said
+    """mcontrol#259, SNV 22.12.2026: both OBS started outside `strih-obs.service`. The box's status said
     `active: inactive` of the unit beside `state: on`, the app's own word, and every check called them not running."""
     services = [{"id": "obs", "version": "v0.4.90", "active": "inactive", "state": state},
                 {"id": "dsync", "version": "1.35.26", "active": "active", "state": None}]
@@ -154,7 +154,7 @@ def test_an_app_that_says_it_is_on_runs_whatever_its_unit_says(monkeypatch, stat
 
 
 def _vswitcher(received, sound=True, **kw):
-    """The strih's side as vswitcher 0.12.0 gives it (dcontroller#329); SOUND: what is counted of the sound."""
+    """The strih's side as vswitcher 0.12.0 gives it (mcontrol#329); SOUND: what is counted of the sound."""
     camera = dict({"camera": "cam6", "way": "jpeg-xs", "address": "0.0.0.0:7006", "received": received, "damaged": 0, "lost": 0,
                    "resendHoldMs": 27, "asked": 0, "recovered": 0, "tooLate": 0}, **kw)
     said = {"signal": "ok", "delayMs": 31}
@@ -194,7 +194,7 @@ def test_losses_vswitcher_does_not_say_are_no_pass():
 
 
 def test_a_strih_is_read_from_the_program_that_has_its_cameras(monkeypatch):
-    """dcontroller#329: an OBS that crashed goes on saying `on`, so with both on its counts decide."""
+    """mcontrol#329: an OBS that crashed goes on saying `on`, so with both on its counts decide."""
     monkeypatch.setattr(rlc.vswitcher.time, "sleep", lambda s: None)
 
     def cuts(obs, reads=(), vsw="on"):

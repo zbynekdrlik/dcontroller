@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 -- the rig tools' external, read-only inputs (rig/pins.toml), fetched once and verified.
+"""mcontrol#259 -- the rig tools' external, read-only inputs (rig/pins.toml), fetched once and verified.
 
 WHY: the rig test runs camera-box's event load and grade, which read mediabox's box facts, pins and box-side
 helpers (camera-set.sh, obs_phase2.py) and vstack's ndi-recv-probe. Intake design point 5: a box-side helper

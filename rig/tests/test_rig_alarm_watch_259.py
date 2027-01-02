@@ -1,7 +1,7 @@
-"""dcontroller#259 step 5 -- the alarm watch: each start and each end of a venue's alarms goes once to the session that
+"""mcontrol#259 step 5 -- the alarm watch: each start and each end of a venue's alarms goes once to the session that
 can act, a box that is silent in a production is an alarm itself, and the owner's phone is off until it is switched on.
 
-The script runs as its unit runs it (a process of its own) against a stand-in of the venues' dcontroller; airuleset's
+The script runs as its unit runs it (a process of its own) against a stand-in of the venues' mcontrol; airuleset's
 two commands are stand-ins, too (watch_stands.py). Nothing here reads a venue, sends a message, pages or writes the
 account's state (conftest.py). Time passes by moving the state's own times back (`Rig.later`); the alarms' times are
 the box's and stay."""
@@ -65,7 +65,7 @@ class Rig:
         (self.air / "peer_channel.py").write_text(PEER_STUB)
         (self.air / "airuleset.py").write_text(NOTIFY_STUB)
         (self.air / "word").write_text("sent 0")
-        self.sessions("obs", "vstack", "dstack", "dcontroller")
+        self.sessions("obs", "vstack", "dstack", "mcontrol")
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.answers = {}
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -130,7 +130,7 @@ class Rig:
                    RIG_LEASE_WATCH_URL=f"http://127.0.0.1:{self.server.server_address[1]}/rig-lease.json",
                    RIG_WATCH_PACE=str(self.pace), RIG_ALARM_WATCH_OLD_CURSOR=str(self.relay),
                    RIG_PEER_CHANNEL=str(self.air / "peer_channel.py"), RIG_AIRULESET=str(self.air / "airuleset.py"),
-                   RIG_DCONTROLLER_CHECKOUT="/a/checkout", **env)
+                   RIG_MCONTROL_CHECKOUT="/a/checkout", **env)
         return subprocess.run([sys.executable, str(WATCH / "rig_alarm_watch.py")], capture_output=True, text=True,
                               timeout=60, env=env)
 
@@ -168,7 +168,7 @@ class Rig:
 
     def told(self):
         calls = self._calls("peer-calls")
-        assert all(c["args"][:4] == ["send", "--project", "dcontroller", "--to"] and c["isolated"] for c in calls), calls
+        assert all(c["args"][:4] == ["send", "--project", "mcontrol", "--to"] and c["isolated"] for c in calls), calls
         return [(c["args"][4], c["text"]) for c in calls]
 
     def receivers(self):
@@ -207,7 +207,7 @@ def meter(what="mdns", ok=False, ago=0, source="10.0.0.7", device="mixer", messa
             "rx_device": device, "message": message, "name_before": "a", "name_after": "b"}
 
 
-def held(ago=600, job="alarm-trial", repo="zbynekdrlik/dcontroller", resources=("snv-cams", "strih-snv"), stale=False):
+def held(ago=600, job="alarm-trial", repo="zbynekdrlik/mcontrol", resources=("snv-cams", "strih-snv"), stale=False):
     since = datetime.fromtimestamp(time.time() - ago, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {"repo": repo, "run_id": "alarm-trial-1", "job": job, "acquired_at": since, "stale": stale,
             "resources": resources and list(resources)}
@@ -230,7 +230,7 @@ def test_a_start_and_an_end_go_once_each_to_the_alarms_project(known):
     known.end(a, reason="left out of the Map")
     assert [known.look().returncode for _ in range(2)] == [0, 0]
     (_, start), (to, end) = known.told()
-    assert start.startswith("Venue alarms from dcontroller (local times):\n- SNV STARTED ")
+    assert start.startswith("Venue alarms from mcontrol (local times):\n- SNV STARTED ")
     assert "cam2 → strih: 3 pictures damaged\nPlease find the cause of what is open" in start
     assert "Look: SNV: http://127.0.0.1:" in start and "/snv/api/alarms" in start
     assert to == "obs" and "- SNV ENDED " in end and "(since " in end and "(left out of the Map)" in end
@@ -262,10 +262,10 @@ def test_an_alarm_over_before_it_could_be_told_is_one_line(known):
     r = known.look()
     assert r.returncode == 1 and len(errors(r)) == 1 and "nobody took it" in r.stderr
     known.end(a)
-    known.sessions("obs", "dcontroller")
+    known.sessions("obs", "mcontrol")
     assert known.look().returncode == 0 and known.look().returncode == 0
     to, text = known.told()[-1]
-    assert known.receivers() == ["obs", "dcontroller", "obs"]
+    assert known.receivers() == ["obs", "mcontrol", "obs"]
     assert "- SNV OVER ALREADY, " in text and "STARTED" not in text and "ENDED" not in text
 
 
@@ -304,22 +304,22 @@ def test_an_alarm_the_box_lost_is_over_after_a_while_never_at_once(known):
 
 # --- who takes it -----------------------------------------------------------------------------------------
 
-def test_what_no_session_takes_goes_to_dcontroller_in_one_message_with_its_own(known):
-    known.sessions("dcontroller")
+def test_what_no_session_takes_goes_to_mcontrol_in_one_message_with_its_own(known):
+    known.sessions("mcontrol")
     known.start(alarm("a", words="of obs"))
     known.start(alarm("b", "vstack", words="of vstack"))
-    own = alarm("network", "dcontroller", words="own")
+    own = alarm("network", "mcontrol", words="own")
     known.start(own)
     r = known.look()
-    assert r.returncode == 0 and sorted(known.receivers()) == ["dcontroller", "obs", "vstack"]
+    assert r.returncode == 0 and sorted(known.receivers()) == ["mcontrol", "obs", "vstack"]
     to, text = known.told()[-1]
-    assert to == "dcontroller" and all(w in text for w in ("of obs [for obs: obs has no live", "of vstack [for vstack: ", "own\n"))
+    assert to == "mcontrol" and all(w in text for w in ("of obs [for obs: obs has no live", "of vstack [for vstack: ", "own\n"))
     assert "Please act on what is marked \"for\"" in text
-    known.sessions("obs", "vstack", "dcontroller")
+    known.sessions("obs", "vstack", "mcontrol")
     for a in list(known.docs["snv"]["open"]):
         known.end(a)
     known.look()
-    assert known.receivers()[3:] == ["dcontroller"], "the end goes to whom took the start"
+    assert known.receivers()[3:] == ["mcontrol"], "the end goes to whom took the start"
 
 
 def test_every_project_the_judge_names_is_one_a_message_can_reach():
@@ -329,7 +329,7 @@ def test_every_project_the_judge_names_is_one_a_message_can_reach():
     said = dict(re.findall(r'^const ([A-Z_]+): &str = "([a-z][a-z-]+)";', judge, re.M))
     named = {*owners, *(said[who] for who in ("OURS", "OBS", "CAMERA", "CLOCK"))}
     linked = {"airuleset", "mediabox", "dasio", "dstack", "fohmixer", "iemmixer", "intercom", "mikrotik-nlm", "obs",
-              "presenter", "restreamer", "shading", "songplayer", "tally", "vstack", "dcontroller"}
+              "presenter", "restreamer", "shading", "songplayer", "tally", "vstack", "mcontrol"}
     assert {"vstack", "intercom", "tally", "shading", "mediabox"} <= set(owners)
     assert {decision.ROUTE.get(p, p) for p in named} <= linked
 
@@ -358,7 +358,7 @@ def test_nothing_here_is_addressed_to_an_old_name():
 
 
 def test_hung_sessions_leave_the_rest_for_the_next_look(known, monkeypatch, capsys):
-    known.sessions(obs="hang", vstack="hang", dcontroller="live")
+    known.sessions(obs="hang", vstack="hang", mcontrol="live")
     known.start(alarm("b", "vstack", ago=5))
     known.start(alarm("a", "obs", ago=60))
     monkeypatch.setattr(common, "PEER_TIMEOUT_S", 1)
@@ -368,7 +368,7 @@ def test_hung_sessions_leave_the_rest_for_the_next_look(known, monkeypatch, caps
         monkeypatch.setenv(name, str(value))
     start = time.monotonic()
     assert watch.main() == 0 and time.monotonic() - start < 10
-    assert known.receivers() == ["obs", "dcontroller"], "the second hung one was not asked any more"
+    assert known.receivers() == ["obs", "mcontrol"], "the second hung one was not asked any more"
     assert "[for vstack: no time left in this look]" in known.told()[1][1]
 
 
@@ -384,14 +384,14 @@ def test_two_watches_never_ask_one_receiver_more_than_the_share(known, monkeypat
     assert asked == [True, True, True, False, False, False]
 
 
-def test_an_end_its_receiver_does_not_take_goes_to_dcontroller(known):
+def test_an_end_its_receiver_does_not_take_goes_to_mcontrol(known):
     a = alarm()
     known.start(a)
     known.look()
-    known.sessions("dcontroller")
+    known.sessions("mcontrol")
     known.end(a)
     assert known.look().returncode == 0 and known.look().returncode == 0
-    assert known.receivers() == ["obs", "obs", "dcontroller"] and "[for obs: " in known.told()[-1][1]
+    assert known.receivers() == ["obs", "obs", "mcontrol"] and "[for obs: " in known.told()[-1][1]
 
 
 def test_the_pace_is_shared_with_the_lease_watch_and_only_what_is_open_goes_round_it(known):
@@ -402,7 +402,7 @@ def test_the_pace_is_shared_with_the_lease_watch_and_only_what_is_open_goes_roun
     known.end(a)
     known.start(alarm("b", words="the second"))
     r = known.look()
-    assert r.returncode == 0 and known.receivers() == ["obs", "dcontroller"]
+    assert r.returncode == 0 and known.receivers() == ["obs", "mcontrol"]
     assert "the second" in known.told()[1][1] and "the first" not in known.told()[1][1]
     assert "waits for obs (tried 3 times in the last 10 minutes): snv a ended" in r.stdout
     known.later(600)
@@ -442,15 +442,15 @@ def test_what_is_over_goes_by_itself_once_the_share_is_free_again(known):
     assert known.receivers() == ["obs", "obs"] and "ENDED" in known.told()[1][1]
 
 
-def test_dcontrollers_own_ends_wait_too_and_that_is_no_error(known):
-    a = alarm("reader:history", project="dcontroller", words="reads not stored")
+def test_mcontrols_own_ends_wait_too_and_that_is_no_error(known):
+    a = alarm("reader:history", project="mcontrol", words="reads not stored")
     known.start(a)
     known.look()
-    known.pace.write_text(json.dumps({"dcontroller": [int(time.time()) - 5] * 2}))
+    known.pace.write_text(json.dumps({"mcontrol": [int(time.time()) - 5] * 2}))
     known.end(a)
     r = known.look()
-    assert (r.returncode, r.stderr) == (0, "") and known.receivers() == ["dcontroller"]
-    assert "waits for dcontroller (the last message in 10 minutes is a start's): snv reader:history ended" in r.stdout
+    assert (r.returncode, r.stderr) == (0, "") and known.receivers() == ["mcontrol"]
+    assert "waits for mcontrol (the last message in 10 minutes is a start's): snv reader:history ended" in r.stdout
 
 
 def test_a_receiver_is_never_asked_more_than_its_share(known):
@@ -459,7 +459,7 @@ def test_a_receiver_is_never_asked_more_than_its_share(known):
     for _ in range(6):
         r = known.look()
         assert r.returncode == 1 and len(errors(r)) == 1
-    assert known.receivers().count("obs") == known.receivers().count("dcontroller") == common.TRIES == 3
+    assert known.receivers().count("obs") == known.receivers().count("mcontrol") == common.TRIES == 3
 
 
 def test_a_look_killed_in_its_send_tells_it_again(known):
@@ -472,7 +472,7 @@ def test_a_look_killed_in_its_send_tells_it_again(known):
 
 # --- a box that does not answer, a judge that is blind ------------------------------------------------------
 
-def test_a_box_silent_in_a_production_is_dcontrollers_alarm_and_so_is_its_end(known):
+def test_a_box_silent_in_a_production_is_mcontrols_alarm_and_so_is_its_end(known):
     known.down()
     r = known.look()
     assert r.returncode == 1 and len(errors(r)) == 1 and known.told() == [], "one missed read is a deploy"
@@ -480,13 +480,13 @@ def test_a_box_silent_in_a_production_is_dcontrollers_alarm_and_so_is_its_end(kn
     known.look()
     known.look()
     [(to, text)] = known.told()
-    assert to == "dcontroller" and "SNV's dcontroller box does not answer, nobody judges that venue: HTTPError" in text
+    assert to == "mcontrol" and "SNV's mcontrol box does not answer, nobody judges that venue: HTTPError" in text
     known.serve()
     known.look()
     assert len(known.told()) == 1, "one answer is not its end yet: it may be starting again and again"
     known.later(decision.WELL_S)
     assert known.look().returncode == 0
-    assert known.receivers() == ["dcontroller"] * 2 and "- SNV ENDED " in known.told()[1][1]
+    assert known.receivers() == ["mcontrol"] * 2 and "- SNV ENDED " in known.told()[1][1]
 
 
 @pytest.mark.parametrize("production", ["off", "unknown"])
@@ -503,7 +503,7 @@ def test_a_box_silent_with_no_production_is_a_rig_that_is_off(known, production)
 
 @pytest.mark.parametrize("bad", [(502, b""), (200, b"{}"), None])
 def test_a_box_that_answers_badly_is_never_a_rig_that_is_off(known, bad):
-    """Its proxy without its server, another shape, a port nobody listens on: the box runs, its dcontroller does not."""
+    """Its proxy without its server, another shape, a port nobody listens on: the box runs, its mcontrol does not."""
     known.serve(production="off")
     known.look()
     if bad is None:
@@ -514,7 +514,7 @@ def test_a_box_that_answers_badly_is_never_a_rig_that_is_off(known, bad):
     known.later(decision.CONFIRM_S)
     known.look()
     [(to, text)] = known.told()
-    assert to == "dcontroller" and "SNV's dcontroller box does not answer" in text
+    assert to == "mcontrol" and "SNV's mcontrol box does not answer" in text
 
 
 def test_a_box_that_restarted_in_a_production_and_then_went_is_an_alarm(known):
@@ -525,7 +525,7 @@ def test_a_box_that_restarted_in_a_production_and_then_went_is_an_alarm(known):
     assert known.look().returncode == 1
     known.later(decision.CONFIRM_S)
     known.look()
-    assert known.receivers() == ["dcontroller"]
+    assert known.receivers() == ["mcontrol"]
 
 
 def test_a_box_that_starts_again_and_again_is_an_alarm(known):
@@ -538,7 +538,7 @@ def test_a_box_that_starts_again_and_again_is_an_alarm(known):
         known.later(5)
     known.down()
     known.look()
-    assert known.receivers() == ["dcontroller"] and "does not answer" in known.told()[0][1]
+    assert known.receivers() == ["mcontrol"] and "does not answer" in known.told()[0][1]
 
 
 @pytest.mark.parametrize("exc, off", [
@@ -578,7 +578,7 @@ def test_a_blind_judge_is_an_alarm_and_so_is_its_end(known, keys, said):
     known.later(decision.CONFIRM_S)
     known.look()
     [(to, text)] = known.told()
-    assert to == "dcontroller" and f"SNV's dcontroller does not judge its alarms: {said}" in text
+    assert to == "mcontrol" and f"SNV's mcontrol does not judge its alarms: {said}" in text
     known.serve(judged_s=1, error=None)
     known.look()
     known.later(decision.WELL_S)
@@ -660,10 +660,10 @@ def test_changes_not_read_are_said_and_wait(known):
     assert known.receivers() == ["obs", "dstack"]
 
 
-# --- dcontroller's own trial of the alarms (#362) -----------------------------------------------------------
+# --- mcontrol's own trial of the alarms (#362) -----------------------------------------------------------
 
 def test_the_alarms_of_our_own_trial_wake_nobody_and_page_nobody(known):
-    """25.12.2026 10:35-10:42: presenter and dstack looked for faults that dcontroller's own trial had made."""
+    """25.12.2026 10:35-10:42: presenter and dstack looked for faults that mcontrol's own trial had made."""
     known.lease(held())
     a, tv = alarm(ago=60), alarm("event:stage TV", "presenter", ago=60, words="stage TV not working")
     box = alarm("silent:stream-snv", ago=60, words="OBS on stream-snv does not answer")
@@ -724,7 +724,7 @@ def test_a_box_that_dies_in_a_trial_is_told(known):
     known.look()
     known.later(120)
     known.look()
-    assert known.receivers() == ["dcontroller"]
+    assert known.receivers() == ["mcontrol"]
 
 
 @pytest.mark.parametrize("lease", [
@@ -771,7 +771,7 @@ def quiet(r, rig):
 
 
 @pytest.mark.parametrize("holder", [
-    borrowed(), borrowed(resources=None), borrowed(repo="zbynekdrlik/dcontroller", job="rig-test", resources=["snv-cams", "stream-snv"]),
+    borrowed(), borrowed(resources=None), borrowed(repo="zbynekdrlik/mcontrol", job="rig-test", resources=["snv-cams", "stream-snv"]),
 ], ids=["the stream PC", "the whole rig", "our release test"])
 def test_a_test_broadcast_on_a_leased_stream_pc_wakes_nobody_and_pages_nobody(idle, holder):
     """29.12.2026 01:43-01:51: a check of restreamer made seven alarms at SNV."""
@@ -942,7 +942,7 @@ def test_the_alarms_of_a_service_stay_its_own_when_it_ends_under_a_hold(idle):
     idle.end(over)
     idle.serve(production="off")
     idle.plan()
-    idle.sessions("obs", "vswitcher", "dcontroller")
+    idle.sessions("obs", "vswitcher", "mcontrol")
     idle.look()
     told = dict(idle.told()[-2:])
     assert "OVER ALREADY" in told["obs"] and "STARTED" in told["vswitcher"]
@@ -1339,7 +1339,7 @@ def test_a_state_that_cannot_be_written_sends_nothing_and_says_so(rig):
 
 def test_words_of_a_box_cannot_break_a_command_or_the_journal(known):
     known.start(alarm("k\nERROR: x", "ob\x00s\n", words="a\x00b\nc" + "d" * 5000, reason="x"))
-    known.sessions("dcontroller")
+    known.sessions("mcontrol")
     r = known.look()
     assert r.returncode == 0 and errors(r) == []
     assert all(c.isprintable() or c == "\n" for c in known.told()[-1][1]) and len(known.told()[-1][1]) < 1500

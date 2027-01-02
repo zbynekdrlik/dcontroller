@@ -19,7 +19,7 @@ function routedIface(): { iface: string; ip: string } {
 
 export const routed = routedIface();
 
-// A dsync clock service is another program on another PC (dcontroller #124):
+// A dsync clock service is another program on another PC (mcontrol #124):
 // the suite stands a small HTTP server in for it, answering `/status` with
 // the fields dsync's contract names. The second takes the ask and never
 // answers: a node that is silent (one that refuses is an alarm of its own on

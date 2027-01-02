@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""dcontroller#347 -- does one venue run older versions than the one it follows? Run daily by rig-venues-watch.timer on dev1.
+"""mcontrol#347 -- does one venue run older versions than the one it follows? Run daily by rig-venues-watch.timer on dev1.
 
 The owner, 27.12.2026: what runs at SNV and works there goes to PP too, without a question. So nobody has to remember it:
-this look reads the services of both venues from their dcontrollers (`GET /api/services`, nothing else) and tells the
+this look reads the services of both venues from their mcontrols (`GET /api/services`, nothing else) and tells the
 project of an app once that a service of it at the follower has been behind the newest release at the leader for STANDS_S,
 and again every AGAIN_S while it stays so. Which venue follows which is `follows` in rig/facts/venues.toml, whose app is
 whose `[apps]` in rig/facts/projects.toml.
@@ -114,8 +114,8 @@ def words(follower: str, leader: str, apps: dict) -> str:
     """The one message of a project about its APPS = {app: (the leader's release, the older ones)}."""
     up, top = follower.upper(), leader.upper()
     rows = " ".join(f"{app}: {old}, at {top} {new}." for app, (new, old) in sorted(apps.items()))
-    return (f"dcontroller: {up} runs older versions of yours than {top}. {rows} {up} follows {top} "
-            f"without a question to the owner (his word of 27.12.2026, https://github.com/zbynekdrlik/dcontroller/issues/347): "
+    return (f"mcontrol: {up} runs older versions of yours than {top}. {rows} {up} follows {top} "
+            f"without a question to the owner (his word of 27.12.2026, https://github.com/zbynekdrlik/mcontrol/issues/347): "
             f"please bring {up} to the same version and settings, outside its events, or write there why it has to stay.")
 
 

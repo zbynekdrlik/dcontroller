@@ -34,10 +34,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import streamer  # noqa: E402
 import vswitcher  # noqa: E402
 
-# dcontroller#259: the pin files, the box facts (strih-boxes/*.env) and obs_phase2.py are mediabox's, read from its pinned
+# mcontrol#259: the pin files, the box facts (strih-boxes/*.env) and obs_phase2.py are mediabox's, read from its pinned
 # helper bundle's scripts/ (rig/bin/rig_artifacts.py), never copied here.
 HERE = Path(os.environ.get("RIG_MEDIABOX_SCRIPTS") or Path(__file__).resolve().parent).resolve()
-# The pins that count are mediabox main's, read live; HERE's are the fallback (dcontroller#259 step 4)
+# The pins that count are mediabox main's, read live; HERE's are the fallback (mcontrol#259 step 4)
 PINS_URL = "https://raw.githubusercontent.com/zbynekdrlik/mediabox/main/scripts"
 PINS_TIMEOUT_S = 4         # for each of the files; the first that does not read ends the live read
 PIN_FILES = {"obs": ("obs-release.pin", r"^OBS_RELEASE_TAG=(\S+)"),
@@ -56,7 +56,7 @@ MIN_FRAMES = 0.98          # of the expected pictures over the window (two reads
 CAPTURE_LOST_PER_MIN = 1   # a camera's single repeated frame is a note, more is a fault
 PROGRAM_HOLD_MIN_MS = 34   # one program picture: scripts/lib/strih-box-jxs-resend-facts.sh refuses less
 DAMAGE = (("jxs_concealed", "damaged pictures"), ("jxs_undecodable", "unreadable pictures"))
-LATE = (("repeated", "pictures shown twice"), ("dropped", "pictures too late"))  # streamer's (dcontroller#434)
+LATE = (("repeated", "pictures shown twice"), ("dropped", "pictures too late"))  # streamer's (mcontrol#434)
 SOUND = (("rx_loss", "samples lost"), ("rx_gaps", "gaps"), ("underruns", "underruns"))
 CAPTURE = (("capture_dropped", "captured frames dropped"), ("capture_corrupted", "damaged captured frames"))
 
@@ -262,7 +262,7 @@ def venue(name):
             v["camera_net"] = facts["STRIH_CAMERA_DEV1_NET"]
     if not {"strih", "stream", "cameras"} <= set(v):
         raise SystemExit(f"rig-links-check: the box facts declare no whole venue '{name}'")
-    if v["camera_net"] in ("", "none", "direct"):  # direct: camera_resolve's own address (dcontroller#259)
+    if v["camera_net"] in ("", "none", "direct"):  # direct: camera_resolve's own address (mcontrol#259)
         v["camera_net"] = "10.77.9"
     return v
 
@@ -383,7 +383,7 @@ def _obs_runs(host):
 
 
 def on_stream(host):
-    """Which program has the stream PC HOST, "obs" or "streamer" (dcontroller#434): beside an OBS that runs, streamer is
+    """Which program has the stream PC HOST, "obs" or "streamer" (mcontrol#434): beside an OBS that runs, streamer is
     only tried."""
     return streamer.APP if streamer.on(host) and not _obs_runs(host) else "obs"
 

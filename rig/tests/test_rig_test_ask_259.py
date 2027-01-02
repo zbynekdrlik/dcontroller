@@ -1,4 +1,4 @@
-"""dcontroller#259 step 4 -- `rig-test-ask`: a release of another project asks for the release test, waits for the rig and
+"""mcontrol#259 step 4 -- `rig-test-ask`: a release of another project asks for the release test, waits for the rig and
 ends by the test's verdict. Through the REAL rig server on an ephemeral port and the real lease library's holders; only
 systemd is a stand-in, and the wait between two reads, where each test plays what happens meanwhile."""
 from __future__ import annotations
@@ -504,10 +504,10 @@ def test_every_venue_with_a_release_test_has_its_plan_and_its_locks_beside_its_r
         if store.no_release(name, facts) is None:
             assert ask.venue_url(facts["readiness_url"], ask.EVENTS).endswith("/api/events"), name
     with pytest.raises(store.StoreError):
-        ask.venue_url("https://dcontroller.example/readiness", ask.EVENTS)
+        ask.venue_url("https://mcontrol.example/readiness", ask.EVENTS)
 
 
-def test_whose_a_set_is_comes_from_the_venues_own_dcontroller(box, monkeypatch):
+def test_whose_a_set_is_comes_from_the_venues_own_mcontrol(box, monkeypatch):
     url = box.removesuffix("/readiness") + "/locks"
     assert ask.sets_in_the_way(url, None, ["master-live"]) == []
     [band] = ask.sets_in_the_way(url, None, ["master-live", "band-live"])

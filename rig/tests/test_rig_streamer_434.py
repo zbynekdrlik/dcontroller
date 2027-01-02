@@ -1,4 +1,4 @@
-"""dcontroller#434 -- streamer in the place of the stream PC's OBS, in every rig tool that reads or drives that OBS.
+"""mcontrol#434 -- streamer in the place of the stream PC's OBS, in every rig tool that reads or drives that OBS.
 
 The scripts run for real against a stand-in of streamer and of the OBS installed beside it (streamer_stand.py)."""
 from __future__ import annotations
@@ -167,12 +167,12 @@ def test_an_output_is_on_while_it_is_wanted_and_until_it_has_ended(streamer, scr
     assert r.returncode == (1 if any(before.values()) else 0) and stand.asked == []
 
 
-def test_what_a_dead_grade_left_on_is_stopped_under_dcontrollers_name(streamer, scripts):
+def test_what_a_dead_grade_left_on_is_stopped_under_mcontrols_name(streamer, scripts):
     stand = streamer(program="test", preview="post", **OURS)
     r = _script(scripts, OBS_OUTPUTS, "--stop")
     found = rt.obs_outputs.parse(r.stdout)
     assert r.returncode == 0 and found["stopped"] == ["Stream", "Record"] and found["after"] == QUIET
-    assert stand.asked == [("broadcast", {"on": False}), ("recording", {"on": False})] and stand.clients == {"dcontroller"}
+    assert stand.asked == [("broadcast", {"on": False}), ("recording", {"on": False})] and stand.clients == {"mcontrol"}
 
 
 def test_a_stop_that_streamer_refuses_is_named(streamer, scripts):

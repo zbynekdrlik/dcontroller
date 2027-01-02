@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""dcontroller#478 -- a computer of a venue that updates itself holds itself for some minutes, in the ordinary lease: so
-no test and no project starts while it restarts a program. Its updater asks the venue's dcontroller (docs/may-change.md),
+"""mcontrol#478 -- a computer of a venue that updates itself holds itself for some minutes, in the ordinary lease: so
+no test and no project starts while it restarts a program. Its updater asks the venue's mcontrol (docs/may-change.md),
 which knows the plan of events; that box asks here, with the token it starts the rig test with:
 
   POST /rig-change/take  {venue, part, computer, minutes, who, reason}  with `Authorization: Bearer <token>`

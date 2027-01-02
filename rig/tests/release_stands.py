@@ -1,4 +1,4 @@
-"""dcontroller#259 -- the stand-ins of the release test's tests: PP with a test camera (cam4), as its machines answer.
+"""mcontrol#259 -- the stand-ins of the release test's tests: PP with a test camera (cam4), as its machines answer.
 
 What the runner sends runs for real as far as it goes: the box-side scripts in a bash with this file's systemctl,
 journalctl, date and sleep; stream_obs.py against an OBS whose state is a JSON file, or against a streamer
@@ -206,7 +206,7 @@ class Vsw:
 
 
 class Sets:
-    """The locks of the venue's dcontroller, by docs/work-locks.md."""
+    """The locks of the venue's mcontrol, by docs/work-locks.md."""
 
     def __init__(self, ports):
         self.ports, self.told, self.down, self.lose_give = ports, [], False, False
@@ -402,7 +402,7 @@ class ReleasePorts(FakePorts):
 
     def http_post(self, url, body, timeout, client, address=None):
         self.at(url)
-        assert client == "dcontroller rig-test pp-test-1"
+        assert client == "mcontrol rig-test pp-test-1"
         if "/api/locks/" in url:
             assert address == "10.76.8.205", "the venue's box, by its address"
             self.calls.append(("sets", url.split("/api/locks/")[1], body))

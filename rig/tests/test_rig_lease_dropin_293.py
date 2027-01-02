@@ -1,4 +1,4 @@
-"""dcontroller#293 -- rig/lib/rig-lease.sh is a drop-in for camera-box's own copy of the lease client.
+"""mcontrol#293 -- rig/lib/rig-lease.sh is a drop-in for camera-box's own copy of the lease client.
 
 camera-box's `scripts/lib/rig-lease.sh` is the client every camera-box script and the peers' CI source
 today; `rig/tests/camera_box_copy/rig-lease.sh` is it byte for byte (camera-box dev). On #293 camera-box
@@ -120,7 +120,7 @@ SCENARIOS = {
 
 def _same_on_both(tmp_path, script: str, lease_dir=None, prepare=None):
     out = {}
-    for name, lib in (("camera-box", CAMERA_BOX_LIB), ("dcontroller", LIB)):
+    for name, lib in (("camera-box", CAMERA_BOX_LIB), ("mcontrol", LIB)):
         base = tmp_path / name
         base.mkdir()
         d = lease_dir(base) if lease_dir else base / "lock"
@@ -129,7 +129,7 @@ def _same_on_both(tmp_path, script: str, lease_dir=None, prepare=None):
         r = _bash(lib, script, _env(d))
         out[name] = r.stdout.replace(str(base), "<base>")  # each lib runs in its own temp dir
         assert "command not found" not in r.stderr, (name, r.stderr)
-    assert out["dcontroller"] == out["camera-box"], out
+    assert out["mcontrol"] == out["camera-box"], out
     return out["camera-box"]
 
 

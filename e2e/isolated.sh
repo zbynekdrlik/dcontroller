@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a command (the E2E suite) in a network namespace of its own
-# (dcontroller #95). The suite's server, its test device and the specs'
+# (mcontrol #95). The suite's server, its test device and the specs'
 # packets (fake dstack peers, mDNS floods, 96 s Dante browsers) are all on
 # one host and multicast loops back, so they need no real network; on a
 # real one they reach every Dante device on it. Inside: `lo` and a dummy
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 if [ "${DC_E2E_NETNS:-}" != 1 ]; then
-    u=/usr/local/lib/airuleset/userns/dcontroller/unshare
+    u=/usr/local/lib/airuleset/userns/mcontrol/unshare
     [ -x "$u" ] || u=unshare
     exec "$u" --user --map-root-user --net --mount env DC_E2E_NETNS=1 "$0" "$@"
 fi

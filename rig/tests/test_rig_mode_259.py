@@ -1,4 +1,4 @@
-"""dcontroller#259 step 4 -- TEST or EVENT, read from the rig's test camera by camera-box's own rule (the bundle's
+"""mcontrol#259 step 4 -- TEST or EVENT, read from the rig's test camera by camera-box's own rule (the bundle's
 lib/rig-mode-state.sh, here its copy), and what the check and the rig test make of it. rig-mode-read.sh runs for real,
 behind a stand-in sshpass that runs the box-side text here against a stand-in systemctl."""
 from __future__ import annotations

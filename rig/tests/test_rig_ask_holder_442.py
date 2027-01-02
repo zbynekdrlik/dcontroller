@@ -1,4 +1,4 @@
-"""dcontroller#442 -- the program that holds a set a release test waits for is told of it, once per hold."""
+"""mcontrol#442 -- the program that holds a set a release test waits for is told of it, once per hold."""
 from __future__ import annotations
 
 import json
@@ -105,7 +105,7 @@ def test_a_project_is_asked_by_the_name_it_has_now():
 
 
 def test_the_command_reaches_the_holders_session(tmp_path, monkeypatch):
-    """`rig-test-ask` itself: a program's hold as the venue's dcontroller says it, to what peer_channel.py is given."""
+    """`rig-test-ask` itself: a program's hold as the venue's mcontrol says it, to what peer_channel.py is given."""
     sent = tmp_path / "sent.json"
     peer = tmp_path / "peer_channel.py"
     peer.write_text(f"import json, sys\njson.dump([sys.argv[1:], sys.stdin.read()], open({str(sent)!r}, 'w'))\n")
@@ -120,7 +120,7 @@ def test_the_command_reaches_the_holders_session(tmp_path, monkeypatch):
     monkeypatch.setattr(ask, "ask", lambda *a, **kw: real(*a, **kw, now=lambda: clock[0],
                                                           sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
     assert ask.cli(["--venue", "snv", "--caller", "restreamer@1.1.0", "--wait-min", "10", "--out", str(tmp_path / "out"),
-                    "--readiness-url", "https://dcontroller.example/api/readiness"]) == 2
+                    "--readiness-url", "https://mcontrol.example/api/readiness"]) == 2
     args, text = json.loads(sent.read_text())
-    assert args == ["send", "--project", "dcontroller", "--to", "fohmixer"]
+    assert args == ["send", "--project", "mcontrol", "--to", "fohmixer"]
     assert "restreamer@1.1.0" in text and "Master Ableton (`master-live`)" in text

@@ -1,6 +1,6 @@
 [Unit]
-Description=dcontroller rig event watch, every minute (dcontroller#386)
-Documentation=https://github.com/zbynekdrlik/dcontroller
+Description=mcontrol rig event watch, every minute (mcontrol#386)
+Documentation=https://github.com/zbynekdrlik/mcontrol
 
 [Timer]
 OnCalendar=*:*:15

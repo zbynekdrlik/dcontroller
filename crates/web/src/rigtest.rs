@@ -35,7 +35,7 @@ const START_HOVER: &str = "Starts the venue's rig test on the rig server: it tak
 const CHECK_HOVER: &str = "Reads the venue in about a minute and changes nothing: every machine of the event on, versions, camera inputs, the strih's inputs on their cameras, no test marker, intercoms and shading relays.";
 const MINUTES_HOVER: &str = "How long the links are graded under the event's load.";
 const LEASE_HOVER: &str = "Who holds the venue's machines on the rig server, and who comes next.";
-const NEXT_HOVER: &str = "Booked by dcontroller";
+const NEXT_HOVER: &str = "Booked by mcontrol";
 const RUNNING_HOVER: &str = "Read again every 10 s; its report comes below when it ends.";
 
 /// The page's state: the newest answer; the box's venue as its newest

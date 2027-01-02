@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dcontroller · signal map (concept v2)</title>
+<title>mcontrol · signal map (concept v2)</title>
 <style>
 :root {
   color-scheme: dark;
@@ -100,7 +100,7 @@ h3.sub { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; c
 <body>
 <div class="app">
 <nav>
-  <div class="brand">dcontroller</div>
+  <div class="brand">mcontrol</div>
   <a class="on" href="#">Map <small>new: Overview + Devices + Latency</small></a>
   <a href="#">Routing</a>
   <a href="#">Meters</a>
@@ -367,7 +367,7 @@ function deviceDetail(n) {
     <div class="cols">
       <div><h3 class="sub">Settings</h3><table class="grid kv"><tbody>
         <tr><th>Sample rate</th><td>96 kHz</td></tr><tr><th>Encoding</th><td>24 bit</td></tr><tr><th>Latency</th><td>${n.set.includes("latency") ? n.set.split("latency ")[1] : "–"}</td></tr><tr><th>Pull-up</th><td>none</td></tr>
-        <tr><th>Joined</th><td>on the network when dcontroller started (18. 11. 2026 23:39:54)</td></tr></tbody></table>
+        <tr><th>Joined</th><td>on the network when mcontrol started (18. 11. 2026 23:39:54)</td></tr></tbody></table>
         <h3 class="sub">Clock</h3><table class="grid kv"><tbody><tr><th>Role</th><td>${n.clock === "GM" ? "grandmaster (PTPv1)" : "follower"}</td></tr><tr><th>Grandmaster</th><td>ptp-clock</td></tr><tr><th>State</th><td>locked</td></tr></tbody></table></div>
       <div><h3 class="sub">Network</h3><table class="grid kv"><tbody><tr><th>Address</th><td class="mono">${n.addr} / 24</td></tr><tr><th>MAC</th><td class="mono">00:1d:c1:xx:xx:xx</td></tr><tr><th>Link</th><td>1 Gbit/s</td></tr></tbody></table>
         <h3 class="sub">Product</h3><table class="grid kv"><tbody><tr><th>Manufacturer / model</th><td>${n.model}</td></tr><tr><th>Software</th><td>1.4.2</td></tr><tr><th>Firmware</th><td>4.2.0.9</td></tr></tbody></table>

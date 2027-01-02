@@ -1,7 +1,7 @@
 name: release-test
 
 # The release test of the rig (#259, rig/README.md "The release test") for a release of another project:
-#   gh api repos/zbynekdrlik/dcontroller/actions/workflows/release-test.yml/dispatches -f ref=main \
+#   gh api repos/zbynekdrlik/mcontrol/actions/workflows/release-test.yml/dispatches -f ref=main \
 #     -F return_run_details=true -f "inputs[venue]=snv" -f "inputs[youtube]=true" -f "inputs[caller]=restreamer@1.4.2"
 # The answer's workflow_run_id is the run to wait for.
 # Green = the test passed. The report is the artifact `release-test` (report.json) of the run, whatever its verdict: a caller

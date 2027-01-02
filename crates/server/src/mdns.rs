@@ -1,4 +1,4 @@
-//! Who sends how much mDNS on the Dante leg (dstack #289, dcontroller #86).
+//! Who sends how much mDNS on the Dante leg (dstack #289, mcontrol #86).
 //! A flood of mDNS (one program at about 40 queries a second, dstack #285)
 //! costs every host on the Dante VLAN packets; this names the sender.
 //!
@@ -13,7 +13,7 @@
 //! goes over [`CAP_PER_S`] and when it is back under.
 //!
 //! The same meter names two more things mcontrol relays as alarms
-//! (dcontroller #93): the hosts that refresh Dante records on the 96 s
+//! (mcontrol #93): the hosts that refresh Dante records on the 96 s
 //! cycle (`Minute::browsers`, dstack #319), and the dstack peers below the
 //! network floor it heard within the hour (`Meter::below_floor`, dstack
 //! #321). Each logs a `status` change at its start and at its end, never

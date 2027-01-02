@@ -1,4 +1,4 @@
-"""dcontroller#259 -- a JSON answer of a venue's box, read by its name or dialled at its address: the runner
+"""mcontrol#259 -- a JSON answer of a venue's box, read by its name or dialled at its address: the runner
 (rig_test.py) and the alarm watch (watch/rig_alarm_watch.py) read the same boxes the same way. And a command to one that
 takes commands over HTTP (post_json)."""
 from __future__ import annotations

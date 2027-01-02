@@ -2,7 +2,7 @@ import { test, expect, type ConsoleMessage } from "@playwright/test";
 import { createSocket } from "node:dgram";
 import { routed, nav } from "../env";
 
-// dcontroller #86 (dstack #289): the server counts the mDNS senders on its
+// mcontrol #86 (dstack #289): the server counts the mDNS senders on its
 // Dante leg with dstack's meter, one closed minute at a time. This test
 // floods the group from the box's routed address (the Dante interface in
 // the E2E) at 200 datagrams a second, as the Companion module of dstack

@@ -97,7 +97,7 @@ def test_a_daytime_acquire_answers_403_with_the_window_and_records_the_ask(tmp_p
     lease = tmp_path / "rig-lease"
     reply = rlw.acquire(str(lease), _body(), 5400, now=_at(18, 30))
     assert reply.status == 403
-    assert reply.payload == {"acquired": False, "error": "booking_required", "ask": "dcontroller", "resources": None, "from": None,
+    assert reply.payload == {"acquired": False, "error": "booking_required", "ask": "mcontrol", "resources": None, "from": None,
                              "ceiling_s": 4500,
                              "window": WINDOW, "max_hold_s": 3600}
     assert not (lease / "holder.json").exists(), "nothing held"

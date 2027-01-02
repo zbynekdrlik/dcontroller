@@ -1,5 +1,5 @@
-"""dcontroller#347 -- the daily look whether PP runs older versions than SNV, as its unit runs it (a process of its own)
-against a stand-in of both venues' dcontrollers and airuleset's command (watch_stands.py). Nothing here reads a venue,
+"""mcontrol#347 -- the daily look whether PP runs older versions than SNV, as its unit runs it (a process of its own)
+against a stand-in of both venues' mcontrols and airuleset's command (watch_stands.py). Nothing here reads a venue,
 sends a message or writes the account's state (conftest.py)."""
 from __future__ import annotations
 

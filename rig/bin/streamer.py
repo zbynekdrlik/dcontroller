@@ -1,4 +1,4 @@
-"""dcontroller#434 -- streamer as the program that makes the broadcast on a stream PC in OBS's place: what the rig tools
+"""mcontrol#434 -- streamer as the program that makes the broadcast on a stream PC in OBS's place: what the rig tools
 ask of an OBS there, over streamer's HTTP API (its docs/API.md; the status is the rig's service contract v2).
 
 A stream PC is streamer's while streamer says `state: on` and no OBS runs there: beside one, streamer is only tried and
@@ -21,7 +21,7 @@ from vswitcher import SOUND, _kept
 
 APP = "streamer"
 PORT = 8785
-CLIENT = "dcontroller"  # `x-client`, what streamer's log keeps of a command
+CLIENT = "mcontrol"  # `x-client`, what streamer's log keeps of a command
 TEST = "test"
 PRO = "pro"             # for people only
 FIRST = "pre"           # a service begins with it

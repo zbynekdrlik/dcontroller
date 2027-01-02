@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""dcontroller#386 -- one look at every venue's plan of events, run every minute by rig-event-watch.timer on dev1: each
+"""mcontrol#386 -- one look at every venue's plan of events, run every minute by rig-event-watch.timer on dev1: each
 project of rig/facts/projects.toml is told once of a changed plan, of the stop that comes and of the event's end.
-Read-only for the venues: it only GETs `/api/events` of their dcontroller.
+Read-only for the venues: it only GETs `/api/events` of their mcontrol.
 
 What is told, when and in which words is decided in rig_event_watch_decision.py; the venues are read the way the alarm
 watch reads them, sending and the pace shared by all watches are rig_watch_common.py. One look sends one project one
@@ -10,7 +10,7 @@ after 10 minutes, one that may have taken it (a hung session) after an hour, one
 
 The state is written before the first send and after each one taken: a look killed in a send may tell that once more.
 
-A venue whose dcontroller has no plan yet (an older version answers 404) is a line in the journal. One that does not
+A venue whose mcontrol has no plan yet (an older version answers 404) is a line in the journal. One that does not
 answer, too: that a box is silent is the alarm watch's to say, and its stop is told by the plan last read.
 
 Exit 1, with one ERROR line per cause, when the projects or the venues cannot be read, the state cannot be written, or an

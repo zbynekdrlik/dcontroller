@@ -1,4 +1,4 @@
-//! E2E helper (dcontroller #108): a real dstack Dante device that holds
+//! E2E helper (mcontrol #108): a real dstack Dante device that holds
 //! bridge figures, as a dasio bridge instance does, so the E2E reads them
 //! over the network the way mcontrol reads a dasio bridge. The figures
 //! are fixed except the to-ASIO underruns, which tick every 10 s (as
@@ -40,7 +40,7 @@ fn main() -> anyhow::Result<()> {
         late_bins: [40, 12, 5, 2, 1, 0, 0, 1],
     });
     let slot = media.bridge_figures().clone();
-    // Its card-to-card time each way and its driver (dcontroller #117).
+    // Its card-to-card time each way and its driver (mcontrol #117).
     slot.set_path(7300, 7500);
     slot.set_driver("SoundGrid");
     let stop = Arc::new(AtomicBool::new(false));

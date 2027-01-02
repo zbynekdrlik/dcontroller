@@ -22,7 +22,7 @@ pub(crate) enum Settings {
 }
 
 /// Who asks, in a service's log (`x-client`).
-const CLIENT: &str = "dcontroller";
+const CLIENT: &str = "mcontrol";
 /// Who asks in [`Services::save_live`].
 const LIVE_CLIENT: &str = "dcontroller-page";
 

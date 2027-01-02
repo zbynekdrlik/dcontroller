@@ -1,6 +1,6 @@
 [Unit]
 Description=mcontrol web Dante controller
-Documentation=https://github.com/zbynekdrlik/dcontroller
+Documentation=https://github.com/zbynekdrlik/mcontrol
 Wants=network-online.target
 After=network-online.target
 # Keep retrying a crash loop instead of parking in "failed" (trade-off: a

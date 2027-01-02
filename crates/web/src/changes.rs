@@ -1,4 +1,4 @@
-//! The Changes page's rows (dcontroller #123): the log holds one entry per
+//! The Changes page's rows (mcontrol #123): the log holds one entry per
 //! RX channel per status flip, so a connection that dropped and came back
 //! is four entries for a stereo pair. Here they fold into one outage per
 //! connection (source device into receiver), from its stop to its return;

@@ -486,7 +486,7 @@ fn an_entry_of_the_event_off_or_not_working_is_one_with_who_can_act() {
             (
                 "event:mixer",
                 "mixer off: not on the Dante network",
-                "dcontroller"
+                "mcontrol"
             ),
             (
                 "event:restreamer",
@@ -998,7 +998,7 @@ fn most_of_what_answered_going_silent_at_once_is_one_network_alarm() {
         [(
             "network",
             "mcontrol hears nothing from 11 of 11",
-            "dcontroller"
+            "mcontrol"
         )]
     );
     for key in [
@@ -1275,7 +1275,7 @@ fn a_line_with_no_stored_read_cannot_be_told_and_the_store_that_failed_is_said()
         [(
             "reader:history",
             "history DB: video reads not stored",
-            "dcontroller"
+            "mcontrol"
         )]
     );
     // An old row is no read of now either.
@@ -1288,11 +1288,7 @@ fn a_line_with_no_stored_read_cannot_be_told_and_the_store_that_failed_is_said()
     r.history = Some("disk I/O error".into());
     assert_eq!(
         wrongs(&look(&r)),
-        [(
-            "reader:history",
-            "history DB: disk I/O error",
-            "dcontroller"
-        )]
+        [("reader:history", "history DB: disk I/O error", "mcontrol")]
     );
 }
 
@@ -1458,7 +1454,7 @@ fn most_of_the_dante_devices_vanishing_together_is_one_alarm() {
     let l = look(&r);
     assert_eq!(
         wrongs(&l),
-        [("dante", "Dante network: 5 of 6 devices gone", "dcontroller")]
+        [("dante", "Dante network: 5 of 6 devices gone", "mcontrol")]
     );
     for key in ["event:mixer", "event:strih PC", "event:stream PC"] {
         assert_eq!(part(&l, key), Some("dante"), "{key}");
@@ -1876,11 +1872,11 @@ fn a_reader_that_stands_still_is_the_alarm_and_its_last_good_values_say_nothing(
     assert_eq!(
         wrongs(&l),
         [
-            ("reader:clocks", "device clocks: not read", "dcontroller"),
-            ("reader:dante", "Dante network: not read", "dcontroller"),
-            ("reader:dsync", "dsync services: not read", "dcontroller"),
-            ("reader:services", "rig services: not read", "dcontroller"),
-            ("reader:video", "video network: not read", "dcontroller"),
+            ("reader:clocks", "device clocks: not read", "mcontrol"),
+            ("reader:dante", "Dante network: not read", "mcontrol"),
+            ("reader:dsync", "dsync services: not read", "mcontrol"),
+            ("reader:services", "rig services: not read", "mcontrol"),
+            ("reader:video", "video network: not read", "mcontrol"),
         ]
     );
     // Nothing else is judged but the devices the list still has (and the
@@ -1918,7 +1914,7 @@ fn discovery_that_does_not_run_is_the_alarm_of_all_its_devices() {
         [(
             "reader:dante",
             "Dante discovery does not run: eth1 has no IPv4 address",
-            "dcontroller"
+            "mcontrol"
         )]
     );
     assert_eq!(part(&l, "event:mixer"), Some("reader:dante"));
@@ -2050,7 +2046,7 @@ fn an_app_s_project_is_its_own_name_but_for_the_ones_called_otherwise() {
         (Some("intercom-cambox"), "intercom"),
         (Some("vcapture"), "vstack"),
         (Some("OBS"), "obs"),
-        (None, "dcontroller"),
+        (None, "mcontrol"),
     ] {
         assert_eq!(project(app), of, "{app:?}");
     }
@@ -2098,7 +2094,7 @@ fn a_slow_link_is_an_alarm_and_one_seen_on_no_port_is_its_machines() {
         [(
             key,
             "cam3 link not working: 10 Mbit/s on foh2 ether1, wanted 1000",
-            "dcontroller"
+            "mcontrol"
         )]
     );
     // Switched off, or behind a switch nobody reads: its open alarm ends.
@@ -2121,7 +2117,7 @@ fn a_slow_link_is_an_alarm_and_one_seen_on_no_port_is_its_machines() {
     r.links.switches[0].stuck = true;
     assert_eq!(
         wrongs(&judge(&set, &r, &open)),
-        [("reader:switches", "switch ports: not read", "dcontroller")]
+        [("reader:switches", "switch ports: not read", "mcontrol")]
     );
     // A camera left out of the Map is not today's.
     r.links = at(10);

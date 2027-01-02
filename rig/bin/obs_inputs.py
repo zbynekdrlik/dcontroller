@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 4 -- what the rig check reads from the strih's and the stream PC's OBS, over their websockets:
+"""mcontrol#259 step 4 -- what the rig check reads from the strih's and the stream PC's OBS, over their websockets:
 which outputs are on, which inputs burn the test's marker into the picture, which camera each JPEG XS input is set to,
 and which NDI camera inputs a scene shows. Only reads (GetStreamStatus, GetRecordStatus, GetInputList, GetInputSettings,
 GetInputDefaultSettings, GetSceneList, GetSceneItemList, GetGroupSceneItemList).
@@ -18,8 +18,8 @@ Prints one JSON object on stdout (`parse()` reads it back), each box with its ow
     {"strih" | "stream": {"streaming": bool, "recording": bool, "burning": [input, ...],
                           "jxs": {input: {"port": n | null, "camera": n | null, "sender": "" | address | null}},
                           "ndi_cameras": [{"input", "sender", "scenes": [scene, ...]}, ...]} | {"error": "<why>"}}
-`--side` reads one box alone: the strih's OBS does not run while vswitcher cuts there (dcontroller#329). A stream PC that
-streamer has (dcontroller#434) answers for its outputs, with `"app": "streamer"`.
+`--side` reads one box alone: the strih's OBS does not run while vswitcher cuts there (mcontrol#329). A stream PC that
+streamer has (mcontrol#434) answers for its outputs, with `"app": "streamer"`.
 Exit: 0 printed; 2 the venue's facts did not read (stderr), or usage.
 """
 from __future__ import annotations

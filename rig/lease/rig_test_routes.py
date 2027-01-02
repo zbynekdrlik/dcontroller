@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 3 -- the rig test's routes on the rig server (rig-lease-server.py, :8890). dcontroller's
+"""mcontrol#259 step 3 -- the rig test's routes on the rig server (rig-lease-server.py, :8890). mcontrol's
 page starts a venue's rig test and reads its reports through these (design: #259 comment "Design: the on-demand
 rig test"):
 
@@ -108,7 +108,7 @@ def runner_command(run_id: str, venue: str, kind: str, minutes: int, out: str, e
     grace = RELEASE_STOP_GRACE_S if kind == "release" else STOP_GRACE_S
     cmd = ["systemd-run", "--user", "--unit", unit_name(run_id), "--collect", "--quiet",
            "--property=KillMode=mixed", f"--property=TimeoutStopSec={grace}", f"--property=RuntimeMaxSec={lasts}",
-           f"--description=dcontroller rig {kind} {run_id} ({venue}{f', {minutes} min' if kind == 'test' else ''}, #259)"]
+           f"--description=mcontrol rig {kind} {run_id} ({venue}{f', {minutes} min' if kind == 'test' else ''}, #259)"]
     cmd += [f"--setenv={k}={v}" for k, v in sorted(env.items()) if v]
     return cmd + ["--", sys.executable, str(RELEASE / "bin" / "rig-test"), "--venue", venue,
                   *(["--minutes", str(minutes)] if kind == "test" else ["--kind", kind]),
@@ -216,12 +216,12 @@ class Routes:
         else has their lease -> what to say, "" when it left none."""
         if not (folder / live_lock.KEPT).exists() or store.lock_held(str(folder)):
             return ""
-        said = live_lock.give_left(folder / live_lock.KEPT, f"dcontroller rig server for {folder.name}")
+        said = live_lock.give_left(folder / live_lock.KEPT, f"mcontrol rig server for {folder.name}")
         print(f"rig-test routes: {folder.name}: {said}", file=sys.stderr)
         return said
 
     def _sets_left(self) -> None:
-        """What a gone runner still holds is tried again every SETS_EVERY_S: dcontroller, or this machine's network, was away."""
+        """What a gone runner still holds is tried again every SETS_EVERY_S: mcontrol, or this machine's network, was away."""
         now = self.now()
         if self.sets_at is None or (now - self.sets_at).total_seconds() >= SETS_EVERY_S:
             self.sets_at = now

@@ -144,7 +144,7 @@ async fn the_open_alarms_and_those_of_the_last_days_newest_first() {
         v["open"][0]["words"],
         "stage display off: Dante discovery does not run: no Dante interface"
     );
-    assert_eq!(v["open"][0]["project"], "dcontroller");
+    assert_eq!(v["open"][0]["project"], "mcontrol");
     assert_eq!(v["open"][0]["start"], now);
     assert!(v["open"][0]["end"].is_null());
     assert_eq!(v["open"][0]["read"]["target"], "stage-tv");

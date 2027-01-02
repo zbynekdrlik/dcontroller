@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""issue 1580 (owner 7.12.2026), dcontroller#445 (owner 30.12.2026) -- who may hold the rig, from when and for how long:
+"""issue 1580 (owner 7.12.2026), mcontrol#445 (owner 30.12.2026) -- who may hold the rig, from when and for how long:
 ceilings, bookings, asks.
 
 No project holds the rig without consent, a known duration and a reason (7.12.2026: restreamer held it 65 min, and nobody
-could tell why or until when). The consent is dcontroller's alone (30.12.2026): it allots the rig, and mediabox, which did
+could tell why or until when). The consent is mcontrol's alone (30.12.2026): it allots the rig, and mediabox, which did
 until then, asks like every project.
 
   - CEILINGS_S is the STANDING consent per repo: a hold up to it needs nothing more. restreamer 4500 s (75 min: its
@@ -22,7 +22,7 @@ until then, asks like every project.
     overlaps another repo's (one in use counts for as long as its run holds the lease). It locks nobody out: one who is late
     or does not come leaves the rig to the others. It stays usable until `expires_at`, because the one before may run late.
     One without `from` or `resources` (mediabox's, until 30.12.2026) is no consent.
-  - A refused acquire or extend is recorded as an ASK (repo, run, wanted hold, reason) and told to dcontroller's session
+  - A refused acquire or extend is recorded as an ASK (repo, run, wanted hold, reason) and told to mcontrol's session
     (watch/rig_lease_watch.py).
 
 The file `<lease dir>-bookings.json` (beside the lease dir, never inside it) holds
@@ -52,7 +52,7 @@ import rig_lease_resources as rlr
 import rig_lease_sidecar as rsc
 import rig_lease_state as rls
 
-ALLOTS = "dcontroller"   # who is asked for a booking, by its name on the peer channel
+ALLOTS = "mcontrol"   # who is asked for a booking, by its name on the peer channel
 LIVE_ROOT = "/opt/rig-live"
 CEILINGS_S = {"zbynekdrlik/restreamer": 4500, "zbynekdrlik/songplayer": 1800}
 DEFAULT_CEILING_S = 900

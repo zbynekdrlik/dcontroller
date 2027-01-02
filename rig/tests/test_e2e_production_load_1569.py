@@ -154,7 +154,7 @@ def test_stefan_rewrites_the_current_kelvin_and_skips_a_camera_on_program(panel)
 
 
 def test_a_camera_without_a_step_is_named_with_its_reason(panel):
-    """19.12.2026, the first run from dcontroller: steps=0 skipped=169 and not a word why."""
+    """19.12.2026, the first run from mcontrol: steps=0 skipped=169 and not a word why."""
     r = subprocess.run(["bash", str(SHADING), "11", panel, "cam3", "cam4", "cam5", "cam9"], capture_output=True,
                        text=True, timeout=30)
     assert r.returncode == 0 and _Panel.puts == []
@@ -391,7 +391,7 @@ def test_a_missing_phone_program_fails_before_touching_a_box(tmp_path):
 
 
 def test_only_the_cameras_the_caller_names_are_left_out_of_the_load(tmp_path):
-    """dcontroller#259: in dcontroller's rig test cam2 films no QR, its cameraman watches like the others."""
+    """mcontrol#259: in mcontrol's rig test cam2 films no QR, its cameraman watches like the others."""
     env, probe_dir, _, _, out = _rig(tmp_path)
     env.update(CAMERA_ACTIVE_SET="cam2 cam3 cam5", PREFLIGHT_EXCLUDED_CAMS="cam3", E2E_LOAD_DISPLAY_CAMS="none",
                E2E_LOAD_PHONES="2")

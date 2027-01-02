@@ -131,7 +131,7 @@ STUBBORN = "trap '' TERM; echo \"phones: viewer 1 connections=1 bytes=1\"; while
 
 
 def test_the_stop_kills_a_loop_that_outlives_its_term(tmp_path):
-    """dcontroller#259 (18.12.2026): under heavy parallel load a phone loop now and then outlived the stop's
+    """mcontrol#259 (18.12.2026): under heavy parallel load a phone loop now and then outlived the stop's
     TERM. The stop waits up to 10 s for each load's group to end, then kills what is left, so no load ever
     outlives the stop (the rig test's clean-up)."""
     env, probe_dir, cam, st, out = base._rig(tmp_path)

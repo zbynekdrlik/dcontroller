@@ -1,4 +1,4 @@
-"""dcontroller#400 -- a holder of the rig lease forbids background copies: `no_copies` is asked for in the acquire, stays
+"""mcontrol#400 -- a holder of the rig lease forbids background copies: `no_copies` is asked for in the acquire, stays
 with that holder and is served on its boxes alone, where the remoteos gateway reads it (zbynekdrlik/remoteos-mcp#212).
 The real server and the real shell library, on a lease dir of the test's own."""
 from __future__ import annotations

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 step 3 -- the scene on the stream PC's OBS around the rig test's grade: the test scene on program
+"""mcontrol#259 step 3 -- the scene on the stream PC's OBS around the rig test's grade: the test scene on program
 before the test's stream starts, the scene found there back after it (rig_test.py runs both).
 
     obs_scene.py take    --venue pp --state FILE [--of obs | streamer]
@@ -23,7 +23,7 @@ meanwhile), or with a never-selected scene in the preview (somebody prepares the
 says so. Nothing is touched either, and the exit is 1, with an output on, or when OBS never confirmed take's cut and
 still shows the old scene (the cut may land later). Else the program and, in Studio Mode, the preview found go back.
 
-A stream PC that streamer has (dcontroller#434) shows pictures in place of scenes: `test` is the test's, `pro` the one no
+A stream PC that streamer has (mcontrol#434) shows pictures in place of scenes: `test` is the test's, `pro` the one no
 tool may touch. After a service `post` is on the air and `pro` in the preview: streamer lets a tool take `pro` out of
 there and never put it back, so the test runs then and leaves `pre`, the next service's first, in the preview. `pro` in
 the preview with `pre` on the air refuses: somebody prepares the service. `--of` names the program the run began with.

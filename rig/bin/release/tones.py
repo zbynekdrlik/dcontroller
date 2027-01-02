@@ -1,4 +1,4 @@
-"""dcontroller#259 -- the two quiet, very high tones that the test camera's painter plays under its marker while the
+"""mcontrol#259 -- the two quiet, very high tones that the test camera's painter plays under its marker while the
 test records (vstack's pilot_tones.rs; the owner allowed them only for that, 23.12.2026), and what they say of the sound
 in the stream PC's recording: a sample lost on any machine of the way breaks them (program_audio_tones.py), also where
 no counter saw it. They end by themselves after the seconds asked for."""

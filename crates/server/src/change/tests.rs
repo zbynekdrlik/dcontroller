@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn status_flips_do_not_push_the_changes_people_made_out_of_the_list() {
     // A night of a flapping connection: far more status entries than
-    // the list holds (dcontroller #123, seen live: 198 of 200).
+    // the list holds (mcontrol #123, seen live: 198 of 200).
     let dir = tempfile::tempdir().unwrap();
     let changes = Changes::new(dir.path().join("changes.jsonl"));
     let made = api::ChangeEntry {

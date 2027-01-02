@@ -1,13 +1,13 @@
-# The projects whose sessions install on the rig, change its network or run its tests (dcontroller#386): each is told of
+# The projects whose sessions install on the rig, change its network or run its tests (mcontrol#386): each is told of
 # the venues' events by rig/watch/rig_event_watch.py. The names are airuleset's of the peer channel. A project that
 # starts to work on the rig goes in here.
 rig = [
     "dasio",
-    "dcontroller",
     "dstack",
     "fohmixer",
     "iemmixer",
     "intercom",
+    "mcontrol",
     "mediabox",
     "mikrotik-nlm",
     "obs",
@@ -23,8 +23,8 @@ rig = [
     "wall-songs",
 ]
 
-# Whose each app of the venues' dcontrollers (`GET /api/services`, `app`) is: who is told that a venue runs an older
-# version of it than the venue it follows (rig/watch/rig_venues_watch.py, dcontroller#347).
+# Whose each app of the venues' mcontrols (`GET /api/services`, `app`) is: who is told that a venue runs an older
+# version of it than the venue it follows (rig/watch/rig_venues_watch.py, mcontrol#347).
 # `dmdns` (a PC's one mDNS process) is not here on purpose: no one project installs it. mediabox does on the OBS boxes, by
 # its own pin, dasio's installer on its PCs, elsewhere it was put on by hand, so each PC has its own version at SNV too. A
 # difference is a line of the look's journal and nobody is told.

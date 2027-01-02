@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 -- what rig_lease_watch.py reports of one GET /rig-lease.json answer, to whom, and when. Pure: the
+"""mcontrol#259 -- what rig_lease_watch.py reports of one GET /rig-lease.json answer, to whom, and when. Pure: the
 answer, the state and the time go in; the new reports, the journal's lines and the owner's line come out.
 
   - A hold past its declared time. `holders` lists every holder of the lease, the whole rig's (`resources` null)
@@ -11,7 +11,7 @@ answer, the state and the time go in; the new reports, the journal's lines and t
   - A hold that goes on longer than given (#447): its run has had the lease for longer than its project may without asking,
     and than any booking of it for these parts. What counts is the time held, never the end it names: that one moves with
     every beat, or says whatever its writer likes. The HTTP routes end a hold at what was given; the shared client (lib/rig-lease.sh), which mediabox's scripts use, asks nobody. A hold that is also
-    late (the first kind) is told only 15 minutes after that. dcontroller's own holds, its tests, are not judged.
+    late (the first kind) is told only 15 minutes after that. mcontrol's own holds, its tests, are not judged.
   - A new ask: a refused acquire or extend (rig_lease_booking.record_ask). A run that keeps asking moves its
     ask's `at`, so an ask is its repo, run, kind and length.
 
@@ -19,8 +19,8 @@ A hold is its repo, run and `acquired_at` (an extend keeps that), so once a sess
 reported again, also when it was extended and is past its time again; one longer than given is, when it was given more and
 goes past that too. What is no longer listed is forgotten.
 
-Who is told (airuleset#1498): of a late hold its own project, then dcontroller, the lease's manager, then the owner; of an
-ask and of a hold longer than given dcontroller alone, which allots the rig (owner 30.12.2026, #445), never the owner.
+Who is told (airuleset#1498): of a late hold its own project, then mcontrol, the lease's manager, then the owner; of an
+ask and of a hold longer than given mcontrol alone, which allots the rig (owner 30.12.2026, #445), never the owner.
 """
 from __future__ import annotations
 

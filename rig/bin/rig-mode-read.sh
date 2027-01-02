@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# rig/bin/rig-mode-read.sh -- dcontroller#259 step 4: does the rig stand in TEST or in EVENT?
+# rig/bin/rig-mode-read.sh -- mcontrol#259 step 4: does the rig stand in TEST or in EVENT?
 #
 #   rig-mode-read.sh HOST
 #

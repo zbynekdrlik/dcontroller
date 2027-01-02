@@ -1,4 +1,4 @@
-"""dcontroller#436 -- the release test where streamer has the stream PC: the six commands of rig/bin/release/stream_obs.py in
+"""mcontrol#436 -- the release test where streamer has the stream PC: the six commands of rig/bin/release/stream_obs.py in
 its words (stream_streamer.py), run for real against its stand-in (streamer_stand.py), and whole runs with it."""
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def test_the_recording_is_the_file_that_was_closed_last(streamer, do):  # noqa: 
     rc, said = do("record")
     assert rc == 0 and said["said"] == "streamer records" and before < said["at"] < time.time()
     assert do("stop", "--ran", "1") == (0, {"said": "the recording is stopped", "path": FILE, "at": None})
-    assert stand.asked == [("recording", {"on": True}), ("recording", {"on": False})] and stand.clients == {"dcontroller"}
+    assert stand.asked == [("recording", {"on": True}), ("recording", {"on": False})] and stand.clients == {"mcontrol"}
 
 
 def test_the_recording_began_when_it_first_wrote_not_when_it_was_asked_for(program, tmp_path, monkeypatch):
@@ -234,8 +234,8 @@ def test_only_what_this_test_began_is_ended(streamer, do, begin, end, output):  
     assert do(end, "--ran", "1")[1] == {"said": f"streamer did not {does[:-1]} any more", "path": None, "at": None}
     stand.switch(output, True, "page")
     assert do(end, "--ran", "1") == (1, {"said": f"streamer {does} for page, not for this test: left on", "path": None, "at": None})
-    stand.switch(output, True, "dcontroller")  # another run of ours
-    assert do(end, "--ran", "1") == (1, {"said": f"streamer {does} for dcontroller, but it was begun anew since this test asked for "
+    stand.switch(output, True, "mcontrol")  # another run of ours
+    assert do(end, "--ran", "1") == (1, {"said": f"streamer {does} for mcontrol, but it was begun anew since this test asked for "
                                                  "it: left on, check who started it", "path": None, "at": None})
     assert stand.state[output]["on"] is True and [a for a in stand.asked if a[1] == {"on": False}] == []
 
@@ -268,7 +268,7 @@ def test_the_time_an_end_waits_does_not_make_it_somebody_elses(program, tmp_path
     monkeypatch.setattr(stream_streamer, "AGAIN_S", 0.01)
     monkeypatch.setattr(outcome, "OURS_S", 0.2)
     (tmp_path / "state").touch()
-    stand.switch(output, True, "dcontroller")
+    stand.switch(output, True, "mcontrol")
     reads, state = [], there.state
 
     def away():
@@ -457,5 +457,5 @@ def test_the_stand_in_answers_as_streamers_simulator(streamer):  # noqa: F811
     time.sleep(0.01)
     assert there.state()["atMs"] == began, "when the state began, not when it was read"
     there.command("recording", on=False)
-    assert there.state()["recording"] == {"on": False, "by": "dcontroller", "state": "off", "fitsHours": 40, "finished": FILE}
+    assert there.state()["recording"] == {"on": False, "by": "mcontrol", "state": "off", "fitsHours": 40, "finished": FILE}
     assert isinstance(stand, Stand)

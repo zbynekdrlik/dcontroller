@@ -1,6 +1,6 @@
 # May this computer change now: the contract for updaters (#478)
 
-The computers of both halls bring themselves to the pinned versions (owner, 1.1.2027, zbynekdrlik/mediabox#1791). Before one restarts a program it asks its hall's dcontroller, which knows the plan of events and the rig's lease, and holds itself for the few minutes, so that no test starts meanwhile.
+The computers of both halls bring themselves to the pinned versions (owner, 1.1.2027, zbynekdrlik/mediabox#1791). Before one restarts a program it asks its hall's mcontrol, which knows the plan of events and the rig's lease, and holds itself for the few minutes, so that no test starts meanwhile.
 
 Address: `https://dcontroller.newlevel.media` in each hall, by that name, no login on the hall's network. The names a hall knows are in its box's config (`[rig_test.computers]`).
 

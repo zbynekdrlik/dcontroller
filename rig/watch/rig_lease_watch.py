@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""dcontroller#259 -- one check of the rig lease, run every minute by rig-lease-watch.timer on dev1: a hold past its
+"""mcontrol#259 -- one check of the rig lease, run every minute by rig-lease-watch.timer on dev1: a hold past its
 declared time and a new ask each go to one session that can act. Read-only for the lease: it only GETs the lease
 server.
 
 What is reported, to whom and when is decided in rig_lease_watch_decision.py; airuleset chose the way
-(airuleset#1498). A report is sent with `peer_channel.py send --project dcontroller --to <project>`, the text on
+(airuleset#1498). A report is sent with `peer_channel.py send --project mcontrol --to <project>`, the text on
 stdin: exit 0 means a live session took it, anything else and the next receiver is asked. Once taken it is never sent
 again. Until then every check tries it again, at most common.TRIES times in 10 minutes per receiver, all reports and
 all watches of the rig together (rig_watch_common.py, the one pace); a receiver that did not take one is not asked

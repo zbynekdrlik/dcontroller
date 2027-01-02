@@ -180,7 +180,7 @@ def test_a_reclaim_writes_the_declared_atoms(tmp_path):
 
 
 def test_a_refused_scoped_acquire_keeps_the_one_held_by_line(tmp_path):
-    # dcontroller#259: a DISJOINT declaration (songs-snv against snv-video) is no longer refused --
+    # mcontrol#259: a DISJOINT declaration (songs-snv against snv-video) is no longer refused --
     # both holders hold the lease (test_rig_lease_holders_259.py). An overlapping one keeps this line.
     lease = tmp_path / "rig-lease"
     _acquire(lease, "snv-video", run_id="111", repo="zbynekdrlik/restreamer")

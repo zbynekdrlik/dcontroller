@@ -1,4 +1,4 @@
-"""dcontroller#259 -- the declared resources are HELD, not only shown: two holders on disjoint resources
+"""mcontrol#259 -- the declared resources are HELD, not only shown: two holders on disjoint resources
 both get the lease.
 
 18.12.2026: songplayer's deploy to resolume-snv waited at queue position 1 behind restreamer's E2E on

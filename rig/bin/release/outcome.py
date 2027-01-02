@@ -1,4 +1,4 @@
-"""dcontroller#436 -- how a command to the stream PC's program ends, the same for its OBS (stream_obs.py) and for streamer
+"""mcontrol#436 -- how a command to the stream PC's program ends, the same for its OBS (stream_obs.py) and for streamer
 (stream_streamer.py), and whose a recording or a broadcast is that runs there."""
 from __future__ import annotations
 

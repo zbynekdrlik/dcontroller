@@ -1,9 +1,9 @@
-"""dcontroller#293 -- the per-release sha256 manifest beside each installed release.
+"""mcontrol#293 -- the per-release sha256 manifest beside each installed release.
 
 The trust boundary of /opt/rig-live (ROZHODNUTÉ 19.12.2026, airuleset comment 7861304389, camera-box
 comment 7861304202): each caller pins a tag and the sha256 of every file it sources or runs in its own
 repo, copies /opt/rig-live/<tag>/ into a dir it owns, verifies there and runs only that copy.
-dcontroller keeps tags immutable and publishes, beside each release, the manifest the callers copy
+mcontrol keeps tags immutable and publishes, beside each release, the manifest the callers copy
 their pins from: /opt/rig-live/<tag>.sha256, `sha256sum` lines with paths below the release root.
 
 The real install.sh runs against a temp git repo and a temp release root (the Box of

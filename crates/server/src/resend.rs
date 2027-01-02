@@ -1,4 +1,4 @@
-//! The resend links (dcontroller #219, dstack #524): a dstack receiver
+//! The resend links (mcontrol #219, dstack #524): a dstack receiver
 //! asks its source device again for the packets the network lost, per
 //! link (receiver ← source device), from dstack v0.6.267.
 //!

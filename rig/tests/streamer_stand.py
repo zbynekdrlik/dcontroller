@@ -1,4 +1,4 @@
-"""dcontroller#434 -- a stand-in for streamer on the stream PC: its API's state, commands and what it refuses a tool, as
+"""mcontrol#434 -- a stand-in for streamer on the stream PC: its API's state, commands and what it refuses a tool, as
 its simulator 0.11.0 answers (zbynekdrlik/streamer, docs/API.md), on a loopback port of its own. `during` is called before
 every command and may change the state: somebody else's hands. BESIDE is the OBS installed there."""
 from __future__ import annotations
@@ -10,7 +10,7 @@ import threading
 import time
 
 ON = {"broadcast": {"on": True, "state": "live"}, "recording": {"on": True, "state": "writing"}}
-OURS = {k: dict(v, by="dcontroller") for k, v in ON.items()}  # as a grade of ours leaves them
+OURS = {k: dict(v, by="mcontrol") for k, v in ON.items()}  # as a grade of ours leaves them
 OFF = {"on": False, "state": "off"}
 TO = "127.0.0.1:1234"  # restreamer beside it
 FILE = "/recordings/2026-12-30 01-21-40.mkv"
@@ -91,7 +91,7 @@ class Stand:
         """A person's cut: what a tool began ends when TEST leaves the air (zbynekdrlik/streamer#21)."""
         self.state.update(program=program, preview=preview)
         for name in ("broadcast", "recording"):
-            if program != "test" and self.state[name]["on"] and self.state[name].get("by") == "dcontroller":
+            if program != "test" and self.state[name]["on"] and self.state[name].get("by") == "mcontrol":
                 self.switch(name, False, None)
 
     def switch(self, name: str, on: bool, by: str | None) -> None:

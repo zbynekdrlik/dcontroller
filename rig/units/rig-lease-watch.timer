@@ -1,6 +1,6 @@
 [Unit]
-Description=dcontroller rig lease watch, every minute (dcontroller#259)
-Documentation=https://github.com/zbynekdrlik/dcontroller
+Description=mcontrol rig lease watch, every minute (mcontrol#259)
+Documentation=https://github.com/zbynekdrlik/mcontrol
 
 [Timer]
 OnCalendar=minutely

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#259 -- several holders in the one rig lockdir: the declared resources are HELD, not only shown.
+"""mcontrol#259 -- several holders in the one rig lockdir: the declared resources are HELD, not only shown.
 
 WHY: rig/lib/rig-lease.sh took the lease with ONE atomic `mkdir` of the one lockdir. issue 1450 wrote the
 holder's declared atoms into holder.json only for the view, so any holder excluded every other one: on
@@ -57,10 +57,10 @@ CLI (rig/lib/rig-lease.sh):
       rc 0 done; rc 4 a filesystem error; rc 5 the lockdir has no `holders/` (the caller runs the
       single-holder release).
   rig_lease_holders.py holder <lockdir> <atoms csv> [<own_run_id>]
-      read-only (dcontroller#293, rig_lease_atom_holder): the summary line of the earliest LIVE holder other
+      read-only (mcontrol#293, rig_lease_atom_holder): the summary line of the earliest LIVE holder other
       than OWN_RUN_ID whose atoms overlap the given ones (rc 0), nothing (rc 3, never 1: an uncaught crash
       of Python exits 1). See holder_of.
-  Every rc 4 also prints `RIG_LEASE_IO_ERROR=<what>` on stdout (dcontroller#293): a caller that reads only
+  Every rc 4 also prints `RIG_LEASE_IO_ERROR=<what>` on stdout (mcontrol#293): a caller that reads only
   stdout never takes it for a held rig.
 """
 from __future__ import annotations
@@ -201,7 +201,7 @@ def default_stale_secs() -> int:
 
 def _age_at(dfd: int, name: str, now: float, strict: bool = True) -> int:
     """The age of NAME's mtime; a missing file is the sentinel (never fresh). Any other error raises
-    (dcontroller#293: a beat that cannot be read is never a dead holder) unless STRICT is False (top_fresh,
+    (mcontrol#293: a beat that cannot be read is never a dead holder) unless STRICT is False (top_fresh,
     where an unreadable top beat only means "not known fresh")."""
     try:
         return int(now - os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime)
@@ -580,7 +580,7 @@ def _same_run(repo: str, run_id: str) -> Callable[[tuple], bool]:
 
 def judge(dfd: int, top_exists: bool, top, members: Optional[list], atoms: Optional[list],
           mine: Callable[[tuple], bool], default_stale: int, now: float, status) -> Verdict:
-    """THE decision of a join, and of holder_of (which asks what a join would answer; dcontroller#293):
+    """THE decision of a join, and of holder_of (which asks what a join would answer; mcontrol#293):
     MEMBERS None = the single-holder format. A top of that format, or one naming no holder (camera-box's copy
     over the dir), holds the whole lockdir unless it is MINE (an earlier attempt) or dead (old_top_dead);
     then each holder: MINE and dead ones give way (member_dead), a live one whose atoms overlap ATOMS is in
@@ -758,7 +758,7 @@ def release(lease_dir: str, run_id: str, lease_id: str = "", default_stale: Opti
         return _teardown(lease_dir), RC_OK
 
 
-# --- the read for camera-box's checks (dcontroller#293) -------------------------------------------
+# --- the read for camera-box's checks (mcontrol#293) -------------------------------------------
 
 
 def holder_of(lease_dir: str, atoms: list, own_run_id: str = "", default_stale: Optional[int] = None,

@@ -1,4 +1,4 @@
-"""dcontroller#259 -- one command on a machine of the venue over ssh, and one paced copy from it.
+"""mcontrol#259 -- one command on a machine of the venue over ssh, and one paced copy from it.
 
 The login reaches sshpass as SSHPASS from `airuleset.py secret exec` (LOGIN is the start of that command, rig_test's
 `_login`), so it is in no argument, no line of the report and not in the runner's own environment."""

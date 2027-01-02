@@ -1,4 +1,4 @@
-//! The bridge reader (dcontroller #108): a dasio bridge device's own figures
+//! The bridge reader (mcontrol #108): a dasio bridge device's own figures
 //! (its ASIO targets, converter delays, underruns and their causes, driver
 //! callback lateness), asked once a second with dstack's info request
 //! (dstack #391, `dstack::info::client::bridge_figures`) and stored every

@@ -19,7 +19,7 @@
 #   /var/lib/rig-lease/lock/holder.json {"repo","run_id","run_url","job","acquired_at","expected_release_at"}
 #   /var/lib/rig-lease/lock/heartbeat   mtime bumped by the holder while it works
 #
-# SEVERAL HOLDERS (dcontroller#259, design comment 7841285965): a SCOPED holder (RIG_LEASE_RESOURCES)
+# SEVERAL HOLDERS (mcontrol#259, design comment 7841285965): a SCOPED holder (RIG_LEASE_RESOURCES)
 # joins the lockdir instead of excluding everyone, so two holders on disjoint resources both hold it:
 #   /var/lib/rig-lease/lock/holders/<lease_id>.json       its own record
 #   /var/lib/rig-lease/lock/holders/<lease_id>.heartbeat  its own beat
@@ -31,10 +31,10 @@
 # holder's own record in lease/rig_lease_refresh.py (a rewrite under the same flock). A whole-rig acquire on a free rig
 # keeps the single-holder format above; against a lockdir with holders/ it joins (and overlaps them all).
 #
-# THE SHARED PARENT (dcontroller#259 step 2): the lease server runs as the dcontroller account while
+# THE SHARED PARENT (mcontrol#259 step 2): the lease server runs as the mcontrol account while
 # camera-box's scripts take the lease as newlevel, so either account must reclaim, release and queue in
 # the other's files. dev1's /var/lib/rig-lease (airuleset#1485) is root:root 0770 with a per-uid ACL
-# (user:newlevel:rwx, user:dcontroller:rwx, the same as default entries, other::---) and no sticky bit:
+# (user:newlevel:rwx, user:mcontrol:rwx, the same as default entries, other::---) and no sticky bit:
 # what one account creates inherits the ACL, so the other may rename the lockdir aside and delete its
 # files. Under a default ACL the umask is not applied; the create mode's group bits become the ACL
 # mask. The lockdir (`mkdir`), holder.json (`open(.., "w")`) and the heartbeat (`touch`) are created
@@ -108,7 +108,7 @@
 #                              the whole rig (no `resources` key, today's holder); an unknown name
 #                              refuses the acquire (rc 2) -- a typo never means "no protection".
 #
-# ITS OWN RELEASE (dcontroller#293): camera-box's scripts/lib/rig-lease.sh is a shim that sources this
+# ITS OWN RELEASE (mcontrol#293): camera-box's scripts/lib/rig-lease.sh is a shim that sources this
 # file from the shared release root (/opt/rig-live/current/lib/rig-lease.sh), and the peers' CI source it
 # from their own accounts. So the helpers it runs (lease/*.py) are found beside THIS file, resolved ONCE
 # when it is sourced: the file's realpath (a symlinked file or the `current` link lead to the release they
@@ -144,7 +144,7 @@ _rig_lease_helper() {
   printf '%s\n' "$_RIG_LEASE_RELEASE/lease/$1"
 }
 
-# _rig_lease_io_error <what> -> the rc 4 lines (dcontroller#293), as rig_lease_holders.py prints them: one
+# _rig_lease_io_error <what> -> the rc 4 lines (mcontrol#293), as rig_lease_holders.py prints them: one
 # stderr line and `RIG_LEASE_IO_ERROR=<what>` on stdout, so a caller reading stdout never takes rc 4 for a
 # held rig. The caller returns 4.
 _rig_lease_io_error() {
@@ -333,7 +333,7 @@ rig_lease_is_stale() {
     return 1
   fi
 
-  # dcontroller#259 review: camera-box's acquire writes holder.json, THEN touches the heartbeat. A
+  # mcontrol#259 review: camera-box's acquire writes holder.json, THEN touches the heartbeat. A
   # holder.json with no heartbeat yet is that acquire in progress (a few ms), reclaimable only once
   # holder.json is RIG_LEASE_NOHOLDER_GRACE_SECS old -- else two acquirers both hold. (The :8890 view
   # keeps reading a missing heartbeat as stale; this is the acquire's decision, like
@@ -382,13 +382,13 @@ except Exception:
 }
 
 # rig_lease_write_holder <repo> <run_id> <run_url> <job> <expected_release_at> -> (re)create the
-# lease dir + heartbeat + holder.json for the CURRENT caller (the heartbeat first, dcontroller#259). Assumes the caller already either
+# lease dir + heartbeat + holder.json for the CURRENT caller (the heartbeat first, mcontrol#259). Assumes the caller already either
 # `mkdir`'d the lockdir itself (fresh acquire) or is reclaiming a stale one (dir already exists).
 rig_lease_write_holder() {
   local repo="$1" run_id="$2" run_url="$3" job="$4" expected_release_at="$5"
   local d; d="$(rig_lease_dir)"
   mkdir -p "$d"
-  # dcontroller#259 review: the heartbeat BEFORE holder.json (and again after it). camera-box's own copy
+  # mcontrol#259 review: the heartbeat BEFORE holder.json (and again after it). camera-box's own copy
   # reads a holder.json with no heartbeat as a dead holder (age 999999999) and reclaims it; with the beat
   # first it sees either no holder.json (the no-holder grace) or a fresh beat.
   touch "$(rig_lease_heartbeat_path)"
@@ -401,7 +401,7 @@ rig_lease_write_holder() {
   # issue 1580: RIG_LEASE_HOLDER_DECLARED_HOLD_SECS (a positive integer: the holder DECLARES its hold,
   # so scripts/rig_lease_refresh.py never rolls its release) and RIG_LEASE_HOLDER_REASON (why it
   # holds the rig: one printable line, control characters dropped, at most 200 characters).
-  # dcontroller#400: RIG_LEASE_HOLDER_NO_COPIES=1 = the remoteos gateway lets no background copy through
+  # mcontrol#400: RIG_LEASE_HOLDER_NO_COPIES=1 = the remoteos gateway lets no background copy through
   # while this holder has the box (written as `no_copies: true`; anything else = copies are allowed).
   python3 -c '
 import json, sys
@@ -559,7 +559,7 @@ rig_lease_parent_problem() {
   return 0
 }
 
-# rig_lease_atom_holder <atom-or-group> [<own_run_id>] -> dcontroller#293: who ELSE holds a part of the rig.
+# rig_lease_atom_holder <atom-or-group> [<own_run_id>] -> mcontrol#293: who ELSE holds a part of the rig.
 # A "may this run touch that box?" check must not read the top holder.json (rig_lease_held_by,
 # rig_lease_read_holder_field, rig_lease_holder_covers): with several holders the top is one holder's record
 # with the union of the atoms, so a scoped run that is not the top reads its own hold as someone else's.
@@ -629,7 +629,7 @@ rig_lease_atom_holder() {
 #                                                           resource the table does not know)
 #   RIG_LEASE_DIR_UNUSABLE=<parent>                        (issue 1603: the lockdir's parent is missing,
 #                                                           not a directory or not writable)
-#   RIG_LEASE_IO_ERROR=<what>                              (dcontroller#293: a filesystem error in the
+#   RIG_LEASE_IO_ERROR=<what>                              (mcontrol#293: a filesystem error in the
 #                                                           holders' join, or its helper missing)
 # Returns 0 for the first two (the lease is now OURS), 1 for the third, 2 for the fourth, 3 for the
 # fifth and 4 for the sixth; the fourth and fifth run BEFORE anything else: nothing is swept, created or
@@ -637,7 +637,7 @@ rig_lease_atom_holder() {
 #
 # issue 1450: RIG_LEASE_RESOURCES (env, a CSV of atoms / groups) declares the boxes this holder
 # touches; the resolved atoms land in holder.json `resources`. Empty/unset = the whole rig, written
-# as today's holder (no `resources` key). dcontroller#259: a declared holder, and any acquire of a
+# as today's holder (no `resources` key). mcontrol#259: a declared holder, and any acquire of a
 # lockdir that has holders/, joins through rig_lease_holders.py: two holders on disjoint resources both
 # hold the lease (rc 4 = a filesystem error there, with its RIG_LEASE_IO_ERROR= line).
 rig_lease_acquire() {
@@ -645,7 +645,7 @@ rig_lease_acquire() {
   local stale_secs="${6:-5400}"
   local declared="${RIG_LEASE_RESOURCES:-}" resolved="" resolve_rc=0
 
-  # dcontroller#293: the limit judges the OTHER holders, which beat every 30 s. One below the remote
+  # mcontrol#293: the limit judges the OTHER holders, which beat every 30 s. One below the remote
   # holders' own 180 s calls a live holder dead (22.12.2026: a "10" dropped camera-box's live hold).
   case "$stale_secs" in "" | *[!0123456789]*) stale_secs=5400 ;; esac
   if [ "$stale_secs" -lt 180 ]; then
@@ -679,7 +679,7 @@ rig_lease_acquire() {
   # rm of the renamed copy (#857) -- acquire is the guaranteed GC point (every gate acquires).
   rig_lease_sweep_releasing
 
-  # dcontroller#259: a scoped holder, or any holder of a lockdir that already has holders/, joins.
+  # mcontrol#259: a scoped holder, or any holder of a lockdir that already has holders/, joins.
   if [ -n "$resolved" ] || [ -d "$(rig_lease_dir)/holders" ]; then
     local py
     py="$(_rig_lease_helper rig_lease_holders.py)" || {
@@ -740,7 +740,7 @@ rig_lease_sweep_releasing() {
 # current holder (never destroys a DIFFERENT, later holder's lease out from under it -- e.g. a run
 # that lost the acquire race, or one whose lease was already reclaimed as stale by someone else).
 # With LEASE_ID (issue 1432, the HTTP holder), the holder's lease_id must match too. Idempotent /
-# safe to call even when the lease dir does not exist. dcontroller#259: in a lockdir with holders/ only
+# safe to call even when the lease dir does not exist. mcontrol#259: in a lockdir with holders/ only
 # this run's holder goes and the top record is rewritten from the rest; the last one removes the lockdir;
 # rc 4 = a filesystem error there (its stderr line and `RIG_LEASE_IO_ERROR=<what>` on stdout, #293).
 rig_lease_release() {
@@ -748,7 +748,7 @@ rig_lease_release() {
   local d; d="$(rig_lease_dir)"
   rig_lease_sweep_releasing
   [ -d "$d" ] || return 0
-  # dcontroller#259: a lockdir with holders/ releases only this run's holder; the last one removes it.
+  # mcontrol#259: a lockdir with holders/ releases only this run's holder; the last one removes it.
   # rc 5 = no holders/ (any more): the single-holder release below.
   if [ -d "$d/holders" ]; then
     local rc=0 py

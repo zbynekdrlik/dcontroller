@@ -1,6 +1,6 @@
-//! The mDNS senders on the Dante network (dcontroller #86, dstack #289): the
+//! The mDNS senders on the Dante network (mcontrol #86, dstack #289): the
 //! rates on the Network page and the alarm on every page while a source
-//! sends over the cap. Beside it the two alarms of dcontroller #93: a host
+//! sends over the cap. Beside it the two alarms of mcontrol #93: a host
 //! that refreshes Dante records every 96 s (dstack #319) and a dstack peer
 //! below the network floor (dstack #321).
 

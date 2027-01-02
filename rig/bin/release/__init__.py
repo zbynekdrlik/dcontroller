@@ -1,9 +1,9 @@
-"""dcontroller#259 -- the parts of the release test (rig_release.py runs them), one module a part:
+"""mcontrol#259 -- the parts of the release test (rig_release.py runs them), one module a part:
 
   box          one command on a machine of the venue, one paced copy from it
   painter      the test camera's painter and its marker are proved, its marker log is read
   tones        the two quiet tones under the marker, asked for and taken off; what they say of the recorded sound
-  live_lock    the sets the tones go through, taken at the venue's dcontroller and given back (docs/work-locks.md)
+  live_lock    the sets the tones go through, taken at the venue's mcontrol and given back (docs/work-locks.md)
   cuts         vswitcher on the strih: the marker's code, the crew's NDI, the cuts, the recording, everything back
   stream_obs   the stream PC's OBS: its marker, its recording and what it sends (a command of its own, as obs_outputs.py is)
   stream_streamer  the same where streamer has the PC; outcome = how the commands of both end

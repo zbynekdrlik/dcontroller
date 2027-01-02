@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dcontroller#386 -- what the rig's projects are told of the venues' events, in which words and when. Pure: no clock, no
+"""mcontrol#386 -- what the rig's projects are told of the venues' events, in which words and when. Pure: no clock, no
 file, no network; rig_event_watch.py reads the plans and sends.
 
 A venue's `days` are the next AHEAD_D days as the projects know them; everything is told by them, not by the last answer:
@@ -244,6 +244,6 @@ def forget(s: State, projects: list, now: int) -> list:
 
 def message(things: list, links: list) -> str:
     lines = "\n".join(f"- {t.line}" for t in things)
-    return (f"The rig's events, from dcontroller's plan (the owner's order, 26.12.2026: during an event {RULE}):\n"
+    return (f"The rig's events, from mcontrol's plan (the owner's order, 26.12.2026: during an event {RULE}):\n"
             f"{lines}\nThe plan any time, `stop` says whether an event runs: {' ; '.join(links)}. "
-            "What breaks in an event is repaired through dcontroller. No answer is needed.")
+            "What breaks in an event is repaired through mcontrol. No answer is needed.")

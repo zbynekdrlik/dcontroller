@@ -40,7 +40,7 @@ set_hold(lease_dir, repo, run_id, hold_s[, lease_id]) is the one other write: it
 holder's release to acquired_at + hold_s (and its max_hold_s / declared_hold_s to hold_s) through the
 same dir-FD, O_EXCL temp + rename, re-read and same-directory checks; it never lowers max_hold_s.
 
-dcontroller#259: in a lockdir with `holders/` (several holders, scripts/rig_lease_holders.py) both act on
+mcontrol#259: in a lockdir with `holders/` (several holders, scripts/rig_lease_holders.py) both act on
 the run's OWN record `holders/<lease_id>.json`: a beat bumps its own `<lease_id>.heartbeat` AND the top
 heartbeat (camera-box's copy judges only the top), and a rewrite of its record runs under the holders
 flock and carries over to the top holder.json when the top is this holder's record (the top keeps its
@@ -149,7 +149,7 @@ def _replace_holder(dfd: int, lease_dir: str, repo: str, run_id: str, data: dict
 
 
 def _find_member(hfd: int, repo: str, run_id: str, lease_id: str = ""):
-    """dcontroller#259: -> (this run's NEWEST holder in `holders/` (with LEASE_ID, only that one) or None,
+    """mcontrol#259: -> (this run's NEWEST holder in `holders/` (with LEASE_ID, only that one) or None,
     every holder). A run's earlier record whose same-run drop failed may still sit beside its new one: the
     beat keeps the new one alive, never the dead attempt."""
     members = rlho.read_members(hfd, datetime.now(timezone.utc).timestamp())
@@ -162,7 +162,7 @@ def _find_member(hfd: int, repo: str, run_id: str, lease_id: str = ""):
 
 def _replace_member(dfd: int, hfd: int, lease_dir: str, member, repo: str, run_id: str, data: dict,
                     before_rename: Optional[Callable[[], None]], carry: bool):
-    """dcontroller#259: replace this holder's own record (and, when CARRY -- the top heartbeat was fresh --
+    """mcontrol#259: replace this holder's own record (and, when CARRY -- the top heartbeat was fresh --
     the top, when the top is its record), unless a release or a reclaim won meanwhile. The caller holds
     the holders flock."""
     name = member.lease_id + ".json"
@@ -193,7 +193,7 @@ def _hand_on(dfd: int, hfd: int, default: int) -> None:
 
 def _refresh_member(dfd: int, hfd: int, lease_dir: str, repo: str, run_id: str, lookahead_s: int,
                     max_hold_s: int, now: datetime, before_rename: Optional[Callable[[], None]]):
-    """dcontroller#259: one beat of a holder of the several-holder format, under the holders flock (our
+    """mcontrol#259: one beat of a holder of the several-holder format, under the holders flock (our
     own join and release never interleave with it)."""
     with rsc.locked(rsc.beside(lease_dir, rlho.LOCK_SUFFIX)):
         member, members = _find_member(hfd, repo, run_id)

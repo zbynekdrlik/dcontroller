@@ -1,4 +1,4 @@
-"""dcontroller#478 -- a computer that updates itself has a short hold of the rig's ordinary lease: POST /rig-change/take
+"""mcontrol#478 -- a computer that updates itself has a short hold of the rig's ordinary lease: POST /rig-change/take
 and POST /rig-change/give, asked by the venue's box with the rig test's token. Through the real server and the real lease
 client on a lockdir of the test; only the clock of a hold's end is moved, by the age of its beat."""
 from __future__ import annotations

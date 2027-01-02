@@ -1,6 +1,6 @@
 [Unit]
-Description=dcontroller rig-lease HTTP on :8890 — GET /rig-lease.json + authenticated POST /rig-lease/* (dcontroller#259)
-Documentation=https://github.com/zbynekdrlik/dcontroller
+Description=mcontrol rig-lease HTTP on :8890 — GET /rig-lease.json + authenticated POST /rig-lease/* (mcontrol#259)
+Documentation=https://github.com/zbynekdrlik/mcontrol
 # No ordering on network-online.target: dev1's user manager reads it as LoadState=not-found (a user
 # manager cannot see system targets, checked 7.10.2026), so it only looked like one.
 
@@ -11,8 +11,8 @@ StartLimitBurst=20
 
 [Service]
 Type=simple
-# /opt/rig-live/current is the installed release of a git tag (rig/install.sh, dcontroller#259), never a
-# checkout; the shared, world-readable root since dcontroller#293 (~/rig-live is retired).
+# /opt/rig-live/current is the installed release of a git tag (rig/install.sh, mcontrol#259), never a
+# checkout; the shared, world-readable root since mcontrol#293 (~/rig-live is retired).
 # --bind 0.0.0.0: dev1's firewall is already LAN-open (verified before this was designed, see the
 # issue's own design comment) -- the two reachable private interfaces are LAN (by the name dev1, the DHCP address drifts) and
 # tailscale 100.104.8.125; NEVER bind the box's public IP. Restreamer's stream-box runner has no
@@ -22,17 +22,17 @@ ExecStart=/usr/bin/python3 /opt/rig-live/current/lease/rig-lease-server.py --bin
 Restart=on-failure
 RestartSec=5
 
-# dcontroller#259 step 2: the lease and the served marker file live in dev1's /var/lib/rig-lease, which
+# mcontrol#259 step 2: the lease and the served marker file live in dev1's /var/lib/rig-lease, which
 # the two lease accounts share through a per-uid ACL (airuleset#1485): camera-box's scripts take the
-# lease there as newlevel, this server runs as dcontroller. The code defaults to the same paths; they
+# lease there as newlevel, this server runs as mcontrol. The code defaults to the same paths; they
 # are spelled out here so the unit says where it reads and writes.
 Environment=RIG_LEASE_DIR=/var/lib/rig-lease/lock
 Environment=RIG_LEASE_SERVE_DIR=/run/rig-lease/serve
 # The write routes' bearer token: a 0600 file of this account (rig/lease/rig_lease_write.py refuses
 # any other mode or owner), read per request, never printed.
 Environment=RIG_LEASE_TOKEN_FILE=%h/.secrets/rig-lease-token
-# dcontroller#259 step 3: the rig test's start route and its reports (rig/lease/rig_test_routes.py). The token
-# is this account's own 0600 file (dcontroller made it, never printed); the report dir is a shared parent like
+# mcontrol#259 step 3: the rig test's start route and its reports (rig/lease/rig_test_routes.py). The token
+# is this account's own 0600 file (mcontrol made it, never printed); the report dir is a shared parent like
 # the lease's, made by airuleset. Each test runs as its own transient unit rig-test-<id>, so a restart of this
 # server never stops a running test.
 Environment=RIG_TEST_TOKEN_FILE=%h/.secrets/rig-test-token
@@ -59,7 +59,7 @@ SyslogIdentifier=rig-lease-server
 #
 # No sandbox that needs a user namespace (ProtectHome=, PrivateUsers=, Protect*=, *Paths= ...): a user
 # manager can honour those only inside one, where the other lease account's files read as uid 65534
-# and rig_lease_trust refuses them (dcontroller#259 cutover, 15.12.2026: the marker CSV answered 404;
+# and rig_lease_trust refuses them (mcontrol#259 cutover, 15.12.2026: the marker CSV answered 404;
 # test_no_rig_unit_puts_its_service_in_a_user_namespace).
 NoNewPrivileges=yes
 PrivateTmp=no

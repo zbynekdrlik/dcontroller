@@ -1,4 +1,4 @@
-//! Resend links (dcontroller #219, dstack #524): a dstack receiver asks
+//! Resend links (mcontrol #219, dstack #524): a dstack receiver asks
 //! its source device again for the packets the network lost, per link
 //! (receiver ← source device). The server reads every answering
 //! receiver's state over the info port (dstack's `resend_state`, `d5 b7`)

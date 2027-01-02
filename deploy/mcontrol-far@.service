@@ -1,6 +1,6 @@
 [Unit]
 Description=mcontrol far bridge for %i (a far sender's audio into Dante)
-Documentation=https://github.com/zbynekdrlik/dcontroller/issues/190
+Documentation=https://github.com/zbynekdrlik/mcontrol/issues/190
 Wants=network-online.target
 After=network-online.target dsync.service
 StartLimitIntervalSec=0

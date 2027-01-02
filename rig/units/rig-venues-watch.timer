@@ -1,6 +1,6 @@
 [Unit]
-Description=dcontroller rig venues watch, daily after the morning's event and before an evening's (dcontroller#347)
-Documentation=https://github.com/zbynekdrlik/dcontroller
+Description=mcontrol rig venues watch, daily after the morning's event and before an evening's (mcontrol#347)
+Documentation=https://github.com/zbynekdrlik/mcontrol
 
 [Timer]
 OnCalendar=*-*-* 14:30:00

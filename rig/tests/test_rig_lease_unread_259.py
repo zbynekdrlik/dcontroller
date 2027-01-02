@@ -1,4 +1,4 @@
-"""dcontroller#259 -- a lease that cannot be looked at never reads as free.
+"""mcontrol#259 -- a lease that cannot be looked at never reads as free.
 
 `GET /rig-lease.json` told "held: false" whenever `os.path.isdir(<lockdir>)` was false, also when the lockdir's
 parent was missing or closed to the server's account (an ACL changed, a dir not made after a reboot): every reader

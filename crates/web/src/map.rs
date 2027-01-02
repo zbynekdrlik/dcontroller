@@ -1,4 +1,4 @@
-//! The map (dcontroller #122): what is connected to what, and how each
+//! The map (mcontrol #122): what is connected to what, and how each
 //! connection did in the window chosen (#200, 5 min as it opens, #235).
 //! The connections come from the devices'
 //! RX subscriptions (the network as it is now), their figures from the

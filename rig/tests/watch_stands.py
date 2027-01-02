@@ -1,4 +1,4 @@
-"""dcontroller#259 -- airuleset's two commands as the watches' tests stand them in, with the real ones' answers (read
+"""mcontrol#259 -- airuleset's two commands as the watches' tests stand them in, with the real ones' answers (read
 and run 20.12.2026). Each notes its calls beside itself; `sessions` and `word` beside it say how it answers."""
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ if how == "kill":
 if how == "hang":
     time.sleep(60)
 print({"live": f"delivered to 1 {to} session(s)", "offline": f"{to} has no live session: only the owner starts sessions.",
-       "no link": f"{to} is not linked with dcontroller (peer-links.json)"}.get(how, how), file=sys.stderr)
+       "no link": f"{to} is not linked with mcontrol (peer-links.json)"}.get(how, how), file=sys.stderr)
 sys.exit(0 if how == "live" else 1)
 """
 NOTIFY_STUB = r"""

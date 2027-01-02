@@ -501,7 +501,7 @@ async fn every_other_save_of_a_service_goes_under_the_programs_own_name() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(rig.obs.at("/api/config")["program_audio_offset_ms"], 300);
-    assert_eq!(*rig.obs.clients.lock().unwrap(), ["dcontroller"]);
+    assert_eq!(*rig.obs.clients.lock().unwrap(), ["mcontrol"]);
 }
 
 #[tokio::test]

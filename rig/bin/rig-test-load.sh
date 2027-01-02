@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# rig/bin/rig-test-load.sh -- dcontroller#259 step 3: the rig test's event load, started or stopped through
+# rig/bin/rig-test-load.sh -- mcontrol#259 step 3: the rig test's event load, started or stopped through
 # camera-box's load lib (rig/lib/e2e-production-load.sh, camera-box issue 1569), for one venue.
 #
 #   rig-test-load.sh start DIR STRIH_LAN STREAM PROBE_DIR SECS

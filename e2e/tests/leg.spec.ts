@@ -1,7 +1,7 @@
 import { test, expect, type ConsoleMessage } from "@playwright/test";
 import { allProblems, problem } from "../env";
 
-// dcontroller #272 (dstack v0.6.298, dstack#609): a device's ARC record says
+// mcontrol #272 (dstack v0.6.298, dstack#609): a device's ARC record says
 // `dstack_leg_filter=open` while its PC's Dante-leg filter does not work,
 // `unknown` while the check could not be made. The namespace's devices run
 // on loopback, which has no leg, so none says it: the server's real
