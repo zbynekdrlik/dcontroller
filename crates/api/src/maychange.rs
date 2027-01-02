@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 use crate::Events;
 use crate::rigtest::{Holder, Planned};
 
-/// How long before an event no computer changes by itself any more, s: a
-/// version that turns out wrong needs time and somebody awake. So never in
-/// the morning before one.
-pub const QUIET_BEFORE_S: i64 = 12 * 3600;
+/// How long before an event no computer changes by itself any more, s: one
+/// change takes `CHANGE_MINUTES` at most and goes back by itself when it is
+/// not well, and then somebody has time for a look. Twelve hours wasted the
+/// days of a week with a service every evening (owner, 2.1.2027, #484).
+pub const QUIET_BEFORE_S: i64 = 2 * 3600;
 /// The longest hold a computer takes for itself: what nobody has to ask for
 /// in the rig's lease.
 pub const CHANGE_MINUTES: i64 = 15;

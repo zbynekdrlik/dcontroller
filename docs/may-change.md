@@ -14,12 +14,12 @@ Address: `https://dcontroller.newlevel.media` in each hall, by that name, no log
 
 | `may` | `until` |
 |---|---|
-| `true`: nothing is in the way | until when: 12 hours before the next event, or the next booking of this computer; in hours booked for the asker their end; `null`: nothing in sight |
+| `true`: nothing is in the way | until when: 2 hours before the next event, or the next booking of this computer; in hours booked for the asker their end; `null`: nothing in sight |
 | `false`, and `why` in words | when that is over by the plan; `null`: nobody can say |
 
-It is a no while an event or a production runs, from 12 hours before an event (so never in the morning before one), and while somebody holds the computer or has it booked.
+It is a no while an event or a production runs, from 2 hours before an event (#484; the plan's event begins with its preparation, a Sunday service at 08:00), and while somebody holds the computer or has it booked.
 
-**In hours booked for the asker it is a yes** (#484), also within the 12 hours: whoever made the booking decided that hour. `who` is the project the booking is for (`zbynekdrlik/mediabox`), the same as in `take`; without it, or with another name, the booking is a no as for everybody. `until` is then the end of the booking, or what comes before it: the next event or somebody else's booking. An event or a production that runs and a hold of anybody stay a no, so the project does not hold the computer itself while its updater is to work.
+**In hours booked for the asker it is a yes** (#484), also within the 2 hours: whoever made the booking decided that hour. `who` is the project the booking is for (`zbynekdrlik/mediabox`), the same as in `take`; without it, or with another name, the booking is a no as for everybody. `until` is then the end of the booking, or what comes before it: the next event or somebody else's booking. An event or a production that runs and a hold of anybody stay a no, so the project does not hold the computer itself while its updater is to work.
 
 **No answer, any status but 200 and an answer that does not read are a no too.** `404`: this hall has no such computer. `503` `{"why", "until"}`: the plan or the lease does not read now, also for up to two minutes after the box started while its hall's stream computer does not answer, and in Poprad while its line to dev1 is down. A stream computer that is switched off is no production.
 
