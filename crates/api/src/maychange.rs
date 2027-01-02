@@ -73,10 +73,13 @@ pub struct ChangeGive {
 
 /// Whether `computer`, the part `part` of the lease, may change now, with
 /// the `plan` of events and the venue's `holders` and bookings as read.
+/// `who` asks, by its project's name: a booking of its own that runs is a
+/// yes, also in the quiet hours before an event, because whoever made the
+/// booking decided that hour (#484).
 pub fn may_change(
     computer: &str,
     part: &str,
-    _who: Option<&str>,
+    who: Option<&str>,
     plan: &Events,
     holders: &[Holder],
     next: &[Planned],
@@ -91,10 +94,17 @@ pub fn may_change(
         // One that gave no end, or is past it, has none to tell.
         until: (h.until).filter(|u| h.declared_hold_s.is_some() && *u > now),
     });
-    let booked = || next.iter().filter(|p| of(&p.resources));
-    // A booking whose hours do not read may have begun.
-    let begun =
-        booked().find(|p| p.from.is_none_or(|f| f <= now) && p.until.is_none_or(|u| u > now));
+    let of_who = |p: &Planned| who.is_some() && p.repo.as_deref() == who;
+    // The asker's own, where its hours read; every other may have begun.
+    let (mine, others): (Vec<_>, Vec<_>) = (next.iter().filter(|p| of(&p.resources)))
+        .partition(|p| of_who(p) && p.from.is_some() && p.until.is_some());
+    let begun = (others.iter())
+        .find(|p| p.from.is_none_or(|f| f <= now) && p.until.is_none_or(|u| u > now));
+    let own_hours = (mine.iter().filter(|p| p.from.is_some_and(|f| f <= now)))
+        .filter_map(|p| p.until)
+        .filter(|u| *u > now)
+        .max();
+    let first = others.iter().filter_map(|p| p.from);
     let event = plan.next.as_ref();
     let quiet = event.map(|e| e.start - QUIET_BEFORE_S);
     let no = |why: String, until: Option<i64>| (false, Some(why), until);
@@ -109,13 +119,15 @@ pub fn may_change(
     } else if let Some(p) = begun {
         let who = p.repo.as_deref().unwrap_or("somebody");
         no(format!("booked by {who}"), p.until)
+    } else if let Some(end) = own_hours {
+        let end = first.chain(event.map(|e| e.start)).chain([end]).min();
+        (true, None, end)
     } else if let Some(e) = event.filter(|e| e.start - QUIET_BEFORE_S <= now) {
         let min = (e.start - now) / 60;
         let why = format!("an event begins in {} h {} min", min / 60, min % 60);
         no(why, Some(e.end))
     } else {
-        let first = booked().filter_map(|p| p.from).chain(quiet).min();
-        (true, None, first)
+        (true, None, first.chain(quiet).min())
     };
     MayChange {
         computer: computer.to_owned(),

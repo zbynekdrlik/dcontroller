@@ -8,7 +8,7 @@
 //! What does not read is an error here, and an error is a no to whoever
 //! asks: never a free computer.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use mcontrol_api as api;
@@ -30,8 +30,8 @@ fn unread(why: String) -> Refused {
     refused(StatusCode::SERVICE_UNAVAILABLE, why)
 }
 
-/// The answer for `computer` as all of it reads now.
-fn answer(s: &Shared, computer: &str) -> Result<api::MayChange, Refused> {
+/// The answer for `computer` to `who` as all of it reads now.
+fn answer(s: &Shared, computer: &str, who: Option<&str>) -> Result<api::MayChange, Refused> {
     let Some(part) = s.rigtest.part_of(computer) else {
         let why = format!("no computer {computer:?} here");
         return Err(refused(StatusCode::NOT_FOUND, why));
@@ -51,7 +51,7 @@ fn answer(s: &Shared, computer: &str) -> Result<api::MayChange, Refused> {
         return Err(unread(format!("the rig's lease: {why}")));
     };
     Ok(api::may_change(
-        computer, part, None, &plan, holders, &rig.next,
+        computer, part, who, &plan, holders, &rig.next,
     ))
 }
 
@@ -64,12 +64,21 @@ async fn off<T: Send + 'static>(
         .map_err(|e| unread(format!("task failed: {e}")))?
 }
 
-/// `GET /api/may-change/{computer}`.
+/// Who asks: a project's `owner/name`.
+#[derive(serde::Deserialize)]
+pub struct Asker {
+    who: Option<String>,
+}
+
+/// `GET /api/may-change/{computer}?who=`.
 pub async fn read(
     State(s): State<Shared>,
     Path(computer): Path<String>,
+    Query(by): Query<Asker>,
 ) -> Result<axum::Json<api::MayChange>, Refused> {
-    off(move || answer(&s, &computer)).await.map(axum::Json)
+    off(move || answer(&s, &computer, by.who.as_deref()))
+        .await
+        .map(axum::Json)
 }
 
 /// The Changes entry of a computer that took itself to change.
@@ -98,7 +107,7 @@ pub async fn take(
     api::validate_change(&req).map_err(|e| refused(StatusCode::BAD_REQUEST, e))?;
     let by = user(&headers);
     off(move || {
-        let now = answer(&s, &computer)?;
+        let now = answer(&s, &computer, Some(&req.who))?;
         let taken = api::may_take_computer(&now, &req)
             .map_err(|r| (StatusCode::CONFLICT, axum::Json(r)))
             .and_then(|_| {

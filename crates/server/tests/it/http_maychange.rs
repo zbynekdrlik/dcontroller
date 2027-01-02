@@ -210,7 +210,11 @@ async fn booked_hours_are_a_yes_for_the_updater_they_are_for() {
         ("", false),
     ] {
         let (status, a) = ask(&s, &format!("stream-pp{by}")).await;
-        assert_eq!((status, &a["may"]), (StatusCode::OK, &json!(may)), "{by}");
+        assert_eq!(
+            (status, &a["may"]),
+            (StatusCode::OK, &json!(may)),
+            "{by} {a}"
+        );
         assert_eq!(a["until"], json!(now + 3600), "{by}");
     }
     let soak = json!({"minutes": 5, "who": "o/soak", "reason": "a soak"});

@@ -4,7 +4,7 @@ The computers of both halls bring themselves to the pinned versions (owner, 1.1.
 
 Address: `https://dcontroller.newlevel.media` in each hall, by that name, no login on the hall's network. The names a hall knows are in its box's config (`[rig_test.computers]`).
 
-## Ask: `GET /api/may-change/<computer>`
+## Ask: `GET /api/may-change/<computer>?who=<owner/name>`
 
 ```json
 {"computer": "stream-snv", "may": true, "why": null, "until": 1798308000, "hold": null, "now": 1798293600}
@@ -14,10 +14,12 @@ Address: `https://dcontroller.newlevel.media` in each hall, by that name, no log
 
 | `may` | `until` |
 |---|---|
-| `true`: nothing is in the way | until when: 12 hours before the next event, or the next booking of this computer; `null`: nothing in sight |
+| `true`: nothing is in the way | until when: 12 hours before the next event, or the next booking of this computer; in hours booked for the asker their end; `null`: nothing in sight |
 | `false`, and `why` in words | when that is over by the plan; `null`: nobody can say |
 
 It is a no while an event or a production runs, from 12 hours before an event (so never in the morning before one), and while somebody holds the computer or has it booked.
+
+**In hours booked for the asker it is a yes** (#484), also within the 12 hours: whoever made the booking decided that hour. `who` is the project the booking is for (`zbynekdrlik/mediabox`), the same as in `take`; without it, or with another name, the booking is a no as for everybody. `until` is then the end of the booking, or what comes before it: the next event or somebody else's booking. An event or a production that runs and a hold of anybody stay a no, so the project does not hold the computer itself while its updater is to work.
 
 **No answer, any status but 200 and an answer that does not read are a no too.** `404`: this hall has no such computer. `503` `{"why", "until"}`: the plan or the lease does not read now, also for up to two minutes after the box started while its hall's stream computer does not answer, and in Poprad while its line to dev1 is down. A stream computer that is switched off is no production.
 
