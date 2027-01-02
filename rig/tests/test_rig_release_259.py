@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from release_stands import (
-    CAMERA, CAMS, FILE, PAGE_FLIP, STEPS, STRIH, TORN, ReleasePorts, evidence, left, lines, release, rr)
+    CAMERA, CAMS, FILE, PAGE_FLIP, STEPS, STREAM, STRIH, TORN, ReleasePorts, evidence, left, lines, release, rr)
 from test_program_audio_tones_1659 import hole, track
 from test_rig_test_259 import NO_EVENT, _bash_lease, _lease_dir, _steps, rt
 
@@ -67,6 +67,68 @@ def test_a_good_run_passes_and_leaves_the_rig_as_it_found_it(ports, tmp_path):
     # the load ends before the crew's picture goes, which its monitors watch
     order = [c[0] if c[0] != "vsw" else c[1] for c in ports.calls]
     assert order.index("load-stop") < len(order) - 1 - order[::-1].index("ndi/crew")
+
+
+# --- the recording on the stream PC (#482) ---------------------------------------------------------------
+
+def _others(ports):
+    """Files of a service and of somebody's trial beside this test's recording."""
+    for name in ("2026-12-26 09-51-30.mp4", "2026-12-27 08-59-58.mp4.part", "2026-12-27 08-59-59.mp4"):
+        (ports.box / "rec" / name).write_bytes(b"theirs")
+    return sorted(p.name for p in (ports.box / "rec").iterdir())
+
+
+def _when_judged(ports, do):
+    """DO() once, when the copies are here and the verdict is made of them."""
+    done = []
+
+    def at(what):
+        if not done and "--merge-partials" in str(what):
+            done.append(1)
+            do()
+    ports.at = at
+
+
+def test_a_passed_run_takes_its_recording_off_the_stream_pc_and_nothing_else(ports, tmp_path):
+    before = _others(ports)
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and _steps(report) == [(s, True) for s in STEPS] and STEPS[-1] == "recording"
+    assert sorted(p.name for p in (ports.box / "rec").iterdir()) == [n for n in before if n != ports.stream_file.name]
+    assert (ports.box / "rec" / FILE).exists(), "vswitcher makes its own room"
+    assert lines(report, "recording") == [f"{STREAM}:{ports.stream_file}: taken away, 0.00 GB"]
+
+
+def test_a_run_that_did_not_pass_leaves_its_recording_there(ports, tmp_path):
+    ports.decoder(verdict=[(("overall_pass",), False)])
+    rc, report = release(ports, tmp_path)
+    assert rc == 1 and ports.stream_file.exists() and "recording" not in [s for s, _ in _steps(report)]
+    assert any(str(ports.stream_file) in ln for ln in lines(report, "decode")), "its name is in the report"
+
+
+@pytest.mark.parametrize("change", [
+    lambda f: f.write_bytes(f.read_bytes() + b"more"),
+    lambda f: os.utime(f, (5, 5)),
+    lambda f: (f.rename(f.with_suffix(".moved")), f.symlink_to(f.with_suffix(".moved"))),
+], ids=["it-grew", "written-again", "a-link"])
+def test_a_recording_that_is_another_file_by_now_stays_and_fails_nothing(ports, tmp_path, change):
+    _when_judged(ports, lambda: change(ports.stream_file))
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and report["verdict"] == "pass" and ports.stream_file.exists()
+    assert lines(report, "recording") == [f"{STREAM}:{ports.stream_file}: stays there, it is not the file that was judged any more"]
+
+
+def test_a_recording_that_is_gone_already_is_said(ports, tmp_path):
+    _when_judged(ports, ports.stream_file.unlink)
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and lines(report, "recording") == [f"{STREAM}:{ports.stream_file}: somebody has taken it away already"]
+
+
+def test_a_stream_pc_that_is_away_by_then_keeps_it_and_the_test_has_passed(ports, tmp_path):
+    _when_judged(ports, lambda: ports.down.add("stream"))
+    rc, report = release(ports, tmp_path)
+    assert rc == 0 and report["verdict"] == "pass" and "evidence" not in report and ports.stream_file.exists()
+    assert lines(report, "recording") == [f"{STREAM}:{ports.stream_file}: stays there, rc 255: ssh: connect to host {STREAM} port 22: "
+                                          "No route to host"]
 
 
 def test_the_windows_have_the_names_of_the_cuts_that_were_made(ports, tmp_path):

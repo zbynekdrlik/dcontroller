@@ -27,7 +27,7 @@ VERDICT = Path(__file__).resolve().parent / "release_verdict.json"
 STRIH, STREAM, CAMERA = "strih-pp.remote.lan", "stream-pp.remote.lan", "10.76.9.64"
 CAMS = ["cam1", "cam4", "cam6", "cam7"]
 STEPS = ["mode", "prepare", "lease", "locks", "readiness", "versions", "painter", "set-up", "load", "tones", "cuts", "clean-up",
-         "load totals", "vswitcher", "Dante loss", "decode", "picture", "sound"]
+         "load totals", "vswitcher", "Dante loss", "decode", "picture", "sound", "recording"]
 T0_NS = 1_798_300_000_000_000_000  # the machines' clock at the runner's 0
 RELEASE = {"strih_login": "rig-strih-login", "box_user": "op", "loss_devices": ["mbc-pp", "foh-pp"], "locks": ["master-live"],
            "av_expected_ms": -46}
